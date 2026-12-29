@@ -282,7 +282,7 @@ fn landing_damage(script: Option<&mut ScriptState>, sim: &mut SimState, actor: F
 
 /// Apply the falls' damage.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(crate) fn hurt(
+pub fn hurt(
     mut falls: ResMut<Falls>,
     mut fell: MessageReader<Fell>,
     mut sim: ResMut<SimState>,
@@ -364,11 +364,11 @@ pub(crate) fn hurt(
         let r = apply_hit(script.as_deref_mut(), &mut sim, f.actor, dmg, info, &mut stats, &mut feedback, hud.as_deref_mut(), &mut messages, &[], false, None);
         match &r {
             Some(r) => info!(
-                "falls: {} lands from {:.0} units: {dmg:.1} fall damage, {:.1} dealt, health {:.0}/{:.0}{}",
+                "falls: {} lands from {:.0} units: {dmg:.1} fall damage, {:.1} dealt, health {}/{:.0}{}",
                 f.actor,
                 f.height,
                 r.dealt,
-                r.health,
+                fnv_game::combat::health_text(r.health),
                 r.max_health,
                 if r.immune { " (immune: god mode)" } else if r.died { ", dead" } else { "" }
             ),

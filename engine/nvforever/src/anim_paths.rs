@@ -11,6 +11,8 @@ use crate::limbs::ActorRig;
 use crate::locomotion::{Locomotion, ALERT_STANCE, SNEAK_STANCE, STANCE, SWIM_STANCES};
 use crate::weapons::{Stance, StanceFiles, WeaponHold};
 use bevy::prelude::*;
+use fnv_actor::clip_names;
+use fnv_actor::player_clips::{aim_variants, Aim};
 use fnv_sim::FormId;
 use nvf_assets::actor::{ActorCtx, ActorParts};
 use nvf_assets::model::ModelCtx;
@@ -22,24 +24,89 @@ pub struct AnimPathsPlugin;
 
 impl Plugin for AnimPathsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ActorAnimFiles>().add_systems(Update, (apply, apply_stances).chain().before(crate::locomotion::drive));
+        app.init_resource::<ActorAnimFiles>()
+            .init_resource::<PowerArmorWearers>()
+            .add_systems(Update, (apply, find_power_armor, apply_stances).chain().before(crate::locomotion::drive));
     }
 }
 
 /// The third-person files each drawn actor's kNVSE replacements give it now (folders and
 /// SetActorAnimationPath, `Game::anim_overrides`), by reference, for the players of clips
 /// other than locomotion: `attack_anims` takes an NPC's attack, reload and aim-form clips
-/// from them ([`replaced`]). Empty for an actor with none.
+/// from them ([`replaced`], [`form_beside`]). Empty for an actor with none.
 #[derive(Resource, Default, Debug, PartialEq)]
 pub struct ActorAnimFiles(pub HashMap<u32, Vec<String>>);
 
-/// The replacement among `files` for the clip at `path` (`meshes\…`): the last file of
-/// the same file name, any case, as a `meshes\` path [hypothesis, as `idles::clip_path_for`:
-/// a kNVSE replacement shares the replaced file's name, and of two the later wins].
-pub fn replaced(files: &[String], path: &str) -> Option<String> {
-    let name = |p: &str| p.rsplit(['\\', '/']).next().map(str::to_ascii_lowercase);
-    let want = name(path)?;
-    files.iter().rev().find(|f| name(f).as_deref() == Some(want.as_str())).map(|f| fnv_actor::idle::meshes_path(f))
+/// The drawn actors that wear power armour on the upper body, by reference: their weapon
+/// clips are the `pa*` ones where there are any (`fnv_actor::weapon::power_armor_clip`,
+/// docs/spec-notes/actors.md §9.1).
+#[derive(Resource, Default, Debug, PartialEq)]
+pub struct PowerArmorWearers(pub HashSet<u32>);
+
+/// Each drawn actor's armour is looked at once in this many frames, and when it is first
+/// drawn [design: a quarter second at 60 frames, as the replacement folders'].
+const ARMOR_FRAMES: u32 = 15;
+
+/// Keep [`PowerArmorWearers`], written only when it changes.
+fn find_power_armor(sim: Option<Res<nvf_play::sim::SimState>>, rigs: Query<Ref<ActorRig>>, mut wearers: ResMut<PowerArmorWearers>, mut frame: Local<u32>) {
+    *frame = (*frame + 1) % ARMOR_FRAMES;
+    let Some(sim) = sim else { return };
+    let mut now = HashSet::new();
+    for rig in &rigs {
+        let id = rig.reference;
+        let wears = if rig.is_added() || id % ARMOR_FRAMES == *frame { nvf_play::tweaks::wears_power_armor(&sim.world, FormId(id)) } else { wearers.0.contains(&id) };
+        if wears {
+            now.insert(id);
+        }
+    }
+    if wearers.0 != now {
+        for id in now.symmetric_difference(&wearers.0) {
+            info!("power armour: {id:08X} {} its weapon clips for it", if now.contains(id) { "takes" } else { "leaves" });
+        }
+        wearers.0 = now;
+    }
+}
+
+/// The replacement among `files` for the clip at `path` (`meshes\…`), as a `meshes\` path:
+/// the last file named as the clip, any case, or as it with more after that
+/// (`2haAttack3 v2.kf`, #9842: `fnv_actor::clip_names::replacement`) [hypothesis: a kNVSE
+/// replacement goes by its file's name, and of two the later wins]. `exists`: whether the
+/// game has a file at a path.
+pub fn replaced(files: &[String], path: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    clip_names::replacement(files, path, |name| stock_beside(path, name, &exists)).map(|f| fnv_actor::idle::meshes_path(f))
+}
+
+/// The up or down form of an attack's kNVSE replacement at `path` (`meshes\…`), from its own
+/// folder: the first of `aim_variants` that exists, else the one among the actor's files
+/// there that stands for the form (`2hrAttack3Up v2.kf` beside `2hrAttack3 v1.9.kf`,
+/// #9842). `files` gives the actor's files for the form's name, or more of them. `is_stock`
+/// tells the clips of the skeleton's folder, not of the replacement's.
+pub fn form_beside<'a>(files: impl FnOnce(&str) -> &'a [String], path: &str, aim: Aim, is_stock: impl Fn(&str) -> bool, exists: impl Fn(&str) -> bool) -> Option<String> {
+    let forms = aim_variants(path, aim, &is_stock);
+    if let Some(f) = forms.iter().find(|f| exists(f)) {
+        return Some(f.clone());
+    }
+    let (form, folder) = (clip_names::stem(forms.last()?), clip_names::folder(path));
+    let beside = |of: &str| (of == folder).then_some(0);
+    clip_names::replacement_by(files(&form), &form, is_stock, beside).map(|f| fnv_actor::idle::meshes_path(f)).filter(|f| exists(f))
+}
+
+/// Whether the game has a clip `name` (no `.kf`) in the folder of the clip at `path`, or in
+/// the `specialanims` folder there that some creatures keep their stance clips in.
+pub fn stock_beside(path: &str, name: &str, exists: impl Fn(&str) -> bool) -> bool {
+    let file = format!("{}{name}.kf", &path[..path.rfind(['\\', '/']).map_or(0, |i| i + 1)]);
+    exists(&file) || fnv_actor::anims::special_anims_path(&file).is_some_and(|p| exists(&p))
+}
+
+/// Say once for each of `files` that its name (`_order_`, `_partial`) asks for a rule that
+/// is not built, so it plays for no clip but one of exactly that name (#9842).
+pub fn note_own_rules(files: &[String]) {
+    static SAID: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    for f in files.iter().filter(|f| clip_names::has_own_rule(f)) {
+        if SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(f.to_ascii_lowercase()) {
+            info!("anim paths: {f} is left out: files named _order_ or _partial have a rule of their own, not built");
+        }
+    }
 }
 
 /// Original shared posture sets saved before applying per-actor kNVSE overrides.
@@ -115,6 +182,9 @@ fn apply(
             add(K::PathChanged, (f.0 != now) as u64);
         }
         if f.0 != now {
+            for (_, p) in now.iter().filter(|(a, p)| f.0.get(*a) != Some(*p)) {
+                note_own_rules(p);
+            }
             f.0 = now;
         }
     }
@@ -211,25 +281,27 @@ struct Stances {
 
 /// Each frame, after [`apply`]: the draw, aim, holster and armed movement clips of each
 /// drawn actor's weapon stance come from its own replacement files ([`ActorAnimFiles`],
-/// `Stance::with_replacements`, #1461). The stance itself is shared by every actor of a
+/// `Stance::with_replacements`, #1461), and for one in power armour from the game's own `pa*`
+/// files too ([`PowerArmorWearers`]). The stance itself is shared by every actor of a
 /// skeleton and weapon type, so an actor with files takes a stance of its own; it goes
 /// back to the shared one when they are gone. A new weapon brings the shared stance of its
 /// type, replaced in its turn. As in [`apply`], the files are read off the main thread
 /// first and the actor keeps its stance until they are in.
 fn apply_stances(
     files: Res<ActorAnimFiles>,
+    wearers: Res<PowerArmorWearers>,
     parts: Option<ResMut<ActorParts>>,
     mut models: ModelCtx,
     mut holds: Query<(&ActorRig, &mut WeaponHold)>,
     mut state: Local<Stances>,
 ) {
     let Stances { owned, made, settled } = &mut *state;
-    if files.0.is_empty() && owned.is_empty() {
+    if files.0.is_empty() && wearers.0.is_empty() && owned.is_empty() {
         return;
     }
     let Some(mut parts) = parts else { return };
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
-    if files.is_changed() {
+    if files.is_changed() || wearers.is_changed() {
         settled.clear();
     }
     let mut seen = HashSet::new();
@@ -244,7 +316,12 @@ fn apply_stances(
             continue;
         }
         let shared = own.map_or_else(|| hold.stance.clone(), |o| o.shared.clone());
-        let want = files.0.get(&actor).map(|f| shared.replacements(f)).unwrap_or_default();
+        let (own_files, armored) = (files.0.get(&actor), wearers.0.contains(&actor));
+        let want = if own_files.is_some() || armored {
+            shared.replacements(own_files.map(Vec::as_slice).unwrap_or_default(), armored, |p| ctx.models.data.vfs.exists(p))
+        } else {
+            StanceFiles::default()
+        };
         if own.is_some_and(|o| o.files == want) {
             settled.insert(actor, held);
             continue;
@@ -276,7 +353,7 @@ fn apply_stances(
         seen.insert(actor);
     }
     owned.retain(|a, _| seen.contains(a));
-    settled.retain(|a, _| files.0.contains_key(a));
+    settled.retain(|a, _| files.0.contains_key(a) || wearers.0.contains(a));
     made.retain(|_, s| s.strong_count() > 0);
 }
 
@@ -284,6 +361,7 @@ fn apply_stances(
 mod tests {
     use super::*;
     use crate::locomotion::ClipSet;
+    use fnv_actor::weapon::EquipClip;
     use fnv_game::game::RunCtx;
     use fnv_script::vm::XVal;
     use nvf_assets::actor::PreparedSkeleton;
@@ -295,10 +373,42 @@ mod tests {
             "AnimGroupOverride\\WWPSR\\_Male\\2haReloadF.kf".to_string(),
             "meshes/AnimGroupOverride/Later/_male/2haattack3.KF".to_string(),
         ];
-        assert_eq!(replaced(&files, "meshes\\characters\\_male\\2haattack3.kf").as_deref(), Some("meshes\\animgroupoverride\\later\\_male\\2haattack3.kf"));
-        assert_eq!(replaced(&files, "meshes\\characters\\_male\\2hareloadf.kf").as_deref(), Some("meshes\\animgroupoverride\\wwpsr\\_male\\2hareloadf.kf"));
-        assert_eq!(replaced(&files, "meshes\\characters\\_male\\2haattack3up.kf"), None, "no file of that name: the clip itself");
-        assert_eq!(replaced(&[], "meshes\\characters\\_male\\2haattack3.kf"), None);
+        let none = |_: &str| false;
+        assert_eq!(replaced(&files, "meshes\\characters\\_male\\2haattack3.kf", none).as_deref(), Some("meshes\\animgroupoverride\\later\\_male\\2haattack3.kf"));
+        assert_eq!(replaced(&files, "meshes\\characters\\_male\\2hareloadf.kf", none).as_deref(), Some("meshes\\animgroupoverride\\wwpsr\\_male\\2hareloadf.kf"));
+        assert_eq!(replaced(&files, "meshes\\characters\\_male\\2haattack3up.kf", none), None, "no file of that name: the clip itself");
+        assert_eq!(replaced(&[], "meshes\\characters\\_male\\2haattack3.kf", none), None);
+    }
+
+    /// #9842: a file with more in its name than the clip's, unless that is the name of
+    /// another of the game's clips in the folder.
+    #[test]
+    fn a_replacement_may_have_more_in_its_name_than_the_clip() {
+        let files = vec!["AnimGroupOverride\\X\\_Male\\2haAttack3_a.kf".to_string(), "AnimGroupOverride\\X\\_Male\\1hmAttackRight_a.kf".to_string(), "AnimGroupOverride\\X\\_Male\\1hmAttackRight_Chop.kf".to_string()];
+        let exists = |p: &str| ["meshes\\characters\\_male\\1hmattackright_a.kf", "meshes\\creatures\\misterhandy\\specialanims\\1hmattackright_chop.kf"].contains(&p);
+        assert_eq!(replaced(&files, "meshes\\characters\\_male\\2haattack3.kf", exists).as_deref(), Some("meshes\\animgroupoverride\\x\\_male\\2haattack3_a.kf"));
+        assert_eq!(replaced(&files, "meshes\\characters\\_male\\2haattack3up.kf", exists), None);
+        assert_eq!(replaced(&files[..2], "meshes\\characters\\_male\\1hmattackright.kf", exists), None, "1hmattackright_a is a clip of its own there");
+        assert_eq!(replaced(&files[2..], "meshes\\creatures\\misterhandy\\1hmattackright.kf", exists), None, "and _chop one of the robot's");
+        // A weapon's set over a general one, whatever more its files' names have.
+        let files = ["AnimGroupOverride\\General\\_male\\2haAttack3.kf".to_string(), "AnimGroupOverride\\Rifle\\_male\\2haAttack3 v2.KF".to_string()];
+        assert_eq!(replaced(&files, "meshes\\characters\\_male\\2haattack3.kf", exists).as_deref(), Some("meshes\\animgroupoverride\\rifle\\_male\\2haattack3 v2.kf"));
+    }
+
+    /// #9842: an attack's up and down forms come from the folder of the file that plays, not
+    /// from a set over or under it.
+    #[test]
+    fn a_replaced_attacks_forms_are_found_beside_it() {
+        let paths: Vec<String> =
+            ["X\\_male\\2hrAttack3 v1.9.kf", "X\\_male\\2hrAttack3Up v1.9.KF", "X\\_male\\2hrAttack3Down v2.kf", "Y\\_male\\2haAttack3 v1.kf", "Z\\_male\\2haAttack3Up v1.kf", "Z\\_male\\2hrAttack3Up v1.9.kf", "Z\\_male\\2hrAttack3Down.kf"]
+                .map(String::from)
+                .to_vec();
+        let exists = |p: &str| paths.iter().any(|f| fnv_vfs::normalize(&format!("meshes\\{f}")) == fnv_vfs::normalize(p));
+        let stock = |n: &str| ["2hrattack3", "2haattack3"].contains(&n);
+        let form = |path: &str, aim| form_beside(|_| &paths, path, aim, stock, exists).map(|p| fnv_vfs::normalize(&p));
+        assert_eq!(form("meshes\\X\\_male\\2hrAttack3 v1.9.KF", Aim::Up).as_deref(), Some("meshes\\x\\_male\\2hrattack3up v1.9.kf"));
+        assert_eq!(form("meshes\\x\\_male\\2hrattack3 v1.9.kf", Aim::Down).as_deref(), Some("meshes\\x\\_male\\2hrattack3down v2.kf"));
+        assert_eq!(form("meshes\\y\\_male\\2haattack3 v1.kf", Aim::Up), None, "another set's is not beside it");
     }
 
     #[test]
@@ -346,6 +456,7 @@ mod tests {
         let (a, b, other) = (actor(0x2000), actor(0x2001), actor(0x2002));
         let file = vec!["AnimGroupOverride\\M\\_male\\1hpaim.kf".to_string()];
         app.insert_resource(ActorAnimFiles(HashMap::from([(0x2000, file.clone()), (0x2001, file.clone()), (0x2002, vec!["AnimGroupOverride\\M\\_male\\2hraim.kf".into()])])));
+        app.init_resource::<PowerArmorWearers>();
         app.add_systems(Update, apply_stances);
         let held = |app: &App, e: Entity| app.world().get::<WeaponHold>(e).unwrap().stance.clone();
         app.update();
@@ -370,6 +481,92 @@ mod tests {
         app.update();
         assert!(Arc::ptr_eq(&held(&app, a), &shared), "the files gone: the shared stance");
         assert!(Arc::ptr_eq(&held(&app, b), &own));
+    }
+
+    /// An actor in power armour holds its weapon in the game's `pa*` clips, one without it in
+    /// the shared stance, and both in the shared stance once the armour is off.
+    #[test]
+    fn an_actor_in_power_armour_holds_its_weapon_in_the_pa_clips() {
+        use bevy::ecs::system::RunSystemOnce;
+        const PA: &str = "meshes\\characters\\_male\\pa1hpaim.kf";
+        let (mut app, _files) = crate::outfits::tests::asset_fixture_with(|dir| {
+            let people = dir.join("meshes").join("characters").join("_male");
+            std::fs::create_dir_all(&people).unwrap();
+            std::fs::copy(dir.join("meshes").join("mtidle.kf"), people.join("pa1hpaim.kf")).unwrap();
+        });
+        app.world_mut()
+            .run_system_once(|mut parts: ResMut<ActorParts>, mut models: ModelCtx| {
+                let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
+                assert!(ctx.clip(PA).is_some() && ctx.clip_ready(PA));
+            })
+            .unwrap();
+        let skel = Arc::new(PreparedSkeleton { names: vec![Some("Weapon".into())], parents: vec![None], locals: vec![Transform::IDENTITY], by_name: HashMap::from([("Weapon".to_string(), 0)]), ..Default::default() });
+        let shared = crate::weapons::tests::aim_only(&skel);
+        let mut actor = |reference: u32| {
+            app.world_mut()
+                .spawn((
+                    ActorRig { reference, base: 1, body: 1, skeleton: "skeleton.nif".into(), skel: skel.clone(), nodes: vec![], base_scale: 1.0 },
+                    WeaponHold::new(shared.clone(), true, 0),
+                ))
+                .id()
+        };
+        let (armored, other) = (actor(0x2000), actor(0x2001));
+        app.init_resource::<ActorAnimFiles>();
+        app.insert_resource(PowerArmorWearers(HashSet::from([0x2000])));
+        app.add_systems(Update, apply_stances);
+        app.update();
+        let held = |app: &App, e: Entity| app.world().get::<WeaponHold>(e).unwrap().stance.clone();
+        assert_eq!(held(&app, armored).path_for(EquipClip::Aim, false).to_ascii_lowercase(), PA);
+        assert!(Arc::ptr_eq(&held(&app, other), &shared), "no power armour: nothing changes");
+        app.world_mut().resource_mut::<PowerArmorWearers>().0.clear();
+        app.update();
+        assert!(Arc::ptr_eq(&held(&app, armored), &shared), "the armour off: the shared stance");
+    }
+
+    /// #9842: `1hpAim v2.kf` stands for the level aim; `1hpAim_a.kf` does not where the game
+    /// has a clip of that name beside the one it would replace, which the mounted files tell.
+    #[test]
+    fn a_stances_replacements_are_told_from_the_games_own_clips() {
+        use bevy::ecs::system::RunSystemOnce;
+        const LONGER: &str = "meshes\\animgroupoverride\\m\\_male\\1hpaim v2.kf";
+        const STOCK: &str = "meshes\\animgroupoverride\\m\\_male\\1hpaim_a.kf";
+        let (mut app, _files) = crate::outfits::tests::asset_fixture_with(|dir| {
+            let meshes = dir.join("meshes");
+            let (people, own) = (meshes.join("characters").join("_male"), meshes.join("animgroupoverride").join("m").join("_male"));
+            for (folder, name) in [(&people, "1hpaim_a.kf"), (&own, "1hpaim_a.kf"), (&own, "1hpaim v2.kf")] {
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::copy(meshes.join("mtidle.kf"), folder.join(name)).unwrap();
+            }
+        });
+        // Both files are read before the first frame, so one frame settles both actors.
+        app.world_mut()
+            .run_system_once(|mut parts: ResMut<ActorParts>, mut models: ModelCtx| {
+                let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
+                for file in [LONGER, STOCK] {
+                    assert!(ctx.clip(file).is_some(), "{file} loads");
+                    assert!(ctx.clip_ready(file));
+                }
+            })
+            .unwrap();
+        let skel = Arc::new(PreparedSkeleton { names: vec![Some("Weapon".into())], parents: vec![None], locals: vec![Transform::IDENTITY], by_name: HashMap::from([("Weapon".to_string(), 0)]), ..Default::default() });
+        let shared = crate::weapons::tests::aim_only(&skel);
+        let mut actor = |reference: u32| {
+            app.world_mut()
+                .spawn((
+                    ActorRig { reference, base: 1, body: 1, skeleton: "skeleton.nif".into(), skel: skel.clone(), nodes: vec![], base_scale: 1.0 },
+                    WeaponHold::new(shared.clone(), true, 0),
+                ))
+                .id()
+        };
+        let (longer, stock) = (actor(0x2000), actor(0x2001));
+        let file = |name: &str| vec![format!("AnimGroupOverride\\M\\_male\\{name}")];
+        app.insert_resource(ActorAnimFiles(HashMap::from([(0x2000, file("1hpAim v2.kf")), (0x2001, file("1hpAim_a.kf"))])));
+        app.init_resource::<PowerArmorWearers>();
+        app.add_systems(Update, apply_stances);
+        app.update();
+        let aim = |e: Entity| app.world().get::<WeaponHold>(e).unwrap().stance.path_for(EquipClip::Aim, false).to_ascii_lowercase();
+        assert_eq!(aim(longer), LONGER, "a file with more in its name plays for the aim");
+        assert!(Arc::ptr_eq(&app.world().get::<WeaponHold>(stock).unwrap().stance, &shared), "1hpaim_a is a clip of the game's own there");
     }
 
     #[test]

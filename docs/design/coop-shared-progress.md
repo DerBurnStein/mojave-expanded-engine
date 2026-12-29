@@ -53,7 +53,8 @@ Joining late fills in nothing already set.
 ### 3.2 Identity and presence
 
 - A character has a stable random ID (`coop_joint::CharacterId`), made the first time it
-  joins another player's game and sent with its join choice (`Progress::JointChoice`); a
+  joins another player's game and sent with its join choice (`Progress::JointChoice`), or
+  with sharing off while the join question is unanswered (`coop-quest-sync.md` §1); a
   solo save never carries one. A slot number never names a character across sessions.
 - The host's save keeps which characters were connected for each stage it set
   (`coop_joint::SessionPresence`, an optional field of the save, absent in a solo save). A
@@ -130,6 +131,19 @@ its own save keeps it only if the character claimed that stage (waiting in the l
 otherwise it is taken back with the rest of the host's story, so the own save never holds the item of a
 stage its own story has not reached. XP and caps are not hand-outs: they stay (experience is never
 lost on leaving) [design].
+
+The guest is told (#9521) [design]: when one of its saves leaves such items, notes or cards out, a
+corner message names them and says that the host's story gave them, each item once per visit and
+not at every autosave. The save made on leaving tells it in the run that follows, once the player
+is in a world (`nvf_play::save` `story_back`). Perks and spells taken back are only logged. Of an
+item the guest also has its own of, the units most like the given ones go
+(`Inventory::take_like`), so its own modded or worn copy stays as it is.
+
+**What the own save leaves out stands as it is** (owner decision 2026-12-22, #9563): a reward from a stage the
+character did not claim, such as Boone's beret, is not kept, worn or not; keeping the items that
+are no quest items was the alternative and was not taken. A known effect of the same rule: the
+count given is taken from what is left, so a guest that used up 5 handed stimpaks and then looted
+5 loses those 5 (`Game::coop_story_to_undo`, `CoopStory::undo_on`).
 
 **Early reward timing (#8652)** [design]: the host's `RewardLedger` holds a completion's
 reliable `Progress::Reward` for `AFTER` (60) frames so late-paying quest scripts are included.
