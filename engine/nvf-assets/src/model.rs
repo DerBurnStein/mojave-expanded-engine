@@ -431,6 +431,8 @@ pub struct RigShape {
     pub refraction: f32,
     /// A clip of the rig drives the shape's material.
     pub animated: bool,
+    /// As [`PreparedShape::external_emittance`].
+    pub external_emittance: bool,
     /// [design, #2685] Manager morphs bound by sequence name, sampled per instance.
     pub morph: Option<Arc<crate::morph::SequenceMorph>>,
     /// As [`PreparedShape::block`].
@@ -483,6 +485,21 @@ impl Rig {
     /// The sequence of animation group `name` (case-insensitive).
     pub fn group(&self, name: &str) -> Option<&Clip> {
         self.groups.iter().find(|c| c.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether a sequence of the model drives the emissive colour or multiplier of the shape
+    /// `name`: such a shape's glow is the clip's to set.
+    pub fn drives_glow(&self, name: &str) -> bool {
+        let door = self.door.iter().flat_map(|d| [&d.open, &d.close]);
+        self.idle.iter().chain(&self.effect).chain(&self.groups).chain(door).flat_map(|c| c.materials.iter()).any(|t| {
+            matches!(t.target, MaterialTarget::SelfIllum | MaterialTarget::EmissiveMult) && t.shape.eq_ignore_ascii_case(name)
+        })
+    }
+
+    /// Whether an emittance source colours the shape: it has External Emittance and no clip
+    /// drives its glow [design].
+    pub fn takes_emittance(&self, s: &RigShape) -> bool {
+        s.external_emittance && !(s.animated && self.drives_glow(&s.look.0))
     }
 
     /// Whether the model has a sequence besides those played by themselves or by doors
@@ -2875,7 +2892,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
                 let animated = animated_shapes.contains(&shape_name);
                 let (e, m) = props.emissive_parts();
                 let look = (shape_name.clone(), e, m, props.alpha_part());
-                r.shapes.push(RigShape { node, mesh, material: material.clone(), skin, look, refraction: props.refraction_part(), animated, morph: managed_morph, block: o.block as u32 });
+                r.shapes.push(RigShape { node, mesh, material: material.clone(), skin, look, refraction: props.refraction_part(), animated, external_emittance: props.external_emittance(), morph: managed_morph, block: o.block as u32 });
             }
         }
         // A shape only a visibility track shows is the rig's alone.
