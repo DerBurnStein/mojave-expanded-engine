@@ -138,6 +138,7 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 @if(NVF_PBR_PARALLAX_MASK && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types as parallax_mask_types;
 @if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_unlit_view, mesh_terrain_diagnostic, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, MeshTerrainInputs, LOOKUP_SUCCESS, LAND_ROUGHNESS, LAND_REFLECTANCE};
 @if(!NIF_SURFACE_BLEND) import nvf_assets::nif_surface_bindings::{env_cube_texel, env_mask_texel, env_mask_alpha};
+@if(NVF_EYE_GLINT && !NIF_SURFACE_BLEND) import nvf_assets::nif_surface_bindings::eye_glint_texel;
 // NVF_PBR_VIEW=reflection (nvf-assets authored.rs `PbrView::Reflection`): the view's cube,
 // read here only by this opted-in fragment (NVF_PBR_REFLECT) in a view that has one. The
 // light probe uniform also for NVF_PBR_METAL (nif_material.rs): nvf_view_has_cube.
@@ -291,6 +292,31 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
         return vec3(-r.x, r.y, -r.z);
     }
     return vec3(r.x, r.y, -r.z);
+}
+
+// NVF_EYE_GLINT (nif_material.rs `EYE_GLINT_DEF`; env_map.rs `eye_glint_uv`, its CPU mirror, and
+// the reasons; nif.md section 6 "Eye glint", #10669): where an eye reads the game's flat
+// reflection picture, by the view reflected about its interpolated normal, in view space, as a
+// sphere map [hypothesis].
+@if(NVF_EYE_GLINT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) fn eye_glint_uv(world_position: vec3<f32>, world_normal: vec3<f32>) -> vec2<f32> {
+    let v = normalize((view.view_from_world * vec4(view.world_position - world_position, 0.0)).xyz);
+    let turned = (view.view_from_world * vec4(world_normal, 0.0)).xyz;
+    let squared = dot(turned, turned);
+    let n = select(v, turned * inverseSqrt(max(squared, 1e-12)), squared > 1e-12);
+    let r = 2.0 * dot(v, n) * n - v;
+    let m = 2.0 * sqrt(max(r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0), 1e-8));
+    return vec2(0.5 + r.x / m, 0.5 - r.y / m);
+}
+
+// The glint on the lit colour: the picture x the scale (`how` x) x the scene light (`how` y 2),
+// added in display values, as the original's blends are taken to work [hypothesis].
+@if(NVF_EYE_GLINT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) fn eye_glint(lit: vec3<f32>, picture: vec3<f32>, how: vec4<f32>) -> vec3<f32> {
+    var strength = vec3(how.x);
+    if how.y > 1.5 {
+        strength *= env_scene_light();
+    }
+    // The strength is a factor on display values: add_display takes a linear colour.
+    return lit + add_display(picture * pow(strength, vec3(2.2)), 1.0, lit);
 }
 
 // Main-pass geometry uses the render viewport, which can be smaller than the
@@ -1159,6 +1185,10 @@ fn nif_fragment(
     @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) let eye_n = normalize(in.world_normal);
     @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) let eye_v = normalize(view.world_position - in.world_position.xyz);
     @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) let eye_shift = eye_iris_shift(in.uv, dpdx(camera_p), dpdy(camera_p), dpdx(in.uv), dpdy(in.uv), select(-eye_n, eye_n, is_front), eye_v);
+    // An eye's glint, its place in the picture and that place's change, before any discard.
+    @if(NVF_EYE_GLINT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) let glint_uv = eye_glint_uv(in.world_position.xyz, in.world_normal);
+    @if(NVF_EYE_GLINT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) let glint_dx = dpdx(glint_uv);
+    @if(NVF_EYE_GLINT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) let glint_dy = dpdy(glint_uv);
     // A hair-shader shape's strand direction (hair_strand): its texture coordinates and
     // their change, and the position's, across a view pixel, before any discard.
     @if(NVF_HAIR && VERTEX_UVS_A && !PREPASS_PIPELINE) let hair_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
@@ -1980,6 +2010,7 @@ fn nif_fragment(
             }
             out.color = vec4(out.color.rgb + reflection, out.color.a);
         }
+        @if(NVF_EYE_GLINT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) out.color = vec4(eye_glint(out.color.rgb, eye_glint_texel(in.instance_index, glint_uv, glint_dx, glint_dy), surface.env_how), out.color.a);
     } else {
         out.color = pbr_input.material.base_color;
         // An unlit shape with a non-black emissive colour is drawn at its emissive light:

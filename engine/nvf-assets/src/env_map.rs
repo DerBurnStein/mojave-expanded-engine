@@ -36,6 +36,12 @@
 //! `docs/handoff/observer-checks/8583-blended-window-envmap-light.md`]. The two sets keep
 //! their own switches ([`EnvAids::light_for`]).
 //!
+//! Eyes (#10669, nif.md §6 "Eye glint"): a shape with bit 17 Eye_Environment_Mapping beside
+//! bit 7 and no slot-4 cube gets the game's own flat picture [`EYE_GLINT_TEXTURE`]. How it
+//! follows the view, how strong it is and what dims it are [`eye_glint_uv`] and
+//! [`eye_glint_uniforms`] here and `eye_glint_uv` and `eye_glint` in nif_material.wesl, all
+//! [hypothesis] until observer check 10669-eye-glint is answered.
+//!
 //! Debug switches (development aids for comparing frames with the original's, not part
 //! of a release; read once at start; the run stays attended, as with every
 //! `NVF_PLAY_DEBUG_*` switch, nvf-play `test_aid.rs`). Each defaults to the renderer's own
@@ -85,6 +91,10 @@
 //!   node's origin). Default off [design, #2841]: the fade would change window shapes too
 //!   (#2462's pictures) and is not observed (observer check 276), so it stays out of the
 //!   default until a change of its own takes it up.
+//! - `NVF_PLAY_DEBUG_ENV_EYE=<factor>`: the eyes' glint × the factor (0: none, the pictures
+//!   from before #10669). Default 1.
+//! - `NVF_PLAY_DEBUG_ENV_EYE_LIGHT=scene|off`: the eyes' glint × the scene light, or the same
+//!   in every light. Default `scene`.
 
 use bevy::prelude::*;
 use std::sync::OnceLock;
@@ -135,6 +145,38 @@ pub(crate) struct ShapeEnv {
     pub scale: f32,
     pub window: bool,
     pub light_fade: bool,
+}
+
+/// The game's eye reflection texture: a flat picture, black with a soft bright spot and a
+/// smaller one [observed: #10669]. The human eye models set the eye flag and name no cube,
+/// so the original is taken to supply this one itself [hypothesis]. Read from the player's own files.
+pub(crate) const EYE_GLINT_TEXTURE: &str = "textures\\effects\\eyereflection.dds";
+
+/// `NifSurface::env` y of an eye with a glint (after the [`MaskMode`] codes). Its x stays 0,
+/// so the shader reads no cube.
+pub(crate) const EYE_GLINT_MARK: f32 = 3.0;
+
+/// The values an eye's material hands the shader for its glint (`NifSurface::env`,
+/// `NifSurface::env_how`): the mark; x the `environment_map_scale` × the switches, y 2 when
+/// the scene light ([`scene_light`]) scales it, else 0.
+///
+/// The scene light is the careful choice [hypothesis]: it can only dim the glint, as it does
+/// other shapes' reflections. The GECK wiki's "light doesn't fade" [documented: "NIF Shader
+/// Properties"] may mean the glint is the same in every light, which is
+/// `NVF_PLAY_DEBUG_ENV_EYE_LIGHT=off`.
+pub(crate) fn eye_glint_uniforms(scale: f32, aids: &EnvAids) -> (Vec4, Vec4) {
+    let light = if aids.eye_light == EnvLight::Off { 0.0 } else { 2.0 };
+    (Vec4::new(0.0, EYE_GLINT_MARK, 0.0, 0.0), Vec4::new(scale * aids.strength * aids.eye, light, 0.0, 0.0))
+}
+
+/// Where the glint picture is read, for `v` towards the viewer and the normal `n`, both in
+/// view space (x right, y up, z towards the viewer): a sphere map read by the reflected view
+/// direction [hypothesis]. The spot keeps its place as the camera sees the eye, whichever way
+/// the head turns. The CPU mirror of nif_material.wesl's `eye_glint_uv`.
+pub fn eye_glint_uv(v: Vec3, n: Vec3) -> Vec2 {
+    let r = 2.0 * v.dot(n) * n - v;
+    let m = 2.0 * (r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0)).max(1e-8).sqrt();
+    Vec2::new(0.5 + r.x / m, 0.5 - r.y / m)
 }
 
 /// What a shape without a slot-5 mask reflects with (`NVF_PLAY_DEBUG_ENV_NO_MASK`,
@@ -238,6 +280,10 @@ pub struct EnvAids {
     pub light: EnvLight,
     pub light_window: EnvLight,
     pub distance_fade: bool,
+    /// The eyes' glint × this ([`eye_glint_uniforms`]).
+    pub eye: f32,
+    /// What scales the eyes' glint: `Scene` or `Off`.
+    pub eye_light: EnvLight,
 }
 
 impl Default for EnvAids {
@@ -256,12 +302,14 @@ impl Default for EnvAids {
             light: EnvLight::Scene,
             light_window: EnvLight::Scene,
             distance_fade: false,
+            eye: 1.0,
+            eye_light: EnvLight::Scene,
         }
     }
 }
 
 /// The names of the debug switches, in the order the module docs give them.
-pub const ENV_SWITCHES: [&str; 13] = [
+pub const ENV_SWITCHES: [&str; 15] = [
     "NVF_PLAY_DEBUG_ENV_NON_WINDOW",
     "NVF_PLAY_DEBUG_ENV_STRENGTH",
     "NVF_PLAY_DEBUG_ENV_NO_MASK",
@@ -275,6 +323,8 @@ pub const ENV_SWITCHES: [&str; 13] = [
     "NVF_PLAY_DEBUG_ENV_LIGHT",
     "NVF_PLAY_DEBUG_ENV_LIGHT_WINDOW",
     "NVF_PLAY_DEBUG_ENV_DISTANCE_FADE",
+    "NVF_PLAY_DEBUG_ENV_EYE",
+    "NVF_PLAY_DEBUG_ENV_EYE_LIGHT",
 ];
 
 fn on_off(v: &str) -> Option<bool> {
@@ -373,6 +423,8 @@ impl EnvAids {
                 "NVF_PLAY_DEBUG_ENV_LIGHT" => put(&mut aids.light, light(v)),
                 "NVF_PLAY_DEBUG_ENV_LIGHT_WINDOW" => put(&mut aids.light_window, light(v)),
                 "NVF_PLAY_DEBUG_ENV_DISTANCE_FADE" => put(&mut aids.distance_fade, on_off(v)),
+                "NVF_PLAY_DEBUG_ENV_EYE" => put(&mut aids.eye, strength(v)),
+                "NVF_PLAY_DEBUG_ENV_EYE_LIGHT" => put(&mut aids.eye_light, light(v).filter(|l| matches!(l, EnvLight::Scene | EnvLight::Off))),
                 _ => true,
             };
             if !ok {
@@ -592,6 +644,8 @@ mod tests {
             ("NVF_PLAY_DEBUG_ENV_LIGHT", "fade-flag"),
             ("NVF_PLAY_DEBUG_ENV_LIGHT_WINDOW", "off"),
             ("NVF_PLAY_DEBUG_ENV_DISTANCE_FADE", "on"),
+            ("NVF_PLAY_DEBUG_ENV_EYE", "0"),
+            ("NVF_PLAY_DEBUG_ENV_EYE_LIGHT", "off"),
         ]));
         assert!(bad.is_empty());
         assert_eq!(
@@ -609,7 +663,9 @@ mod tests {
                 blend_window: EnvBlend::Weighted,
                 light: EnvLight::FadeFlag,
                 light_window: EnvLight::Off,
-                distance_fade: true
+                distance_fade: true,
+                eye: 0.0,
+                eye_light: EnvLight::Off,
             }
         );
         let (b, bad) = EnvAids::parse(set(&[("NVF_PLAY_DEBUG_ENV_STRENGTH", "-1"), ("NVF_PLAY_DEBUG_ENV_AXES", "sideways")]));
@@ -849,6 +905,39 @@ mod tests {
         m.extension.env.y = 0.0;
         m.extension.env_how.y = 1.0;
         assert_eq!(describe("c_e.dds", &m), "c_e.dds, scale 1.20, no mask, opaque, by received light");
+    }
+
+    /// The glint's place in its picture follows the eye as the camera sees it: the middle where
+    /// the eye faces the camera, up and right in the picture for a normal up and right.
+    #[test]
+    fn the_eye_glint_is_read_by_the_view() {
+        let v = Vec3::Z;
+        assert!(eye_glint_uv(v, v).distance(Vec2::splat(0.5)) < 1e-6);
+        let up = eye_glint_uv(v, Vec3::new(0.0, 0.5, 0.75f32.sqrt()));
+        assert!((up.x - 0.5).abs() < 1e-6 && up.y < 0.3, "{up}");
+        let right = eye_glint_uv(v, Vec3::new(0.5, 0.0, 0.75f32.sqrt()));
+        assert!((right.y - 0.5).abs() < 1e-6 && right.x > 0.7, "{right}");
+        // Every normal seen by the camera stays inside the picture.
+        for i in 0..64 {
+            for j in 0..32 {
+                let (a, t) = (i as f32 * 0.098, j as f32 * 0.049);
+                let uv = eye_glint_uv(v, Vec3::new(t.sin() * a.cos(), t.sin() * a.sin(), t.cos()));
+                assert!(uv.cmpge(Vec2::ZERO).all() && uv.cmple(Vec2::ONE).all(), "{uv}");
+            }
+        }
+        let shader = include_str!("nif_material.wesl");
+        assert!(shader.contains("let m = 2.0 * sqrt(max(r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0), 1e-8));"));
+        assert!(shader.contains("return vec2(0.5 + r.x / m, 0.5 - r.y / m);"));
+    }
+
+    #[test]
+    fn the_eye_glint_takes_the_scale_and_the_switches() {
+        let d = EnvAids::default();
+        let (env, how) = eye_glint_uniforms(1.5, &d);
+        assert_eq!((env, how), (Vec4::new(0.0, EYE_GLINT_MARK, 0.0, 0.0), Vec4::new(1.5, 2.0, 0.0, 0.0)));
+        assert_eq!(eye_glint_uniforms(1.5, &EnvAids { eye: 0.5, eye_light: EnvLight::Off, ..d }).1, Vec4::new(0.75, 0.0, 0.0, 0.0));
+        let (a, bad) = EnvAids::parse(set(&[("NVF_PLAY_DEBUG_ENV_EYE_LIGHT", "all")]));
+        assert_eq!((a, bad.len()), (d, 1), "only scene and off");
     }
 
     /// Non-window environment maps (weapons, armor, props: `env_how.z < 0.5`) apply received-light

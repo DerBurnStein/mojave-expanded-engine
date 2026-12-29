@@ -2680,6 +2680,8 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     // Shapes without the window flag drawn with an environment map, each with how
     // (nif.md §6 "Environment maps on other shapes").
     let mut other_env: Vec<String> = Vec::new();
+    // Eyes that take the game's reflection picture (env_map.rs, #10669).
+    let mut eye_glints: Vec<String> = Vec::new();
     // The triangles of the shapes taken so far, by plane (`plane_triangles`), and the
     // shapes drawn over an earlier one they lie on (#5798).
     let mut earlier_triangles = CoplanarTriangles::default();
@@ -2818,6 +2820,8 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
             env_shapes.push(shape_name.clone());
         } else if material.extension.env.x > 0.0 {
             other_env.push(format!("{shape_name} ({})", crate::env_map::describe(props.textures.get(4).map_or("-", String::as_str), &material)));
+        } else if material.extension.env.y == crate::env_map::EYE_GLINT_MARK {
+            eye_glints.push(format!("{shape_name} (scale {:.2})", material.extension.env_how.x));
         }
         if let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
             for v in p {
@@ -2919,6 +2923,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     }
     if !other_env.is_empty() {
         info!("{path}: {} shape(s) with an environment map, no window flag: {}", other_env.len(), other_env.join("; "));
+    }
+    if !eye_glints.is_empty() {
+        info!("{path}: {} eye shape(s) with the game's eye reflection: {}", eye_glints.len(), eye_glints.join(", "));
     }
     if !swaps.is_empty() {
         info!("{path}: texture swap: {} entr(ies), {} shape(s) retextured: {}", swaps.len(), swapped.len(), swapped.join(", "));

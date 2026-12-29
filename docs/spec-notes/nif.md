@@ -2216,6 +2216,27 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
 
 ### Initially hidden actor part shapes (`NiAVObject` flags bit 0)
 
+- **Eye glint** (#10669). All eight human eye models set shader flag bits 7
+  Environment_Mapping and 17 Eye_Environment_Mapping [documented: nif.xml flag names] with an
+  environment map scale of 1, and name no texture in slots 4 and 5 [observed: the files]. The
+  game's `textures\effects\eyereflection.dds` is a flat picture, black with a soft bright spot,
+  a smaller one beside it and a faint haze [observed: the file]. The original is taken to draw
+  it on such shapes by itself [hypothesis]; it was drawn nowhere here before.
+  - Drawn on lit shapes with both flags, a scale above 0 and an empty slot 4
+    (`nif_spawn::shape_eye_glint`), so on every eye built that way whatever the race or age,
+    and on spectacle lenses that are. A shape that names a cube keeps what it had. The picture
+    comes from the player's files, so a mod's replacement is used; without it nothing is drawn.
+  - Read as a sphere map: the view direction reflected about the vertex normal, in view space
+    (`env_map::eye_glint_uv`) [hypothesis]. The spot then stays put in the eye as the camera
+    sees it, whether the head, the eyes or the camera turn.
+  - Strength: the picture × the environment map scale × the scene light
+    (`env_map::scene_light`), added to the lit colour in display values [hypothesis]. The scene
+    light can only dim it. "Light doesn't fade" (the GECK wiki, above) may mean that the
+    original's is as bright in the dark; that is left to the check.
+  - The same under Physical lighting. With Subsurface scattering the cornea's own highlight of
+    the sun and lamps comes on top, so an eye can show both [design: not yet compared].
+  - `NVF_PLAY_DEBUG_ENV_EYE=<factor>` scales it (0: none) and
+    `NVF_PLAY_DEBUG_ENV_EYE_LIGHT=off` leaves out the scene light. Observer check 10669-eye-glint.
 - [documented: nif.xml `NiAVObject` flags bit 0 = Hidden; GECK wiki `SetNifBlockFlag`]
   Actor armor and equipment NIFs may include non-editor-marker shapes whose own or
   ancestor `NiAVObject` flags have bit `0` (`Hidden`) set so scripts can reveal or hide

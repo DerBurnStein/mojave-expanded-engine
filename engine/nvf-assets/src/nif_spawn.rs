@@ -162,6 +162,8 @@ pub(crate) struct Props {
     pub(crate) skin: bool,
     /// Eye mesh (`Eye_Environment_Mapping` bit 17, `eyecubemap`, or `characters/eyes/`).
     pub(crate) eye: bool,
+    /// BSShaderFlags bit 17 Eye_Environment_Mapping itself, on a lit shader ([`shape_eye_glint`]).
+    eye_flag: bool,
     /// The view-angle falloff of a BSShaderNoLightingProperty that switches it on
     /// ([`property_falloff`]).
     falloff: Option<Falloff>,
@@ -463,6 +465,16 @@ pub(crate) fn shape_env(props: &Props, aids: &crate::env_map::EnvAids) -> Option
     Some(crate::env_map::ShapeEnv { cube: slot(4)?, mask: slot(5), scale: f.scale, window: f.window, light_fade: f.light_fade })
 }
 
+/// The scale of an eye's glint (#10669, docs/spec-notes/nif.md §6 "Eye glint"): a lit shape
+/// with BSShaderFlags bits 7 Environment_Mapping and 17 Eye_Environment_Mapping [documented:
+/// nif.xml flag names], a scale above 0 and no slot-4 texture of its own takes the game's eye
+/// reflection ([`crate::env_map::EYE_GLINT_TEXTURE`]) [hypothesis]. `None` for every other shape.
+pub(crate) fn shape_eye_glint(props: &Props, aids: &crate::env_map::EnvAids) -> Option<f32> {
+    let f = props.env.filter(|f| props.eye_flag && f.scale > 0.0 && !props.unlit)?;
+    let named = props.textures.get(4).is_some_and(|t| !t.is_empty());
+    (!named && aids.eye > 0.0 && aids.strength > 0.0).then_some(f.scale)
+}
+
 /// Whether a shader property's shapes take their vertex alpha: with BSShaderFlags bit 3
 /// "Vertex_Alpha", and on an unlit shape (BSShaderNoLightingProperty) also with bit 19
 /// "Dynamic_Alpha" [documented: nif.xml flag names; hypothesis for the second: the
@@ -516,6 +528,7 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut Props) {
         p.falloff = None;
         p.parallax = false;
         let lit = dec.is_a(r as usize, "BSShaderPPLightingProperty");
+        p.eye_flag = lit && flags & (1 << 17) != 0;
         p.env = (lit && env_flags(flags)).then(|| crate::env_map::EnvFlags {
             scale: s.float("environment_map_scale").unwrap_or(1.0),
             window: window_env_flags(flags),
@@ -2011,6 +2024,10 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         (material.extension.env, material.extension.env_how) = crate::env_map::env_uniforms(&e, mode, blended, aids);
         material.extension.env_cube = Some(cube);
         material.extension.env_mask = mask;
+    } else if let Some((scale, picture)) = shape_eye_glint(props, aids).and_then(|s| Some((s, textures.texture(crate::env_map::EYE_GLINT_TEXTURE, true)?))) {
+        // The flat picture in the mask's slot, which an eye without a cube leaves free.
+        (material.extension.env, material.extension.env_how) = crate::env_map::eye_glint_uniforms(scale, aids);
+        material.extension.env_mask = Some(picture);
     }
     material.extension.emissive_rule = shape_emissive_rule(props, alpha_mode);
     if props.unlit {
@@ -3431,6 +3448,64 @@ mod tests {
         }
     }
 
+    /// #10669: an eye that asks for a reflection and names none gets the game's eye picture;
+    /// one with a cube of its own, without the flag, unlit or at scale 0 does not.
+    #[test]
+    fn an_eye_without_a_cube_takes_the_games_glint() {
+        #[derive(Default)]
+        struct Asked(Vec<String>, bool);
+        impl TextureSource for Asked {
+            fn texture(&mut self, path: &str, srgb: bool) -> Option<Handle<Image>> {
+                self.0.push(format!("{path} {srgb}"));
+                (!self.1 || !path.contains("eyereflection")).then(Handle::default)
+            }
+            fn lacks_alpha(&self, _: &Handle<Image>) -> bool {
+                false
+            }
+            fn alpha_is_mask(&self, _: &str) -> bool {
+                false
+            }
+            fn alpha_is_opaque(&self, _: &str) -> bool {
+                false
+            }
+            fn resolve(&self, raw_path: &str) -> String {
+                fnv_vfs::texture_path(raw_path)
+            }
+            fn pbr_set(&mut self, _: &str) -> Option<crate::authored::PbrSet> {
+                None
+            }
+            fn authored_on(&self) -> bool {
+                false
+            }
+        }
+        let aids = crate::env_map::EnvAids::default();
+        let flags = crate::env_map::EnvFlags { scale: 1.25, window: false, light_fade: false };
+        let eye = Props { eye: true, eye_flag: true, env: Some(flags), textures: texture_set(&["made_up_eye.dds", "", "", "", "", ""]), ..Default::default() };
+        let build = |p: &Props, asked: &mut Asked, aids: &crate::env_map::EnvAids| shape_material_inner(p, &mut triangle(), asked, Tangents::Generate, aids).0;
+        let mut asked = Asked::default();
+        let m = build(&eye, &mut asked, &aids);
+        let glint = format!("{} true", crate::env_map::EYE_GLINT_TEXTURE);
+        assert!(asked.0.contains(&glint), "{:?}", asked.0);
+        assert_eq!((m.extension.env.x, m.extension.env.y, m.extension.env_how.x), (0.0, crate::env_map::EYE_GLINT_MARK, 1.25));
+        assert!(m.extension.env_mask.is_some() && m.extension.env_cube.is_none());
+        // The player's files lack it: the eye as before.
+        let m = build(&eye, &mut Asked(Vec::new(), true), &aids);
+        assert_eq!((m.extension.env, m.extension.env_mask.is_some()), (Vec4::ZERO, false));
+        let others = [
+            Props { eye_flag: false, ..eye.clone() },
+            Props { env: None, ..eye.clone() },
+            Props { env: Some(crate::env_map::EnvFlags { scale: 0.0, ..flags }), ..eye.clone() },
+            Props { unlit: true, ..eye.clone() },
+            Props { textures: texture_set(&["made_up_eye.dds", "", "", "", "made_up_e.dds"]), ..eye.clone() },
+        ];
+        for (i, p) in others.iter().enumerate() {
+            let mut asked = Asked::default();
+            assert_eq!(build(p, &mut asked, &aids).extension.env, Vec4::ZERO, "{i}");
+            assert!(!asked.0.contains(&glint), "{i}");
+        }
+        assert_eq!(shape_eye_glint(&eye, &crate::env_map::EnvAids { eye: 0.0, ..aids }), None, "switched off");
+    }
+
     /// [`AllTextures`] whose base textures' alpha is a mask (a blended cut-out's).
     struct AllMaskTextures;
     impl TextureSource for AllMaskTextures {
@@ -4074,6 +4149,10 @@ mod tests {
         let window = env_model_props((1 << 7) | (1 << 21));
         let (w, _) = shape_material_inner(&window, &mut tri.clone(), &mut AllTextures, Tangents::Generate, &d);
         assert_eq!(w.extension.env_how.z, 1.0, "both flags: a window shape");
+        // The eye flag is read from the file; this set names a cube of its own, so no glint.
+        let eye = env_model_props((1 << 7) | (1 << 17));
+        assert!(eye.eye_flag && !props.eye_flag && shape_eye_glint(&eye, &d).is_none());
+        assert_eq!(shape_eye_glint(&Props { textures: Vec::new(), ..eye }, &d), Some(1.5));
         let plain = env_model_props(1 << 21);
         assert_eq!(plain.env, None);
         let (n, _) = shape_material_inner(&plain, &mut tri, &mut AllTextures, Tangents::Generate, &d);
