@@ -1128,10 +1128,10 @@ at `8a9abf4a9`, then with the experiment's gains at `8e1f196c6`].
 
 ## Legacy materials under Physical lighting
 
-[design] The setting **Legacy "PBR" support - Experimental** (`legacy-pbr`; needs Physical
-lighting, read at the start, off by default). Many mods' textures are made for the original's
-shading and a published replacement renderer, not for the native `textures\pbr` sets above:
-they carry no ORM, and what they say about the surface is spread over the game's own slots.
+[design] The setting **Legacy "PBR" support (experimental)** (`legacy-pbr`; needs Physical
+lighting, read at the start, off by default). It is for textures made for the original's
+shading rather than as a native `textures\pbr` set above: they carry no ORM, and what they say
+about the surface is spread over the game's own slots.
 With the setting off Physical lighting shades such a shape as before (roughness from the
 glossiness, raised by the diffuse texture's name for dry ground, wood and stone; reflectance
 held to F0 0.023; the environment map added after lighting). With it on, a shape that is lit,
@@ -1139,9 +1139,9 @@ opaque or alpha-tested, has the specular flag and a specular mask (the normal ma
 and is not skin, an eye, hair, an outfit or drawn from an authored set takes its highlight
 from two controls read apart:
 
-- **Highlight strength: the normal map's alpha** [documented: docs/spec-notes/nif.md §6
-  "Specular"; the texture authors' own published descriptions call it the gloss or specular
-  mask]. It scales the reflectance as before (Bevy's specular texture), up to reflectance 0.7
+- **Highlight strength: the normal map's alpha** [documented: nif.xml calls texture slot 1
+  "normal (+ gloss in alpha)", docs/spec-notes/nif.md §6 "Specular"; that it scales the
+  highlight's strength is that section's hypothesis]. It scales the reflectance as before (Bevy's specular texture), up to reflectance 0.7
   (F0 0.078, the top of the dielectric range) instead of 0.38. Dark texels are also dulled
   towards roughness 0.94, as before. Like the 0.38 hold it replaces, it applies only to a
   shape without an environment map.
@@ -1149,9 +1149,9 @@ from two controls read apart:
   Its roughness (`nif_spawn.rs` `gloss_roughness`) held to 0.22 to 0.9 (`authored.rs`
   `legacy_roughness`), with no guess from the texture's name.
 
-The metallic stays 0 and the base colour is untouched: no slot says which texels are metal
-[documented: the replacement renderer's public wiki lists its metalness scale as unused, with
-no metal maps], so a painted diffuse is never taken for a metal's reflectance.
+The metallic stays 0 and the base colour is untouched [design]: none of the slots NVForever
+reads is known to say which texels are metal, so a painted diffuse is never taken for a
+metal's reflectance.
 
 **Reflections are not this setting's.** The environment map, its mask and its scale are read
 as with the setting off: an environment-mapped shape's additive reflection is the same with
@@ -1164,8 +1164,10 @@ a legacy shape at all.
 class shading; no debug view shows the two controls yet. Every number above is a tuning value
 chosen without a picture from the game.
 
-Skin, eyes and hair are drawn without the shader def, so they keep the 0.38 cap also with
-subsurface scattering off (`nif_material.rs` `legacy_defs`).
+Skin, eyes, hair and foliage are drawn without the shader def, so they keep the 0.38 cap also
+with subsurface scattering off (`nif_material.rs` `legacy_defs`). No NIF shape is marked as
+foliage yet (#4266), so for now a plant's alpha-tested shape with the specular flag and a mask
+is shaded as any other legacy shape.
 
 Code: `authored.rs` `legacy_pbr`, `legacy_roughness`; `nif_spawn.rs` `legacy`;
 `nif_material.wesl` `NVF_LEGACY_PBR`; nvf-shader-tests `legacy_pbr_compiles_in_every_main_pass_variant`.

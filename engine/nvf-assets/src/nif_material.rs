@@ -510,12 +510,13 @@ fn metal_defs(reflect: bool, physical: bool) -> &'static [&'static str] {
 }
 
 /// The main pass's legacy "PBR" def (`crate::authored::LEGACY_PBR_DEF`): with the setting on
-/// (`on`, the run's `authored::legacy_pbr`), for every shape but skin, an eye or hair
-/// (`actor_part`). Those are not legacy materials (nif_spawn.rs `legacy`), and without
-/// subsurface scattering they carry no def of their own that keeps them out of the shader's
-/// block, so the def would raise their reflectance cap.
-fn legacy_defs(on: bool, actor_part: bool) -> &'static [&'static str] {
-    if on && !actor_part { &[crate::authored::LEGACY_PBR_DEF] } else { &[] }
+/// (`on`, the run's `authored::legacy_pbr`), for every shape but skin, an eye, hair or
+/// foliage. Those are not legacy materials (nif_spawn.rs `legacy`), and without subsurface
+/// scattering they carry no def of their own that keeps them out of the shader's block, so the
+/// def would raise their reflectance cap. Nothing marks a NIF shape as foliage yet
+/// (`NifSurface::foliage`, #4266): until then a plant's shape is any other shape here.
+fn legacy_defs(on: bool, shape: &NifSurfaceKey) -> &'static [&'static str] {
+    if on && !(shape.skin || shape.eye || shape.hair || shape.foliage) { &[crate::authored::LEGACY_PBR_DEF] } else { &[] }
 }
 
 /// A pipeline that must not take the ambient occlusion although bevy_pbr's rule gives it the
@@ -1675,7 +1676,7 @@ impl MaterialExtension for NifSurface {
         let physical_def: &[&str] = if crate::authored::physical_pbr() { &["NVF_PHYSICAL_PBR"] } else { &[] };
         // Legacy "PBR" support (authored.rs `legacy_pbr`, on only with Physical lighting): the
         // game's own materials' highlight shaded by their specular mask and glossiness.
-        let legacy_def = legacy_defs(crate::authored::legacy_pbr(), key.bind_group_data.skin || key.bind_group_data.eye || key.bind_group_data.hair);
+        let legacy_def = legacy_defs(crate::authored::legacy_pbr(), &key.bind_group_data);
         // Subsurface scattering (part 6 of #3828's split, graphics-enhanced.md §3.26).
         let sss_def = scattering_def(
             crate::authored::sss_enabled(),
@@ -1706,7 +1707,7 @@ impl MaterialExtension for NifSurface {
             &[]
         };
         let view_defs = crate::authored::view().shader_defs();
-        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && legacy_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(legacy_def).chain(sss_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
             }
@@ -3315,15 +3316,23 @@ mod tests {
         assert_eq!(shader.lines().filter(|l| l.trim_start().starts_with("@if(") && l.contains("NVF_LEGACY_PBR)")).count(), 3);
     }
 
-    /// Skin, eyes and hair never take the legacy def, whatever subsurface scattering is set to
-    /// (off, its default, they have no def of their own and reach the legacy cap's block).
+    /// Skin, eyes, hair and foliage never take the legacy def, whatever subsurface scattering
+    /// is set to (off, its default, they have no def of their own and reach the legacy cap's
+    /// block); with the setting off no shape takes it.
     #[test]
-    fn legacy_pbr_leaves_skin_eyes_and_hair_out() {
-        assert_eq!(legacy_defs(true, false), [crate::authored::LEGACY_PBR_DEF]);
-        assert!(legacy_defs(true, true).is_empty() && legacy_defs(false, false).is_empty());
-        let source = include_str!("nif_material.rs").replace("\r\n", "\n");
-        let call = ["legacy_defs(crate::authored::legacy_pbr(), ", "key.bind_group_data.skin || key.bind_group_data.eye || key.bind_group_data.hair)"].concat();
-        assert_eq!(source.matches(&call).count(), 1, "the pipeline asks for the shape's part");
+    fn legacy_pbr_leaves_skin_eyes_hair_and_foliage_out() {
+        let plain = NifSurfaceKey::from(&NifSurface::default());
+        assert_eq!(legacy_defs(true, &plain), [crate::authored::LEGACY_PBR_DEF]);
+        assert!(legacy_defs(false, &plain).is_empty());
+        for left_out in [
+            NifSurface { skin: true, ..default() },
+            NifSurface { eye: true, ..default() },
+            NifSurface { hair: true, ..default() },
+            NifSurface { foliage: true, ..default() },
+        ] {
+            let key = NifSurfaceKey::from(&left_out);
+            assert!(legacy_defs(true, &key).is_empty(), "{key:?}");
+        }
     }
 
     /// First-person depth (module notes): the squeeze keeps the near plane at 1, puts the

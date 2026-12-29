@@ -2040,7 +2040,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         ),
         (
             "legacy-pbr",
-            "Legacy \"PBR\" support - Experimental",
+            "Legacy \"PBR\" support (experimental)",
             LEGACY_PBR_NOTE,
             "--graphics-only",
             |w| w.resource::<Graphics>().legacy_pbr,

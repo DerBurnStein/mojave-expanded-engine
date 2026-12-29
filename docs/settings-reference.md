@@ -2072,7 +2072,7 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.25
 
-### `legacy-pbr`: Legacy "PBR" support - Experimental
+### `legacy-pbr`: Legacy "PBR" support (experimental)
 
 - On the page: On: mods' gloss masks keep worn edges and broad highlights under Physical lighting. Needs
   Physical lighting and a restart. Not in the original.
