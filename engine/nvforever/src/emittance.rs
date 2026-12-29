@@ -14,8 +14,9 @@
 //! weather has warm sunlight by day and black at night, and in game they are warm yellow.
 //!
 //! Each (material, source) pair gets its own material copy, recoloured when the hour
-//! moves. The source's colour takes the place of the shape's own emissive colour (its
-//! multiplier stays), and a reference outdoors without XEMI takes the sunlight of the
+//! moves. On an unlit alpha-blended shape the source's colour takes the place of the
+//! shape's own emissive colour (its multiplier stays; every other shape's is multiplied by
+//! it), and such a shape on a reference outdoors without XEMI takes the sunlight of the
 //! weather on screen (`fnv_world::lighting::SKY`): Gomorrah's courtyard lights store yellow
 //! and light its tower blue-white at night [hypothesis, fitted to the original's frames,
 //! #10626; world.md §8]. Indoors a reference without XEMI keeps the shared material, as does
@@ -65,6 +66,9 @@ struct Driven {
 /// writes a copy of its own, which takes the glow from this one ([`follow_glow`]).
 #[derive(Component)]
 pub struct FollowsGlow(Handle<NifMaterial>);
+
+/// Shapes that began to follow a source, or whose clip copies were just made.
+type NewlyDriven = Or<(Added<FollowsGlow>, Added<RigMaterials>)>;
 
 /// Dress the shape `e` of an animated model in the driven material `copy`.
 pub fn wear(commands: &mut Commands, e: Entity, copy: Handle<NifMaterial>) {
@@ -352,7 +356,7 @@ fn follow_glow(
     state: Res<EmittanceState>,
     mut seen: Local<u64>,
     follows: Query<&FollowsGlow>,
-    new: Query<(), Or<(Added<FollowsGlow>, Added<RigMaterials>)>>,
+    new: Query<(), NewlyDriven>,
     rigs: Query<&RigMaterials>,
     mut materials: ResMut<Assets<NifMaterial>>,
 ) {
