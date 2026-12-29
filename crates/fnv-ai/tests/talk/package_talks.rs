@@ -547,6 +547,32 @@ fn a_reset_ai_after_a_door_has_the_talk_again() {
     assert!(run_until(&mut s, 10.0, |s| s.talks() == 2), "{:?}", s.events());
 }
 
+/// The end script of the one line of the elder's talk calls ResetAI on her, as each line of
+/// Honest Hearts' arrival does (#9673), and the periodic choice comes before the AI's next
+/// update: the talk that is over does not count as the talk of the package begun afresh, so
+/// she talks again. Before, the choice met the goal the script had just forgotten, and she
+/// said nothing more: the scene stood still, the player's controls held.
+#[test]
+fn a_reset_ai_by_the_talks_line_has_the_talk_again_whenever_the_choice_comes() {
+    let f = fixture();
+    let mut s = elder_sim(&f);
+    let lines_over = |s: &Sim| s.game.events.iter().filter(|e| matches!(e.kind, EventKind::LineEnded { info, .. } if info.0 == I_ELDER[0])).count();
+    let mut resets = 0;
+    for _ in 0..800 {
+        s.game.tick();
+        if resets == 0 && lines_over(&s) == 1 {
+            resets = 1;
+            call(&mut s, "ResetAI", ELDER, &[]);
+            s.game.update_package(ELDER);
+        }
+        s.ai.update(&mut s.game, &s.nav, 0.25);
+    }
+    assert_eq!(resets, 1, "{:?}", s.events());
+    let said_first = said(&s).iter().filter(|l| **l == (ELDER, I_ELDER[0])).count();
+    // Once more, and no more than that.
+    assert_eq!((said_first, s.agent(R_ELDER).talk), (2, Some(Talking::Done)), "{:?} {:?}", said(&s), s.events());
+}
+
 // ---- a talk through a talking activator (#10301) ------------------------------------------
 
 /// The player's conversation with the doctor, held through `through`, is over.
