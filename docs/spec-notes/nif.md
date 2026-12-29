@@ -2213,12 +2213,9 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   #2462's set alone). The model log names each model's reflecting shapes without the
   window flag ("N shape(s) with an environment map, no window flag: …", model.rs); smoke
   `env-maps-saloon`, `env-maps-saloon-before`.
-
-### Initially hidden actor part shapes (`NiAVObject` flags bit 0)
-
 - **Eye glint** (#10669). All eight human eye models set shader flag bits 7
-  Environment_Mapping and 17 Eye_Environment_Mapping [documented: nif.xml flag names] with an
-  environment map scale of 1, and name no texture in slots 4 and 5 [observed: the files]. The
+  Environment_Mapping and 17 Eye_Environment_Mapping [documented: nif.xml flag names] and
+  name no texture in slots 4 and 5 [observed: the files]. The
   game's `textures\effects\eyereflection.dds` is a flat picture, black with a soft bright spot,
   a smaller one beside it and a faint haze [observed: the file]. The original is taken to draw
   it on such shapes by itself [hypothesis]; it was drawn nowhere here before.
@@ -2242,13 +2239,16 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
     texture coordinates do not fit: the spot's place is mirrored between the eyes and the
     second spot's is not.
   - Strength: the picture's stored values × the environment map scale × 0.4
-    (`env_map::EYE_GLINT_STRENGTH`) [design: fitted to those pictures; no stored value gives
-    it], added to the lit colour in display values [hypothesis].
+    (`env_map::EYE_GLINT_STRENGTH`) [design: fitted to those pictures; neither the eye
+    models' scale nor the picture gives it], added to the lit colour in display values [hypothesis].
   - The same under Physical lighting. With Subsurface scattering the cornea's own highlight of
     the sun and lamps comes on top, so an eye can show both [design: not yet compared].
   - `NVF_PLAY_DEBUG_ENV_EYE=<factor>` scales it (0: none) and
     `NVF_PLAY_DEBUG_ENV_EYE_LIGHT=scene` scales it by the scene light. Observer check
     10669-eye-glint (the side views, a dim room, a ghoul and a child are open).
+
+### Initially hidden actor part shapes (`NiAVObject` flags bit 0)
+
 - [documented: nif.xml `NiAVObject` flags bit 0 = Hidden; GECK wiki `SetNifBlockFlag`]
   Actor armor and equipment NIFs may include non-editor-marker shapes whose own or
   ancestor `NiAVObject` flags have bit `0` (`Hidden`) set so scripts can reveal or hide

@@ -159,8 +159,8 @@ pub(crate) const EYE_GLINT_MARK: f32 = 3.0;
 /// How much of the picture's display value the glint adds [design]: in the original the spot
 /// peaks at about 104 of 255 over an iris of 17 by day and at 101 over 14 at 23:00, so it adds
 /// about 87 in either light; at strength 1 ours peaked at about 243 there [observed:
-/// p199_veronica_eye_glint_10669, one picture each]. No stored value gives the factor: the eye
-/// models' scale is 1 and the picture has no alpha.
+/// p199_veronica_eye_glint_10669, one picture each]. Neither the eye models' scale nor the
+/// picture gives the factor.
 pub(crate) const EYE_GLINT_STRENGTH: f32 = 0.4;
 
 /// The values an eye's material hands the shader for its glint (`NifSurface::env`,
