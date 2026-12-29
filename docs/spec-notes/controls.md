@@ -258,6 +258,15 @@ The state is the script runtime's (`fnv_game::functions::player`,
   then `DisablePlayerControls 1 1 1 1 0 0 1`; stage 55 `DisablePlayerControls 0 1 1 0 0
   0 1` then `EnablePlayerControls 1 0 0 1 1 1 0`; stage 110 `DisablePlayerControls 1 1 1
   1 1 1 1` then `EnablePlayerControls 1 0 0 1 1 1 0`.
+- The longest wait a script makes with the controls off is 30 s: the end scripts of
+  Daniel's three lines that end The Grand Staircase (HonestHearts.esm INFO 0x010093AA,
+  0x01010718, 0x01010723) call `DisablePlayerControls` and set NVDLC02MQ05Timer's or
+  NVDLC02MQ04Timer's 30 s; the timer moves the player and Joshua to the Pine Creek
+  markers, and Joshua's force greet gives the controls back (0x0100F8BD through
+  NVDLC02MQ05 stage 20, or 0x0100F2AD's begin script). Other timers set by units that
+  take the controls are 25 s or less [observed: `fnvtool script decompile` over
+  FalloutNV.esm, DeadMoney.esm, HonestHearts.esm, OldWorldBlues.esm and LonesomeRoad.esm].
+  So `fnv_game::softlock` calls a hold a soft lock only after 45 s (#7008) [design].
 - **Short parameter lists and 0-arg default (settled):** both `DisablePlayerControls`
   (0 parameters) and `DisablePlayerControls 1 1` (2 parameters) disable `[movement,
   Pip-Boy, fighting]` and leave `[POV, looking, rollover, sneaking]` enabled (`1110000`),

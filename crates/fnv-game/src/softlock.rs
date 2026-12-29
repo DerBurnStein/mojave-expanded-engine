@@ -39,11 +39,14 @@ use crate::game::Game;
 use crate::trace::EventKind;
 use fnv_sim::FormId;
 
-/// Seconds the movement controls may be held with no story event. The longest waits
-/// scripts are known to make with the controls off are a few seconds (fades, the 4 s
-/// before Hardin's training package, #2309); an actor walking up to the player takes
-/// longer, hence the margin.
-pub const CONTROLS_SECS: f64 = 30.0;
+/// Seconds the movement controls may be held with no story event. The longest wait the
+/// game's scripts make with the controls off is 30 s: Daniel's three lines that end The
+/// Grand Staircase (HonestHearts.esm INFO 0x010093AA, 0x01010718, 0x01010723) take the
+/// controls and run a 30 s timer before the player is moved [observed: fnvtool script
+/// decompile over FalloutNV.esm and the four story add-ons; the next longest is 25 s]. At
+/// a limit of 30 s each of them was reported as a soft lock in a game that went on
+/// (#7008), hence the margin [design].
+pub const CONTROLS_SECS: f64 = 45.0;
 pub const DEAD_END_SECS: f64 = 5.0;
 pub const LINE_SECS: f64 = 120.0;
 pub const MENU_SECS: f64 = 5.0;

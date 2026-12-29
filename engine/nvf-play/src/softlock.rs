@@ -16,8 +16,8 @@
 //!   and it is a `softlock` line of the script trace.
 //! - The controls a load door's script took and no greeter gives back are given back
 //!   (`fnv_game::softlock::DoorWatch`, #9468): `softlock: the controls are back: …`.
-//! - Test aid `NVF_PLAY_TEST_SOFTLOCK_SECS=<seconds>`: the `controls_held` limit (30 s
-//!   otherwise), for a check that cannot wait that long.
+//! - Test aid `NVF_PLAY_TEST_SOFTLOCK_SECS=<seconds>`: the `controls_held` limit
+//!   (`fnv_game::softlock::CONTROLS_SECS` otherwise), for a check that cannot wait that long.
 
 use crate::pause::Paused;
 use crate::script::{is_script_menu, ScriptState};
