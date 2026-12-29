@@ -610,6 +610,19 @@ pub(crate) fn describe(cube: &str, material: &crate::nif_material::NifMaterial) 
     format!("{cube}, scale {:.2}, {mask}, {blend}{light}", env.x)
 }
 
+/// The part of [`eye_glint_line`] for the shape `name` drawn with `material`; `None` for a shape
+/// without the eyes' glint.
+pub(crate) fn eye_glint_entry(name: &str, material: &crate::nif_material::NifMaterial) -> Option<String> {
+    (material.extension.env.y == EYE_GLINT_MARK).then(|| format!("{name} (scale {:.2})", material.extension.env_how.x))
+}
+
+/// The log's line for the eyes of the file at `path` that draw the glint; `None` without one.
+/// Models (`model.rs`) and actors' parts (`actor.rs`: a character's own eyes) are built apart,
+/// and both log it.
+pub(crate) fn eye_glint_line(path: &str, eyes: &[String]) -> Option<String> {
+    (!eyes.is_empty()).then(|| format!("{path}: {} eye shape(s) with the game's eye reflection: {}", eyes.len(), eyes.join(", ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

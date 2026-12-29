@@ -3988,6 +3988,52 @@ mod tests {
         }
     }
 
+    /// #10669: a character's eyes are built as actor parts, not as models; the log names them
+    /// there too, in the words the scene `veronica-eye-glint` looks for.
+    #[test]
+    fn an_actors_eye_part_logs_its_glint() {
+        use bevy::log::{tracing, tracing_subscriber};
+        #[derive(Clone, Default)]
+        struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Lines {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let schema = fnv_nif::Schema::load_dir(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif")).unwrap();
+        let logged = |flags: u32| {
+            let bytes = nif(
+                &[
+                    ("BSFadeNode", node(0, &[1])),
+                    ("NiTriStrips", strips(1, &[2], 4)),
+                    ("BSShaderPPLightingProperty", lit_shader_env(flags, 1.5, 3)),
+                    ("BSShaderTextureSet", texture_set_block(&["textures\\made_up_eye.dds", "", "", "", "", ""])),
+                    ("NiTriStripsData", square(0.0)),
+                ],
+                &["MadeUpEye", "MadeUpEye:0"],
+            );
+            let file = NifFile::parse(&bytes, Some(&schema)).unwrap();
+            let dec = Decoded::new(&file, &bytes, &schema);
+            let lines = Lines::default();
+            let writer = lines.clone();
+            let log = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+            let mut assets = ActorGlowAssets::default();
+            let part = tracing::subscriber::with_default(log, || crate::actor::prepare_part_into(&mut assets, "made\\up\\eye.nif", Ok((file, bytes, dec)), &mut Vec::new())).unwrap();
+            let marked = assets.materials.get(&part.shapes[0].material).unwrap().extension.env.y == crate::env_map::EYE_GLINT_MARK;
+            let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+            (marked, text)
+        };
+        let (marked, text) = logged((1 << 7) | (1 << 17));
+        assert!(marked);
+        assert!(text.contains("made\\up\\eye.nif: 1 eye shape(s) with the game's eye reflection: MadeUpEye:0 (scale 1.50)"), "{text}");
+        let (marked, text) = logged(1 << 7);
+        assert!(!marked && !text.contains("eye reflection"), "{text}");
+    }
+
     #[test]
     fn actor_emissive_glow_mask_binds_for_a_lit_clip_frame() {
         use crate::anim_play::{BlendPlayer, BoundClip, Clip, Layer, MaterialTarget, MaterialTrack};
