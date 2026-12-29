@@ -319,6 +319,8 @@ fn faithful_keeps_its_composed_text() {
     // system's blended squares (`emissive_rule.z` below 0) kept from the single sheet's factor, and that factor in a view
     // without the copy of the frame, and again for its second part: the squared alpha of a blended system that tests
     // alpha (`emissive_rule.y` below 0)),
+    // and for #10406, whose only change to the composed text is `nif_material.wesl`'s vertex colours: an effect model's
+    // blended sheet (`emissive_rule.z` -0.5) has them made linear too,
     // and for #5883, whose first-person arms shade light adds the `NvfArmsShade` skip to
     // `pbr_functions.wesl` and its flag (bit 7) to `mesh_view_types.wesl` and `light.rs`, with
     // the four sets of definitions
@@ -326,8 +328,8 @@ fn faithful_keeps_its_composed_text() {
     // value the base gives, so a moved base is pinned again in one run.
     let mut wrong = Vec::new();
     for (ao, shadows, baseline) in [
-        (false, false, 0xd02a_5c0d_34fc_31d6u64), (true, false, 0x77d0_9850_9a28_b880),
-        (false, true, 0xf6e2_3b91_891c_936e), (true, true, 0x6b5e_2258_25e6_5ebc),
+        (false, false, 0xb798_92a5_9205_ef06u64), (true, false, 0x5b82_3425_40cf_2094),
+        (false, true, 0x4b68_5d21_4ea4_b802), (true, true, 0x856f_fd1f_9189_aca4),
     ] {
         let mut defs = vec!["NVF_RTGI_VOLUME"];
         if ao { defs.push("NVF_AMBIENT_OCCLUSION"); }

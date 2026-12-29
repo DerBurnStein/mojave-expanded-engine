@@ -3800,7 +3800,7 @@ mod tests {
             assert_eq!(other.extension.emissive_rule.z, z);
         }
         // The shader makes a sheet's vertex colours linear, by the sRGB transfer, and a stack's not.
-        assert!(SHEET_RULE < -0.25 && SHEET_RULE > -0.75);
+        const { assert!(SHEET_RULE < -0.25 && SHEET_RULE > -0.75) };
         assert!(include_str!("nif_material.wesl").contains("if surface.emissive_rule.z > 0.5 || (surface.emissive_rule.z < -0.25 && surface.emissive_rule.z > -0.75) {"));
     }
 
