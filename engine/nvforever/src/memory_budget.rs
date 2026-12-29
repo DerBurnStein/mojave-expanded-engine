@@ -434,10 +434,12 @@ fn carried_from(budget: &MemoryBudget, rows: Rows) -> Carried {
 }
 
 /// A load's new run, on its first update (after `PostStartup` put the saved rows in): lower
-/// what the run before had lowered, and take the most a travel's load added.
+/// what the run before had lowered, and take the most a travel's load added. A step that does
+/// not apply here is neither said nor kept.
 fn apply_carried(world: &mut World) {
     use crate::graphics::{self, ScreenAa};
     let Some(carried) = world.remove_resource::<Carried>() else { return };
+    let mut shed: Vec<Shed> = Vec::new();
     for &step in &carried.shed {
         let rows = Rows {
             shadow_side: crate::sky::map_side(world.get_resource::<bevy::light::DirectionalLightShadowMap>()),
@@ -446,18 +448,18 @@ fn apply_carried(world: &mut World) {
         };
         // A multisampling step does not pick the anti-aliasing over another kind's row.
         let other_aa = matches!(step, Shed::Msaa8 | Shed::Msaa4) && world.get_resource::<graphics::Graphics>().is_none_or(|g| g.screen_aa != ScreenAa::Off);
-        if !in_force(step, rows) && !other_aa {
-            take_step(world, step);
+        if !other_aa && !shed.contains(&step) && (in_force(step, rows) || take_step(world, step)) {
+            shed.push(step);
         }
     }
     info!(
         "memory budget: carried over from the run before the load: {}; the most a travel's load added: {}",
-        if carried.shed.is_empty() { "nothing lowered".to_string() } else { carried.shed.iter().map(|s| s.what()).collect::<Vec<_>>().join(", ") },
+        if shed.is_empty() { "nothing lowered".to_string() } else { shed.iter().map(|s| s.what()).collect::<Vec<_>>().join(", ") },
         carried.most_growth_mb.map_or("not measured".to_string(), |mb| format!("{mb} MB"))
     );
     let mut budget = world.get_resource_or_insert_with(MemoryBudget::default);
     budget.travel.most_growth_mb = carried.most_growth_mb;
-    budget.shed = carried.shed;
+    budget.shed = shed;
 }
 
 /// Says which blocks to ask for (`large` or `small`), whatever the budget.
@@ -589,7 +591,7 @@ pub struct MemoryBudget {
     over_checks: u32,
     /// When the last step that gave memory back was taken (real seconds).
     shed_at: Option<f64>,
-    /// The steps taken, in order.
+    /// The steps taken, in order, each once ([`MemoryBudget::note_shed`]).
     pub shed: Vec<Shed>,
     /// No step was left to take, and the log said so (once a run).
     spent: bool,
@@ -613,6 +615,14 @@ pub const MINUTES_A_LINE: usize = 5;
 struct Minute(u64, u64, u64);
 
 impl MemoryBudget {
+    /// `step` was taken. One taken again, after the player raised its row, is kept once: the
+    /// list says what was lowered, for a report and a load's new run.
+    fn note_shed(&mut self, step: Shed) {
+        if !self.shed.contains(&step) {
+            self.shed.push(step);
+        }
+    }
+
     /// A check at `now` read (use, budget) MB: kept when a minute has passed since the last
     /// one kept. The log's line when it is due.
     fn note_minute(&mut self, now: f64, used_mb: u64, budget_mb: u64) -> Option<String> {
@@ -1348,7 +1358,7 @@ fn watch_use(
                 };
                 warn!("memory budget: over {:.0} % of the GPU budget ({used} of {b} MB) {checks}: {} to give memory back", SHED_SHARE * 100.0, step.what());
                 let mut m = world.resource_mut::<MemoryBudget>();
-                m.shed.push(step);
+                m.note_shed(step);
                 m.shed_before = Some((step, used));
                 if let Some(mut c) = world.get_resource_mut::<nvf_play::corner_messages::CornerMessages>() {
                     c.push(format!("Graphics memory is full: {}.", step.what()).into());
@@ -1813,6 +1823,42 @@ mod tests {
         app.insert_resource(crate::light_shadows::LightShadows { choice: 0 }).insert_resource(Carried { most_growth_mb: None, shed: vec![Shed::LampsQuality] });
         app.update();
         assert_eq!(app.world().resource::<crate::light_shadows::LightShadows>().choice, 0);
+    }
+
+    /// #9333: a step taken again after the player raised its row is in the list once, so a
+    /// report and the next load's argument name it once.
+    #[test]
+    fn a_step_taken_again_is_kept_once() {
+        let mut b = MemoryBudget::default();
+        for step in [Shed::Shadows, Shed::LampsQuality, Shed::Shadows] {
+            b.note_shed(step);
+        }
+        assert_eq!(b.shed, [Shed::Shadows, Shed::LampsQuality]);
+        assert_eq!(b.report()["vram_lowered"], serde_json::json!(["shadows", "lamps-quality"]));
+        let rows = Rows { shadow_side: 2048, lamps: 1, msaa: bevy::render::view::Msaa::Off };
+        assert_eq!(carried_from(&b, rows).text(), "0,shadows,lamps-quality");
+    }
+
+    /// #9333: a multisampling step does not apply under another kind of anti-aliasing: it is
+    /// not taken, and not kept as if it were. Without one it is, and a step given twice counts once.
+    #[test]
+    fn a_carried_step_that_does_not_apply_is_not_kept() {
+        use crate::graphics::{Graphics, MsaaSetting, Preset, ScreenAa};
+        use bevy::render::view::Msaa;
+        let run = |screen_aa: ScreenAa| {
+            let mut app = App::new();
+            app.init_resource::<MemoryBudget>()
+                .insert_resource(bevy::light::DirectionalLightShadowMap { size: 4096 })
+                .insert_resource(Graphics { screen_aa, ..Graphics::preset(Preset::Vanilla) })
+                .insert_resource(MsaaSetting(Msaa::Sample8))
+                .insert_resource(Carried { most_growth_mb: None, shed: vec![Shed::Shadows, Shed::Msaa8, Shed::Shadows] })
+                .add_systems(Update, apply_carried);
+            app.update();
+            let w = app.world();
+            (w.resource::<MemoryBudget>().shed.clone(), w.resource::<MsaaSetting>().0, w.resource::<Graphics>().screen_aa)
+        };
+        assert_eq!(run(ScreenAa::Fxaa), (vec![Shed::Shadows], Msaa::Sample8, ScreenAa::Fxaa));
+        assert_eq!(run(ScreenAa::Off), (vec![Shed::Shadows, Shed::Msaa8], Msaa::Sample4, ScreenAa::Off));
     }
 
     /// #9333: a reading a minute is kept, the last two hours, with a line each five.
