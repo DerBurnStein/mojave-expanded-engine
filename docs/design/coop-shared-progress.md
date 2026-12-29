@@ -267,7 +267,7 @@ Single player is unchanged.
   player, with no limit, while the host cannot move. Three scenes of Honest Hearts are
   built so [observed: fnvtool script decompile, ai show]: the arrival (NVDLC02MQ00 stage
   100 moves the player into Zion and takes the controls; Jed's greeting leads to
-  NVDLC02MQ01 stage 5, which gives them back) and Daniel's two choices (a 30 s timer moves
+  NVDLC02MQ01 stage 5, which gives them back) and Daniel's two choices (a timer of a few seconds moves
   the player to NVDLC02MQ05PlayerMarkerREF; Joshua's greeting gives the controls back). A
   move with the controls free (the Lucky 38 elevators) keeps the rule above.
 - A soft-lock finding on a held host names the NPC whose talk waits for other players
