@@ -296,27 +296,29 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 
 // NVF_EYE_GLINT (nif_material.rs `EYE_GLINT_DEF`; env_map.rs `eye_glint_uv`, its CPU mirror, and
 // the reasons; nif.md section 6 "Eye glint", #10669): where an eye reads the game's flat
-// reflection picture, by the view reflected about its interpolated normal, in view space, as a
-// sphere map [hypothesis].
+// reflection picture: by the x and y, in view space, of the view reflected about its
+// interpolated normal [hypothesis]; its rim where that points away from the viewer.
 @if(NVF_EYE_GLINT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) fn eye_glint_uv(world_position: vec3<f32>, world_normal: vec3<f32>) -> vec2<f32> {
     let v = normalize((view.view_from_world * vec4(view.world_position - world_position, 0.0)).xyz);
     let turned = (view.view_from_world * vec4(world_normal, 0.0)).xyz;
     let squared = dot(turned, turned);
     let n = select(v, turned * inverseSqrt(max(squared, 1e-12)), squared > 1e-12);
     let r = 2.0 * dot(v, n) * n - v;
-    let m = 2.0 * sqrt(max(r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0), 1e-8));
-    return vec2(0.5 + r.x / m, 0.5 - r.y / m);
+    let side = select(r.xy, r.xy / max(length(r.xy), 1e-4), r.z < 0.0);
+    return vec2(0.5 + 0.5 * side.x, 0.5 - 0.5 * side.y);
 }
 
-// The glint on the lit colour: the picture x the scale (`how` x) x the scene light (`how` y 2),
-// added in display values, as the original's blends are taken to work [hypothesis].
+// The glint on the lit colour: the picture's stored display values x the strength (`how` x),
+// and x the scene light only under a debug switch (`how` y 2), added in display values, as the
+// original's blends are taken to work [hypothesis].
 @if(NVF_EYE_GLINT && !PREPASS_PIPELINE && !NIF_SURFACE_BLEND) fn eye_glint(lit: vec3<f32>, picture: vec3<f32>, how: vec4<f32>) -> vec3<f32> {
     var strength = vec3(how.x);
     if how.y > 1.5 {
         strength *= env_scene_light();
     }
-    // The strength is a factor on display values: add_display takes a linear colour.
-    return lit + add_display(picture * pow(strength, vec3(2.2)), 1.0, lit);
+    // By the power add_display takes back, so what is stored is what is added: the sRGB curve's
+    // straight foot would lift the picture's near-black haze over the whole eye (#9699).
+    return lit + add_display(pow(picture * strength, vec3(2.2)), 1.0, lit);
 }
 
 // Main-pass geometry uses the render viewport, which can be smaller than the

@@ -2226,17 +2226,29 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
     (`nif_spawn::shape_eye_glint`), so on every eye built that way whatever the race or age,
     and on spectacle lenses that are. A shape that names a cube keeps what it had. The picture
     comes from the player's files, so a mod's replacement is used; without it nothing is drawn.
-  - Read as a sphere map: the view direction reflected about the vertex normal, in view space
-    (`env_map::eye_glint_uv`) [hypothesis]. The spot then stays put in the eye as the camera
-    sees it, whether the head, the eyes or the camera turn.
-  - Strength: the picture × the environment map scale × the scene light
-    (`env_map::scene_light`), added to the lit colour in display values [hypothesis]. The scene
-    light can only dim it. "Light doesn't fade" (the GECK wiki, above) may mean that the
-    original's is as bright in the dark; that is left to the check.
+  - In the original, Veronica's shaded face from the front at noon and at 23:00 [observed:
+    p199_veronica_eye_glint_10669, one picture each]: one soft spot per eye, about a quarter of
+    the iris wide, peaking near 104 of 255 over an iris of 17 at noon and at 91 to 111 over 14
+    at night. It lies in the iris' upper half, left of its middle in the eye on the picture's
+    left and right of it in the other. A tiny second spot is up and right of it in both. The
+    rest of the eye is not lightened.
+  - So the scene's light does not scale it, as "light doesn't fade" (the GECK wiki, above) says.
+  - Read by the x and y of the view direction reflected about the vertex normal, in view space
+    (`env_map::eye_glint_uv`) [hypothesis]. The first try, a sphere map, drew the spot about
+    60 % of the iris wide and right of the middle in both eyes. For a view from the front a
+    sphere map is the same as reading by the normal alone. The reflection itself turns twice as
+    fast as the normal, which halves the spot and its distance from the eyeball's middle. With
+    both eyes turned in towards a near viewer, that puts it outward of each iris. The mesh's
+    texture coordinates do not fit: the spot's place is mirrored between the eyes and the
+    second spot's is not.
+  - Strength: the picture's stored values × the environment map scale × 0.4
+    (`env_map::EYE_GLINT_STRENGTH`) [design: fitted to those pictures; no stored value gives
+    it], added to the lit colour in display values [hypothesis].
   - The same under Physical lighting. With Subsurface scattering the cornea's own highlight of
     the sun and lamps comes on top, so an eye can show both [design: not yet compared].
   - `NVF_PLAY_DEBUG_ENV_EYE=<factor>` scales it (0: none) and
-    `NVF_PLAY_DEBUG_ENV_EYE_LIGHT=off` leaves out the scene light. Observer check 10669-eye-glint.
+    `NVF_PLAY_DEBUG_ENV_EYE_LIGHT=scene` scales it by the scene light. Observer check
+    10669-eye-glint (the side views, a dim room, a ghoul and a child are open).
 - [documented: nif.xml `NiAVObject` flags bit 0 = Hidden; GECK wiki `SetNifBlockFlag`]
   Actor armor and equipment NIFs may include non-editor-marker shapes whose own or
   ancestor `NiAVObject` flags have bit `0` (`Hidden`) set so scripts can reveal or hide

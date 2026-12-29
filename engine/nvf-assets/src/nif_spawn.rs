@@ -2024,8 +2024,9 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         (material.extension.env, material.extension.env_how) = crate::env_map::env_uniforms(&e, mode, blended, aids);
         material.extension.env_cube = Some(cube);
         material.extension.env_mask = mask;
-    } else if let Some((scale, picture)) = shape_eye_glint(props, aids).and_then(|s| Some((s, textures.texture(crate::env_map::EYE_GLINT_TEXTURE, true)?))) {
-        // The flat picture in the mask's slot, which an eye without a cube leaves free.
+    } else if let Some((scale, picture)) = shape_eye_glint(props, aids).and_then(|s| Some((s, textures.texture(crate::env_map::EYE_GLINT_TEXTURE, false)?))) {
+        // The flat picture in the mask's slot, which an eye without a cube leaves free. Its
+        // stored values, not made linear: the shader adds them as display values.
         (material.extension.env, material.extension.env_how) = crate::env_map::eye_glint_uniforms(scale, aids);
         material.extension.env_mask = Some(picture);
     }
@@ -3484,9 +3485,9 @@ mod tests {
         let build = |p: &Props, asked: &mut Asked, aids: &crate::env_map::EnvAids| shape_material_inner(p, &mut triangle(), asked, Tangents::Generate, aids).0;
         let mut asked = Asked::default();
         let m = build(&eye, &mut asked, &aids);
-        let glint = format!("{} true", crate::env_map::EYE_GLINT_TEXTURE);
+        let glint = format!("{} false", crate::env_map::EYE_GLINT_TEXTURE);
         assert!(asked.0.contains(&glint), "{:?}", asked.0);
-        assert_eq!((m.extension.env.x, m.extension.env.y, m.extension.env_how.x), (0.0, crate::env_map::EYE_GLINT_MARK, 1.25));
+        assert_eq!((m.extension.env.x, m.extension.env.y, m.extension.env_how.x), (0.0, crate::env_map::EYE_GLINT_MARK, 1.25 * crate::env_map::EYE_GLINT_STRENGTH));
         assert!(m.extension.env_mask.is_some() && m.extension.env_cube.is_none());
         // The player's files lack it: the eye as before.
         let m = build(&eye, &mut Asked(Vec::new(), true), &aids);
@@ -4029,7 +4030,7 @@ mod tests {
         };
         let (marked, text) = logged((1 << 7) | (1 << 17));
         assert!(marked);
-        assert!(text.contains("made\\up\\eye.nif: 1 eye shape(s) with the game's eye reflection: MadeUpEye:0 (scale 1.50)"), "{text}");
+        assert!(text.contains("made\\up\\eye.nif: 1 eye shape(s) with the game's eye reflection: MadeUpEye:0 (strength 0.60)"), "{text}");
         let (marked, text) = logged(1 << 7);
         assert!(!marked && !text.contains("eye reflection"), "{text}");
     }

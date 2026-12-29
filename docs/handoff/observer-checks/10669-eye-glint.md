@@ -7,10 +7,14 @@ for the last step an add-on folder with a loose test texture in a capture setup 
 owner's game folder)
 Spec: #10669, [nif.md](../../spec-notes/nif.md) §6 "Eye glint"
 
-Ours [hypothesis]: the game's `textures\effects\eyereflection.dds` is added over eyes that ask
-for a reflection and name none. It is read by the reflected view direction in the camera's own
-axes, so the spot stays put in the eye as the camera sees it. It is multiplied by the scene's
-ambient and sun light, so it is dimmer at night and indoors.
+Ours: the game's `textures\effects\eyereflection.dds` is added over eyes that ask for a
+reflection and name none, as bright in every light. It is read by the reflected view direction
+in the camera's own axes [hypothesis], so the spot stays put on the eyeball as the camera sees it.
+
+**Partly answered** (2026-12-29, p199_veronica_eye_glint_10669) [observed]: from the front, the
+spot's size, brightness and place at noon and at 23:00 on a shaded face; nif.md has the values.
+Open: whether it moves with the camera, the head or the eyes; a lit face; a dim room; the far
+view; a ghoul and a child; the coloured test picture. Queued: p199b.
 
 **In the original**, with the same place, hour, weather and camera for both games, report:
 

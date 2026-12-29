@@ -40,7 +40,7 @@
 //! bit 7 and no slot-4 cube gets the game's own flat picture [`EYE_GLINT_TEXTURE`]. How it
 //! follows the view, how strong it is and what dims it are [`eye_glint_uv`] and
 //! [`eye_glint_uniforms`] here and `eye_glint_uv` and `eye_glint` in nif_material.wesl, all
-//! [hypothesis] until observer check 10669-eye-glint is answered.
+//! from the original's pictures as far as they go (observer check 10669-eye-glint).
 //!
 //! Debug switches (development aids for comparing frames with the original's, not part
 //! of a release; read once at start; the run stays attended, as with every
@@ -94,7 +94,7 @@
 //! - `NVF_PLAY_DEBUG_ENV_EYE=<factor>`: the eyes' glint × the factor (0: none, the pictures
 //!   from before #10669). Default 1.
 //! - `NVF_PLAY_DEBUG_ENV_EYE_LIGHT=scene|off`: the eyes' glint × the scene light, or the same
-//!   in every light. Default `scene`.
+//!   in every light. Default `off`.
 
 use bevy::prelude::*;
 use std::sync::OnceLock;
@@ -156,27 +156,34 @@ pub(crate) const EYE_GLINT_TEXTURE: &str = "textures\\effects\\eyereflection.dds
 /// so the shader reads no cube.
 pub(crate) const EYE_GLINT_MARK: f32 = 3.0;
 
+/// How much of the picture's display value the glint adds [design]: in the original the spot
+/// peaks at about 104 of 255 over an iris of 17 by day and at 101 over 14 at 23:00, so it adds
+/// about 87 in either light; at strength 1 ours peaked at about 243 there [observed:
+/// p199_veronica_eye_glint_10669, one picture each]. No stored value gives the factor: the eye
+/// models' scale is 1 and the picture has no alpha.
+pub(crate) const EYE_GLINT_STRENGTH: f32 = 0.4;
+
 /// The values an eye's material hands the shader for its glint (`NifSurface::env`,
-/// `NifSurface::env_how`): the mark; x the `environment_map_scale` × the switches, y 2 when
-/// the scene light ([`scene_light`]) scales it, else 0.
+/// `NifSurface::env_how`): the mark; x the `environment_map_scale` × [`EYE_GLINT_STRENGTH`] ×
+/// the switches, y 2 when the scene light ([`scene_light`]) scales it, else 0.
 ///
-/// The scene light is the careful choice [hypothesis]: it can only dim the glint, as it does
-/// other shapes' reflections. The GECK wiki's "light doesn't fade" [documented: "NIF Shader
-/// Properties"] may mean the glint is the same in every light, which is
-/// `NVF_PLAY_DEBUG_ENV_EYE_LIGHT=off`.
+/// By default nothing scales it: as bright on a shaded face at noon as at 23:00 [observed: the
+/// same pictures], and "light doesn't fade" [documented: GECK wiki "NIF Shader Properties"].
 pub(crate) fn eye_glint_uniforms(scale: f32, aids: &EnvAids) -> (Vec4, Vec4) {
-    let light = if aids.eye_light == EnvLight::Off { 0.0 } else { 2.0 };
-    (Vec4::new(0.0, EYE_GLINT_MARK, 0.0, 0.0), Vec4::new(scale * aids.strength * aids.eye, light, 0.0, 0.0))
+    let light = if aids.eye_light == EnvLight::Scene { 2.0 } else { 0.0 };
+    (Vec4::new(0.0, EYE_GLINT_MARK, 0.0, 0.0), Vec4::new(scale * EYE_GLINT_STRENGTH * aids.strength * aids.eye, light, 0.0, 0.0))
 }
 
 /// Where the glint picture is read, for `v` towards the viewer and the normal `n`, both in
-/// view space (x right, y up, z towards the viewer): a sphere map read by the reflected view
-/// direction [hypothesis]. The spot keeps its place as the camera sees the eye, whichever way
-/// the head turns. The CPU mirror of nif_material.wesl's `eye_glint_uv`.
+/// view space (x right, y up, z towards the viewer): by the x and y of the reflected view
+/// direction [hypothesis, from the spot's size and place in the original, nif.md §6 "Eye
+/// glint"]. Where the reflection points away from the viewer (the eyeball's far edge) the
+/// picture's rim is read, so the spot is not drawn a second time there [design]. The CPU
+/// mirror of nif_material.wesl's `eye_glint_uv`.
 pub fn eye_glint_uv(v: Vec3, n: Vec3) -> Vec2 {
     let r = 2.0 * v.dot(n) * n - v;
-    let m = 2.0 * (r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0)).max(1e-8).sqrt();
-    Vec2::new(0.5 + r.x / m, 0.5 - r.y / m)
+    let side = if r.z < 0.0 { r.truncate() / r.truncate().length().max(1e-4) } else { r.truncate() };
+    Vec2::new(0.5 + 0.5 * side.x, 0.5 - 0.5 * side.y)
 }
 
 /// What a shape without a slot-5 mask reflects with (`NVF_PLAY_DEBUG_ENV_NO_MASK`,
@@ -303,7 +310,7 @@ impl Default for EnvAids {
             light_window: EnvLight::Scene,
             distance_fade: false,
             eye: 1.0,
-            eye_light: EnvLight::Scene,
+            eye_light: EnvLight::Off,
         }
     }
 }
@@ -613,7 +620,7 @@ pub(crate) fn describe(cube: &str, material: &crate::nif_material::NifMaterial) 
 /// The part of [`eye_glint_line`] for the shape `name` drawn with `material`; `None` for a shape
 /// without the eyes' glint.
 pub(crate) fn eye_glint_entry(name: &str, material: &crate::nif_material::NifMaterial) -> Option<String> {
-    (material.extension.env.y == EYE_GLINT_MARK).then(|| format!("{name} (scale {:.2})", material.extension.env_how.x))
+    (material.extension.env.y == EYE_GLINT_MARK).then(|| format!("{name} (strength {:.2})", material.extension.env_how.x))
 }
 
 /// The log's line for the eyes of the file at `path` that draw the glint; `None` without one.
@@ -658,7 +665,7 @@ mod tests {
             ("NVF_PLAY_DEBUG_ENV_LIGHT_WINDOW", "off"),
             ("NVF_PLAY_DEBUG_ENV_DISTANCE_FADE", "on"),
             ("NVF_PLAY_DEBUG_ENV_EYE", "0"),
-            ("NVF_PLAY_DEBUG_ENV_EYE_LIGHT", "off"),
+            ("NVF_PLAY_DEBUG_ENV_EYE_LIGHT", "scene"),
         ]));
         assert!(bad.is_empty());
         assert_eq!(
@@ -678,7 +685,7 @@ mod tests {
                 light_window: EnvLight::Off,
                 distance_fade: true,
                 eye: 0.0,
-                eye_light: EnvLight::Off,
+                eye_light: EnvLight::Scene,
             }
         );
         let (b, bad) = EnvAids::parse(set(&[("NVF_PLAY_DEBUG_ENV_STRENGTH", "-1"), ("NVF_PLAY_DEBUG_ENV_AXES", "sideways")]));
@@ -926,29 +933,60 @@ mod tests {
     fn the_eye_glint_is_read_by_the_view() {
         let v = Vec3::Z;
         assert!(eye_glint_uv(v, v).distance(Vec2::splat(0.5)) < 1e-6);
-        let up = eye_glint_uv(v, Vec3::new(0.0, 0.5, 0.75f32.sqrt()));
-        assert!((up.x - 0.5).abs() < 1e-6 && up.y < 0.3, "{up}");
-        let right = eye_glint_uv(v, Vec3::new(0.5, 0.0, 0.75f32.sqrt()));
-        assert!((right.y - 0.5).abs() < 1e-6 && right.x > 0.7, "{right}");
-        // Every normal seen by the camera stays inside the picture.
+        let tilt = |x: f32, y: f32| eye_glint_uv(v, Vec3::new(x, y, (1.0 - x * x - y * y).sqrt()));
+        assert!((tilt(0.0, 0.3).x - 0.5).abs() < 1e-6 && tilt(0.0, 0.3).y < 0.25);
+        assert!((tilt(0.3, 0.0).y - 0.5).abs() < 1e-6 && tilt(0.3, 0.0).x > 0.75);
+        // Every normal seen by the camera stays inside the picture, and past the half-way
+        // angle it stays on the rim: the spot is not met a second time.
         for i in 0..64 {
             for j in 0..32 {
                 let (a, t) = (i as f32 * 0.098, j as f32 * 0.049);
                 let uv = eye_glint_uv(v, Vec3::new(t.sin() * a.cos(), t.sin() * a.sin(), t.cos()));
-                assert!(uv.cmpge(Vec2::ZERO).all() && uv.cmple(Vec2::ONE).all(), "{uv}");
+                assert!(uv.cmpge(Vec2::splat(-1e-5)).all() && uv.cmple(Vec2::splat(1.0 + 1e-5)).all(), "{uv}");
+                assert!(t < 0.8 || (uv.distance(Vec2::splat(0.5)) - 0.5).abs() < 1e-4, "{t}: {uv}");
             }
         }
         let shader = include_str!("nif_material.wesl");
-        assert!(shader.contains("let m = 2.0 * sqrt(max(r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0), 1e-8));"));
-        assert!(shader.contains("return vec2(0.5 + r.x / m, 0.5 - r.y / m);"));
+        assert!(shader.contains("let side = select(r.xy, r.xy / max(length(r.xy), 1e-4), r.z < 0.0);"));
+        assert!(shader.contains("return vec2(0.5 + 0.5 * side.x, 0.5 - 0.5 * side.y);"));
+    }
+
+    /// #10669, the original's front view: the spot lies outward of the iris' middle in both
+    /// eyes, in its upper half, about a quarter of the iris wide, the picture the same way
+    /// round in both. A made-up picture (a spot a little right of and above the middle) on two
+    /// round eyes turned in towards a near viewer.
+    #[test]
+    fn the_eye_glint_lies_outward_in_both_eyes() {
+        const SPOT: Vec2 = Vec2::new(0.53, 0.40);
+        const SPOT_RADIUS: f32 = 0.06;
+        // Half the iris' width, as a share of the eyeball's radius, and how far each eye turns in.
+        const IRIS: f32 = 0.45;
+        const TURN: f32 = 0.10;
+        // The columns and rows (as normals' x and y) where the spot is seen on a round eye.
+        let mut seen = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+        for i in -90..=90 {
+            for j in -90..=90 {
+                let p = Vec2::new(i as f32, j as f32) * 0.01;
+                if p.length() < 0.95 && eye_glint_uv(Vec3::Z, p.extend((1.0 - p.length_squared()).sqrt())).distance(SPOT) < SPOT_RADIUS {
+                    seen = (seen.0.min(p), seen.1.max(p));
+                }
+            }
+        }
+        let (middle, width) = ((seen.0 + seen.1) / 2.0, seen.1.x - seen.0.x);
+        // The eye on the picture's left turns right, the other one left.
+        let from_iris = [middle.x - TURN, middle.x + TURN];
+        assert!(from_iris[0] < 0.0 && from_iris[1] > 0.0, "{from_iris:?}");
+        assert!(middle.y > 0.0 && middle.y < IRIS, "{middle}");
+        let share = width / (2.0 * IRIS);
+        assert!((0.1..0.3).contains(&share), "{share} of the iris");
     }
 
     #[test]
     fn the_eye_glint_takes_the_scale_and_the_switches() {
         let d = EnvAids::default();
         let (env, how) = eye_glint_uniforms(1.5, &d);
-        assert_eq!((env, how), (Vec4::new(0.0, EYE_GLINT_MARK, 0.0, 0.0), Vec4::new(1.5, 2.0, 0.0, 0.0)));
-        assert_eq!(eye_glint_uniforms(1.5, &EnvAids { eye: 0.5, eye_light: EnvLight::Off, ..d }).1, Vec4::new(0.75, 0.0, 0.0, 0.0));
+        assert_eq!((env, how), (Vec4::new(0.0, EYE_GLINT_MARK, 0.0, 0.0), Vec4::new(1.5 * EYE_GLINT_STRENGTH, 0.0, 0.0, 0.0)), "the same in every light");
+        assert_eq!(eye_glint_uniforms(1.0, &EnvAids { eye: 0.5, eye_light: EnvLight::Scene, ..d }).1, Vec4::new(0.5 * EYE_GLINT_STRENGTH, 2.0, 0.0, 0.0));
         let (a, bad) = EnvAids::parse(set(&[("NVF_PLAY_DEBUG_ENV_EYE_LIGHT", "all")]));
         assert_eq!((a, bad.len()), (d, 1), "only scene and off");
     }
