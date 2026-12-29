@@ -16,6 +16,7 @@
 //!   [observed: docs/spec-notes/quest-messages.md §4] and advance on `Time<Real>`
 //!   [design: docs/spec-notes/hud.md §10].
 
+use fnv_extender::traits::*;
 use crate::interface::{amber, at, bc_supported, plain_font, set_text, Face, Pictures, Set};
 use crate::message_menu::MessagePanel;
 use crate::script_events::{Objective, QuestNotice};
@@ -475,7 +476,7 @@ fn draw(
         Option<Res<State<crate::PlayState>>>,
         Option<Res<crate::script::ScriptState>>,
         Option<Res<crate::player::ViewDriven>>,
-        Option<Res<crate::kill_cam::KillCam>>,
+        Option<Res<crate::camera_hooks::KillCamState>>,
         Option<Res<crate::vats_mode::VatsMode>>,
         Res<Time<Real>>,
         Option<Res<crate::tweaks::TweakSettings>>,
@@ -686,7 +687,7 @@ mod tests {
     fn the_sharp_lines_start_where_hp_does() {
         let (l, t) = fonts();
         assert_eq!(LINE_X, 63.0);
-        for n in [QuestNotice::Added("Come Fly With Me".into()), objectives(&[("Meet Sunny.", false)])] {
+        for n in [QuestNotice::Added("Five Paper Kites".into()), objectives(&[("Meet Penny.", false)])] {
             let moved: Vec<Piece> = layout(&n, &l, &t)
                 .into_iter()
                 .map(|p| match p {
