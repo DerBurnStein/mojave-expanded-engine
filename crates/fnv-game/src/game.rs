@@ -3546,8 +3546,6 @@ pub struct Game<'a> {
     /// Cannibal's and Mister Sandman's acts under way (GetCannibal, GetSandman). Not
     /// saved.
     pub perk_acts: Vec<crate::activate_choices::PerkAct>,
-    /// The story guards' steps (`crate::story_guards`). Not saved.
-    pub story_guards: crate::story_guards::StoryGuards,
     /// Challenge rewards and notices waiting for the next frame (`crate::challenges`).
     /// Not saved.
     pub challenge_queue: crate::challenges::Queue,
@@ -5444,7 +5442,6 @@ impl<'a> Game<'a> {
             compiled_profile_keys: std::collections::HashMap::new(),
             activate_menu: None,
             perk_acts: Vec::new(),
-            story_guards: Default::default(),
             challenge_queue: Default::default(),
             note_notices: Vec::new(),
             fighting: BTreeSet::new(),
@@ -8724,11 +8721,6 @@ impl<'a> Game<'a> {
             self.activate_due_children();
             // Fighting NPCs take up the weapon their combat style allows (`crate::style_weapon`).
             self.arm_by_style();
-        }
-        // NVForever's fallbacks for scenes seen to stall (`crate::story_guards`), in a
-        // co-op game only.
-        if !in_menu && self.coop_game {
-            self.story_guards_tick(dt);
         }
         // The GameMode pass: the world's scripts. In a co-op game where this player's menu
         // does not stop the world ([`Game::world_runs_in_menu`]) the menu's own MenuMode pass

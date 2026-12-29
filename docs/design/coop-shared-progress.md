@@ -8,7 +8,7 @@ player is unchanged: nothing here runs without a co-op lobby (`Game::coop_game`,
 
 Code: `fnv_game::coop` (the host's story as a guest reads it, story gate, checkpoints),
 `coop_joint` (stage claims), `coop_prereqs`, `coop_rewards`, `coop_uniques`, `coop_kills`,
-`coop_perks`, `coop_story`, `coop_services`, `story_guards`; the engine side is
+`coop_perks`, `coop_story`, `coop_services`; the engine side is
 `nvf_play::coop_progress`, `nvf_coop::story` and nvforever `coop/story.rs`.
 
 ## 1. Terms
@@ -245,7 +245,7 @@ cell, the feet and the heading, by the character's ID (§3.2).
 
 Single player is unchanged.
 
-## 6. Story guards and the story gate
+## 6. The story gate and scripted moves
 
 - **Story gate.** A host's talk with a story NPC waits until every other player is near it
   (`Game::story_gate`, `STORY_NEAR`); a script's own StartConversation is not held.
@@ -260,11 +260,18 @@ Single player is unchanged.
   move the host to the penthouse behind locked doors). A guest in the host's cell far from
   the host is still pulled. A guest summoned within the last 15 s counts as at the summon's
   place while it loads. Single player has no guests and is unchanged.
-- **Story guards.** NVForever's fallbacks for scenes seen to stall with several players
-  (`crate::story_guards`); they run only in a co-op game. At each step the log says
-  what the scene's actors do and what could hold their greeting (`Game::greeting_state`,
-  #9673): the story gate above holds one with no limit, also while the scene has the host's
-  controls.
+- **A move within a story scene takes everyone (`[design]`, #9673, #7008).** When a story
+  script holds the host's movement at the move (the story locks above), every guest is
+  summoned, one in another worldspace too (`replication::goes_along`): what ends such a
+  hold is often an NPC's own greeting, and the story gate keeps that waiting for every
+  player, with no limit, while the host cannot move. Three scenes of Honest Hearts are
+  built so [observed: fnvtool script decompile, ai show]: the arrival (NVDLC02MQ00 stage
+  100 moves the player into Zion and takes the controls; Jed's greeting leads to
+  NVDLC02MQ01 stage 5, which gives them back) and Daniel's two choices (a 30 s timer moves
+  the player to NVDLC02MQ05PlayerMarkerREF; Joshua's greeting gives the controls back). A
+  move with the controls free (the Lucky 38 elevators) keeps the rule above.
+- A soft-lock finding on a held host names the NPC whose talk waits for other players
+  (`fnv_game::softlock`).
 
 ## The world's pause (`[design]`)
 - The shared world pauses only when every player in play is in a menu at once; one player in a menu never stops it for the others. Single player is unchanged.

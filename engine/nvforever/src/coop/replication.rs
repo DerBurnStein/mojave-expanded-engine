@@ -339,7 +339,8 @@ pub(super) struct Repl {
     /// joined stays open for them).
     anims_for: Vec<u8>,
     /// The host's: where its player stood at the end of the last frame, so a script's move
-    /// takes along only the guests that were within sight of it ([`fnv_game::coop::STORY_NEAR`]).
+    /// outside a story scene takes along only the guests that were within sight of it
+    /// ([`fnv_game::coop::STORY_NEAR`]).
     host_was: Option<(Place, [f32; 3])>,
     /// The host's: the last script's move that took no guest along, and when: the same
     /// move again within [`SUMMON_SAME`] is the same trip (a script moved the host 13
@@ -1379,12 +1380,15 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     if r.left_behind.as_ref().is_some_and(|(at, last)| again(now - at, last, &summon)) {
                         return None;
                     }
-                    // Only the guests within sight of where the host stood go along
+                    // A move within a story scene (a story script holds the host's
+                    // movement) takes every guest, wherever it is ([`goes_along`]).
+                    // Otherwise only the guests within sight of where the host stood go
                     // [design: a cutscene pulls in the players within sight], and those
                     // out of sight with no walkable way to where the host went (#5364:
                     // Ramos's MoveTo into Hidden Valley's inner bunker, whose only door
                     // needs a key no player can get, left a guest outside for good).
-                    let (mut near, far) = near_guests(r.host_was, &settled);
+                    let scene = fnv_extender::traits::NvseOtherGame::story_locks(&*g)[0];
+                    let (mut near, far) = goes_along(scene, r.host_was, &settled);
                     let to = fnv_nav::Place {
                         space: match sim.world.placed.world_of(cell) {
                             Some(w) => fnv_nav::Space::World(w.0),
@@ -1403,7 +1407,11 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     info!(
                         "replication: a script moved the host to {cell} {:?}: {} go with it{}{}",
                         s.pos,
-                        if near.is_empty() { "no guest within sight".to_string() } else { names(&near) },
+                        match (near.is_empty(), scene) {
+                            (true, _) => "no guest within sight".to_string(),
+                            (_, true) => format!("a story scene holds it: {}", names(&near)),
+                            (_, false) => names(&near),
+                        },
                         if stranded.is_empty() { String::new() } else { format!("; {} out of sight with no walkable way there, taken along too", names(&stranded)) },
                         if far.is_empty() { String::new() } else { format!("; {} too far, left where they are", names(&far)) }
                     );
@@ -4004,6 +4012,21 @@ fn near_guests(host: Option<(Place, [f32; 3])>, guests: &[(u8, Place, [f32; 3], 
     };
     let (n, f): (Vec<&GuestAt>, Vec<_>) = guests.iter().partition(|g| near(g.1, g.2));
     (n.iter().map(|g| g.0).collect(), f.iter().map(|g| g.0).collect())
+}
+
+/// The guests a script's move of the host takes along, and those it leaves for the
+/// stranded check. In a story `scene` (a story script holds the host's movement at the
+/// move), every guest, in another worldspace too [design]: the scene's next line is an
+/// NPC's own greeting, which waits for every player (`fnv_game::Game::story_gate_npc`)
+/// while the host cannot move, so a guest left behind held the host for good. Honest
+/// Hearts' arrival (#9673: Jed's greeting) and Daniel's two choices (#7008: Joshua's) are
+/// such scenes. Otherwise the guests within sight of where the host stood
+/// ([`near_guests`]).
+fn goes_along(scene: bool, host: Option<(Place, [f32; 3])>, guests: &[GuestAt]) -> (Vec<u8>, Vec<u8>) {
+    if scene {
+        return (guests.iter().map(|g| g.0).collect(), Vec::new());
+    }
+    near_guests(host, guests)
 }
 
 /// Of the guests out of sight of the host's old spot (`far`), those in the place the host
@@ -6991,6 +7014,18 @@ mod tests {
         let guests = [(0u8, here, [500.0, 0.0, 0.0], 0.0), (1, here, [3000.0, 0.0, 0.0], 0.0), (2, Place::Exterior(0xDA726), [0.0; 3], 0.0)];
         assert_eq!(near_guests(Some((here, [0.0; 3])), &guests), (vec![0], vec![1, 2]));
         assert_eq!(near_guests(None, &guests).0, vec![0, 1, 2]);
+    }
+
+    /// #9673, #7008: a move while a story script holds the host's movement (Zion's
+    /// arrival, Daniel's two choices) takes every guest, the one still in the Mojave too:
+    /// the greeting that ends the hold waits for all of them.
+    #[test]
+    fn a_story_scenes_move_takes_every_guest() {
+        let (room, mojave, zion) = (Place::Interior(0x0201_012E), Place::Exterior(0x000D_A726), Place::Exterior(0x0200_8A3B));
+        let guests: Vec<GuestAt> = vec![(0, room, [50.0, 0.0, 0.0], 0.0), (1, mojave, [9000.0, 0.0, 0.0], 0.0), (2, zion, [30000.0, 0.0, 0.0], 0.0)];
+        let host = Some((room, [0.0; 3]));
+        assert_eq!(goes_along(true, host, &guests), (vec![0, 1, 2], vec![]));
+        assert_eq!(goes_along(false, host, &guests), (vec![0], vec![1, 2]), "no scene: only those within sight, as before (#6112)");
     }
 
     /// A host's scripted move into a locked interior (the Lucky 38 elevators to the
