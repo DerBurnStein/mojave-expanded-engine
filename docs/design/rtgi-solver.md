@@ -464,6 +464,14 @@ computes:
   answers the CPU computes on its own, the lamps it sees too. Exit 0 when all pass, 1 on a failure,
   2 without a Vulkan adapter that has ray queries. One known difference, ray 865 from the edge of two walls near
   the origin, is pinned exactly and reported as KNOWN with its reason; its point is held to it and nothing else.
+- **More than one bounce [design], used by nothing yet.** `fed_gathered` is `gathered` where every lit hit also sends
+  on `min(albedo, 0.9) x E`, E read from the volume of the round before by `Reader::read`. One round is one more
+  bounce. `Kernel::fed` and `Live::fed` are the same on the GPU: a shader of its own (kernel.wgsl's text, four calls
+  put in, and fed.wgsl), so the kernel that is not fed stays as it is. What is fed back is the plain light, never one
+  multiplied by a look's gain: that would grow round by round. `rtgi-live-check -- --fed` holds three rounds on two
+  fixtures, in both sources, to the CPU within 1e-3 (found: below 1e-6), and a closed box that sends out 1 to
+  1 / (1 - albedo). A read mixes the points on both sides of a wall, so a little light passes thin ones
+  (`a_thin_wall_leaks_a_little`). Not held on a GPU: the exterior window's rays, fed.
 
 Tests hold the seams to the solver on made scenes: a reach by the CPU's counts is `reach()`'s and
 `solve()`'s, `reach()`'s points packed again are `solve()`'s bytes, and the table names the lamps the
