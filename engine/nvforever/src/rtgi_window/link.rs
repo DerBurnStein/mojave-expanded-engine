@@ -30,6 +30,8 @@ pub(super) struct Gpu {
 /// submitted so far is done.
 pub(super) struct SceneRoom {
     pub(super) gen: u64,
+    /// The place its frame starts from (`collect::build`): the kernel's positions are less it.
+    pub(super) origin: Point,
     room: Option<Arc<Room>>,
     pub(super) light: Arc<LampLight>,
     held: Option<Arc<[Reservation; 2]>>,
@@ -37,8 +39,8 @@ pub(super) struct SceneRoom {
 }
 
 impl SceneRoom {
-    pub(super) fn new(room: Room, light: LampLight, held: Arc<[Reservation; 2]>, queue: wgpu::Queue) -> SceneRoom {
-        SceneRoom { gen: light.gen, room: Some(Arc::new(room)), light: Arc::new(light), held: Some(held), queue }
+    pub(super) fn new(room: Room, origin: Point, light: LampLight, held: Arc<[Reservation; 2]>, queue: wgpu::Queue) -> SceneRoom {
+        SceneRoom { gen: light.gen, origin, room: Some(Arc::new(room)), light: Arc::new(light), held: Some(held), queue }
     }
 
     pub(super) fn room(&self) -> &Arc<Room> {

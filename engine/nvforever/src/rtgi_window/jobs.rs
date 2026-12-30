@@ -121,7 +121,7 @@ pub(super) fn scene(job: SceneJob, cancel: Cancel) -> Result<SceneDone, String> 
     }
     let waited_ms = ms(start.elapsed());
     let built = on_device(&gpu, &tables, &budget, watch_sources, cancel)?;
-    let room = SceneRoom::new(built.room, light, built.held, gpu.queue.clone());
+    let room = SceneRoom::new(built.room, origin, light, built.held, gpu.queue.clone());
     let points = window_points(&window.scene, origin, &tables, &shape, gen, low, cancel);
     // Cancelled during the points (the visit ended): nothing finished is handed on; the room is let
     // go here, under the gate (its drop).

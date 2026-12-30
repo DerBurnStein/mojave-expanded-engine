@@ -19,7 +19,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Texture, TextureId};
 use bevy::render::renderer::{RenderAdapter, RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue};
 use bevy::render::{Render, RenderSystems};
-use nvf_rtgi_live::{scoped, Budget, Config, Kernel, Live, PackedLight, Relight, Reservation, Target};
+use nvf_rtgi_live::{scoped, Budget, Config, Kernel, Last, Live, PackedLight, Placed, Relight, Reservation, Target};
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -114,7 +114,9 @@ fn make_kernel(link: Link, device: wgpu::Device, cache: Option<wgpu::PipelineCac
             let start = Instant::now();
             let kernel = {
                 let _gate = super::link::gate();
-                Kernel::cached(&device, Target::Texture, cache.as_ref()).map(Arc::new)
+                // With further bounces its passes read the one before (rt_settings.rs `further_bounces`).
+                let make = if crate::rt_settings::further_bounces() > 0 { Kernel::fed } else { Kernel::cached };
+                make(&device, Target::Texture, cache.as_ref()).map(Arc::new)
             };
             info!("rtgi window: the kernel: {:.1} ms on a thread of its own ({})", start.elapsed().as_secs_f64() * 1e3, kernel.as_ref().map_or_else(String::as_str, |_| "made"));
             if kernel.is_ok() {
@@ -160,6 +162,8 @@ pub(super) fn decide((place, revision, gen): (Place, u64, u64), visit: Place, re
 /// The points taken on: their kernel's buffers, the scene they trace, and the texture they write.
 struct Current {
     live: Live,
+    /// The pass whose points read the texture as the pass before left it ([`Live::hand_down`]); none yet.
+    handed: Option<u64>,
     revision: u64,
     texture: TextureId,
     buffers: Option<Reservation>,
@@ -446,6 +450,12 @@ fn run(mut gpu: ResMut<WindowGpu>, link: Res<Link>, aids: Res<Aids>, state: Opti
     let mut stamps = g.stamps.get_or_insert_with(|| Stamps::new(device, queue)).as_mut();
     let ms = stamps.as_mut().and_then(|s| s.poll());
     let encoder = ctx.command_encoder();
+    // A pass that begins (or points just taken on) reads the texture as it is now, the same for
+    // all of the pass: one more bounce a pass, whatever order its points come in.
+    if count > 0 && c.handed != Some(schedule.passes) {
+        c.handed = Some(schedule.passes);
+        c.live.hand_down(encoder);
+    }
     let stamps = stamps.filter(|s| s.free());
     for (i, b) in batches.enumerate() {
         c.live.encode(encoder, b, stamps.as_ref().and_then(|s| s.writes(i as u32, count)));
@@ -503,6 +513,10 @@ fn take_on(g: &mut WindowGpu, i: Install, held: &crate::rtgi_volume::Held, kerne
         }
     };
     let [bytes, staged] = Live::estimate(i.scene.room(), &i.points, &light, &config, groups, Target::Texture);
+    // A fed kernel's passes read the one before, in a texture beside the bound one.
+    let size = raw.size();
+    let last_bytes = if kernel.is_fed() { 8 * u64::from(size.width) * u64::from(size.height) * u64::from(size.depth_or_array_layers) } else { 0 };
+    let bytes = bytes + last_bytes;
     let admitted = budget.reserve("window buffers", bytes).and_then(|b| budget.reserve("window upload", staged).map(|u| (b, u)));
     let (buffers, upload) = match admitted {
         Ok(both) => both,
@@ -514,7 +528,11 @@ fn take_on(g: &mut WindowGpu, i: Install, held: &crate::rtgi_volume::Held, kerne
         }
     };
     let view: wgpu::TextureView = (**held.texture()).clone();
-    let built = Live::texture(device, kernel, i.scene.room().clone(), &i.points, &light, &config, &view);
+    let built = if kernel.is_fed() {
+        Last::dark(device, size, &window_placed(i.low, i.scene.origin, aids.shape.spacing, dims)).and_then(|last| Live::fed(device, kernel, i.scene.room().clone(), &i.points, &light, &config, Some(&view), &last))
+    } else {
+        Live::texture(device, kernel, i.scene.room().clone(), &i.points, &light, &config, &view)
+    };
     drop(light);
     if light_refused {
         installed.sky = None;
@@ -537,7 +555,7 @@ fn take_on(g: &mut WindowGpu, i: Install, held: &crate::rtgi_volume::Held, kerne
                 bytes,
                 start.elapsed().as_secs_f64() * 1e3
             );
-            g.current = Some(Current { live, revision: i.revision, texture: raw.id(), buffers: Some(buffers), scene: i.scene, queue: queue.clone(), light_buffers: None });
+            g.current = Some(Current { live, handed: None, revision: i.revision, texture: raw.id(), buffers: Some(buffers), scene: i.scene, queue: queue.clone(), light_buffers: None });
             g.light = Some(installed);
         }
         Err(why) => {
@@ -546,6 +564,13 @@ fn take_on(g: &mut WindowGpu, i: Install, held: &crate::rtgi_volume::Held, kerne
             g.retry = Some((i, RETRY_FRAMES));
         }
     }
+}
+
+/// Where the points of a window of `dims` from `low` are for the kernel, whose positions are less the scene's
+/// `origin`; read off a surface by as much as the shader does (driver.rs `volume`).
+pub(super) fn window_placed(low: schedule::Place, origin: schedule::Place, spacing: f32, dims: [u32; 3]) -> Placed {
+    let first = std::array::from_fn(|k| (low[k] - origin[k]) as f32 * spacing);
+    Placed { origin: nvf_rtgi::V3(first), spacing, dimensions: dims, offset: nvf_rtgi::SolveConfig::default().offset }
 }
 
 /// The last texture's overlap copied into the one bound for `i` (in this frame's encoder, before

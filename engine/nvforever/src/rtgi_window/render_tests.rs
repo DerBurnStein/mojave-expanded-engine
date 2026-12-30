@@ -40,6 +40,19 @@ fn the_kernels_words_are_counted_over_the_points_solved() {
     assert_eq!(count(&words, &[true; 3]), [1, 1, 1], "no more than the points known");
 }
 
+/// The last pass is read where its points are: in the kernel's frame, which starts from the scene's origin, by the
+/// layout and the offset the shader reads the same texture with (driver.rs `cleared`).
+#[test]
+fn the_last_pass_is_read_where_its_points_are() {
+    let shape = crate::rtgi_window::collect::WindowShape::default();
+    let (low, origin) = ([1000, -8, -2032], [1016, -8, -2000]);
+    let placed = window_placed(low, origin, shape.spacing, shape.points);
+    assert_eq!(placed.origin, V3::new(-16.0 * shape.spacing, 0.0, -32.0 * shape.spacing));
+    let seen = crate::rtgi_window::driver::cleared(low, &shape);
+    assert_eq!((placed.spacing, placed.dimensions, placed.offset), (seen.spacing, seen.dimensions, seen.offset));
+    assert_eq!(window_placed(low, [0; 3], shape.spacing, shape.points), Placed::of(&seen), "of a scene in the world's own frame");
+}
+
 fn light_grid(gen: u64, revision: u64, lamps: &[Lamp]) -> Arc<LampLight> {
     let light = LightState { lamps: lamps.to_vec(), ..LightState::default() };
     Arc::new(pack_lamps(gen, revision, &light, &|| false).unwrap())

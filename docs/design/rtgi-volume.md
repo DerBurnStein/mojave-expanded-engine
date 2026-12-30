@@ -597,6 +597,13 @@ around the frame's batches. Smoke scenarios `rtgi-window-goodsprings`, `rtgi-win
 go-to aid moves the player: a recentre), `rtgi-window-far` (Jacobstown: a scene in its own frame)
 and `rtgi-window-off-goodsprings` (the row off: nothing of it exists).
 
+**Further bounces** [design]. With `NVF_RT_FURTHER_BOUNCES` set (rtgi-live.md "Further bounces"; off by default) the
+window's kernel is the fed one and each pass reads the texture as the pass before left it: a copy made in the frame that
+begins the pass (3.6 MB, admitted with the points' buffers), the same for all its points, so their order changes
+nothing. Every pass is one bounce more, without an end (a pass takes about 200 frames at 512 points a frame); the light
+settles as rtgi-live.md has it, and a point that is not solved yet sends nothing on. Points just taken on read the
+overlap that was copied. The variable's number is the rooms' alone.
+
 Not in it yet: trees, the Physical lighting loop, settings rows, toroidal addressing (a moved
 window is a new texture).
 
