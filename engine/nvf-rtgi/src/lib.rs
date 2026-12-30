@@ -91,7 +91,7 @@ mod trace;
 mod vec3;
 mod volume;
 
-pub use beside::{beside, kept};
+pub use beside::{beside, kept, under_sky};
 pub use bvh::{Corners, Ray};
 pub use export::{bounces, classified, meet, Bounce, Export, Near, Sheared, VolumePoint};
 pub use export::{fed_gathered, gathered, window_gathered};

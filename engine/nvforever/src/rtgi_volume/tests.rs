@@ -320,8 +320,8 @@ fn never_darker_is_a_path_of_its_own() {
         assert_eq!(kept.matches(line).count(), 1, "{line}");
     }
     let look = crate::rt_settings::Look::Softer.physical();
-    assert_eq!(physical_row(look, false), Vec4::new(0.1, 2.0, 0.0, 0.0), "off: the row of a run that knows nothing of it");
-    assert_eq!(physical_row(look, true), Vec4::new(0.1, 2.0, 1.0, 0.0));
+    assert_eq!(physical_row(look, false, false), Vec4::new(0.1, 2.0, 0.0, 0.0), "off: the row of a run that knows nothing of it");
+    assert_eq!(physical_row(look, true, false), Vec4::new(0.1, 2.0, 1.0, 0.0));
     assert_eq!(RtgiVolumeUniform::empty().physical, Vec4::ZERO);
 }
 
@@ -341,6 +341,33 @@ fn the_physical_light_leaves_the_window_alone() {
     assert!(body.find("nvf_rtgi_taken").unwrap() > guard, "nothing of F8's views is taken for the window");
     assert_eq!(RtgiVolumeUniform::empty().sky.x, 0.0);
     assert_eq!(RtgiVolumeUniform::empty().sky(0.6, 1.0).sky.x, 1.0);
+}
+
+/// Where it is asked for (`physical.w`, rt_settings.rs `OUTDOOR_PHYSICAL`) the window has a path of its own, before the
+/// guard that leaves it alone (the test above, which stays): the sky's light shaded by what the surface sees of the
+/// sky, the bounce by the same weight as in the display light, the exposure divided out once, the edge's fade.
+#[test]
+fn the_window_under_physical_lighting_is_a_path_of_its_own() {
+    let wesl = resolve_known(&unix_lines(include_str!("../rtgi_volume.wesl")), &[("NVF_RT_BOUNCE_CONTACT", false)]);
+    let body = block_after(&wesl, "fn nvf_rtgi_physical(");
+    let path = body.find("if nvf_rtgi.sky.x > 0.5 && nvf_rtgi.physical.w > 0.5 {
+        return nvf_rtgi_sky_physical(stock, albedo, occlusion, exposure, p, n, to_view);
+    }").expect("the path");
+    assert!(path < body.find("if nvf_rtgi.sky.x > 0.5 {").unwrap());
+    let own = block_after(&wesl, "fn nvf_rtgi_sky_physical(");
+    for line in [
+        "let bounce = nvf_rtgi.physical.y * nvf_rtgi.sky.z * mix(1.0 - visible, 1.0, nvf_rtgi.sky.w) * read.e * occlusion;",
+        "let added = albedo * bounce / max(exposure, 1e-6);",
+        "var kept = 1.0 - (1.0 - visible) * nvf_rtgi.sky.y;",
+        "kept = nvf_rtgi_kept(stock, added, kept);",
+        "let here = min(support / NVF_RTGI_SKY_THIN, 1.0) * clamp(nvf_rtgi.light.z, 0.0, 1.0) * nvf_rtgi_sky_edge(p);",
+        "return mix(stock, kept * stock + added, here);",
+    ] {
+        assert_eq!(own.matches(line).count(), 1, "{line}");
+    }
+    assert_eq!(own.matches("exposure").count(), 1, "the exposure once");
+    let look = crate::rt_settings::Look::Softer.physical();
+    assert_eq!(physical_row(look, false, true), Vec4::new(0.1, 2.0, 0.0, 1.0));
 }
 
 // ---------------------------------------------------------------------------------------

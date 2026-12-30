@@ -442,6 +442,17 @@ pub(crate) fn never_darker() -> bool {
     *ON.get_or_init(|| std::env::var(NEVER_DARKER).is_ok_and(|v| v.trim() == "1"))
 }
 
+/// `1` when the game starts: the exterior window (the bounce light outdoors) is made under Physical
+/// lighting too, with the Ray-traced bounce light row on, whatever the outdoors row says (it is
+/// greyed there), and the physical light loop reads it (rtgi_volume.wesl `nvf_rtgi_sky_physical`),
+/// in every build [design; off unless set, a settings row is to come].
+pub(crate) const OUTDOOR_PHYSICAL: &str = "NVF_RT_OUTDOOR_PHYSICAL";
+
+pub(crate) fn outdoor_physical() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var(OUTDOOR_PHYSICAL).is_ok_and(|v| v.trim() == "1"))
+}
+
 /// How many bounces a room's light makes after its first, from when the game starts, in every build
 /// [design; none unless set, a settings row is to come]: the entry solves the room so many times
 /// more, each time with what the volume before says of the light around every surface, and live

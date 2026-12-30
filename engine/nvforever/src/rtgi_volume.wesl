@@ -38,7 +38,8 @@ struct NvfRtgiVolume {
     sky: vec4<f32>,
     // Under Physical lighting (`nvf_rtgi_physical`), the last field: the floor (the part of the
     // cube's diffuse light kept where the volume has support), the bounce's gain, whether no
-    // surface gets darker than without the volume (`nvf_rtgi_kept`, 0 or 1), 0.
+    // surface gets darker than without the volume (`nvf_rtgi_kept`, 0 or 1), whether the exterior
+    // window is read (`nvf_rtgi_sky_physical`, 0 or 1).
     physical: vec4<f32>,
 }
 
@@ -248,6 +249,35 @@ fn nvf_rtgi_kept(stock: vec3<f32>, added: vec3<f32>, least: f32) -> f32 {
     return least;
 }
 
+// The exterior window under Physical lighting [design; the twin with its tests is nvf-rtgi
+// beside.rs `under_sky`], where `physical.w` asks for it: as `nvf_rtgi_sky_light`, in linear light.
+// `stock`, the sky cube's light on the surface, is shaded by the sky's visibility V and strength;
+// the bounce comes in with the weight mix(1 - V, 1, open), since the cube's lower half holds an
+// open ground's light already; both fade out towards the window's faces and where few points
+// count. The window is solved in the physical source under Physical lighting (rtgi_volume.rs
+// `light_source`): the lamps' and the sun's light as the loop draws them, the sun's gain in its
+// illuminance, times the view's exposure, which is divided out here as for a room.
+fn nvf_rtgi_sky_physical(stock: vec3<f32>, albedo: vec3<f32>, occlusion: vec3<f32>, exposure: f32, p: vec3<f32>, n: vec3<f32>, to_view: vec3<f32>) -> vec3<f32> {
+    let read = nvf_rtgi_at(p, n, to_view);
+    let support = nvf_rtgi_sky_moments.x;
+    let per = 1.0 / max(support, 1e-4);
+    let visible = nvf_rtgi_sky_visibility(nvf_rtgi_sky_moments.y * per, nvf_rtgi_sky_moments.z * per, n.y);
+    let bounce = nvf_rtgi.physical.y * nvf_rtgi.sky.z * mix(1.0 - visible, 1.0, nvf_rtgi.sky.w) * read.e * occlusion;
+    let added = albedo * bounce / max(exposure, 1e-6);
+    var kept = 1.0 - (1.0 - visible) * nvf_rtgi.sky.y;
+    if nvf_rtgi.physical.z > 0.5 {
+        kept = nvf_rtgi_kept(stock, added, kept);
+    }
+    let here = min(support / NVF_RTGI_SKY_THIN, 1.0) * clamp(nvf_rtgi.light.z, 0.0, 1.0) * nvf_rtgi_sky_edge(p);
+    nvf_rtgi_taken = vec4(bounce, (1.0 - kept) * here);
+    nvf_rtgi_lit = true;
+    nvf_rtgi_sky_seen = visible;
+    if !(here > 0.0) {
+        return stock;
+    }
+    return mix(stock, kept * stock + added, here);
+}
+
 // Under Physical lighting (rtgi_volume/hook.rs `PHYSICAL_DIFFUSE_LINE_HOOKED`), what stands in
 // the place of the environment cube's diffuse light [design]: `cube` the cube's diffuse light
 // (Bevy's, the diffuse colour already in it), `occlusion` its occlusion, `albedo` the diffuse
@@ -258,12 +288,15 @@ fn nvf_rtgi_kept(stock: vec3<f32>, added: vec3<f32>, least: f32) -> f32 {
 // display-linear light (what the screen shows), hence the division by the exposure; it takes
 // the gain `physical.y` and none of the display fit's constants (b, g, pay, least, pull). At
 // share 0 (the empty uniform, F8 off) or outside the shell the cube's light exactly; and with
-// the exterior window bound (`sky.x` 1) the cube's light exactly too: the window's volume holds
-// display-value light and sky moments, not a room's physical bounce (rtgi-volume.md "Under
-// Physical lighting"). With `physical.z` the floor is raised, surface by surface, to what keeps it
-// as bright as the cube alone (`nvf_rtgi_kept`).
+// the exterior window bound (`sky.x` 1) the cube's light exactly too, unless `physical.w` asks for
+// the window's own light (`nvf_rtgi_sky_physical`; rtgi-volume.md "Under Physical lighting").
+// With `physical.z` the floor is raised, surface by surface, to what keeps it as bright as the
+// cube alone (`nvf_rtgi_kept`).
 fn nvf_rtgi_physical(cube: vec3<f32>, albedo: vec3<f32>, occlusion: vec3<f32>, exposure: f32, p: vec3<f32>, n: vec3<f32>, to_view: vec3<f32>) -> vec3<f32> {
     let stock = cube * occlusion;
+    if nvf_rtgi.sky.x > 0.5 && nvf_rtgi.physical.w > 0.5 {
+        return nvf_rtgi_sky_physical(stock, albedo, occlusion, exposure, p, n, to_view);
+    }
     if nvf_rtgi.sky.x > 0.5 {
         return stock;
     }

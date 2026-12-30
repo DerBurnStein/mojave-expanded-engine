@@ -53,10 +53,19 @@ pub(crate) struct Aids {
 }
 
 /// The aid where it is set, else the bounce light's rows: on and outdoors (rt_settings.rs), and
-/// not under Physical lighting ([`wanted_of`]).
+/// not under Physical lighting ([`wanted_of`]) but where that is asked for ([`wanted_physically`]).
 pub(crate) fn wanted() -> bool {
     let c = crate::rt_settings::choice();
-    wanted_of(crate::dev_aids::var(AID), c.bounce, c.outdoors, nvf_assets::authored::physical_pbr())
+    let physical = nvf_assets::authored::physical_pbr();
+    wanted_physically(crate::dev_aids::var(AID), c.bounce, physical, crate::rt_settings::outdoor_physical())
+        .unwrap_or_else(|| wanted_of(crate::dev_aids::var(AID), c.bounce, c.outdoors, physical))
+}
+
+/// The answer under Physical lighting where the window is asked for there (rt_settings.rs
+/// `OUTDOOR_PHYSICAL`): with the bounce light on; its outdoors row is greyed there and not asked.
+/// None where it is not, or the aid is set, which decides wherever it is.
+fn wanted_physically(aid: Option<String>, bounce: bool, physical: bool, asked: bool) -> Option<bool> {
+    (aid.is_none() && physical && asked).then_some(bounce)
 }
 
 /// [`wanted`] for the aid's value `aid` (`None`: not set), the rows `bounce` and `outdoors`, and
@@ -88,7 +97,10 @@ pub(crate) fn add(app: &mut App) {
     if !wanted() {
         let c = crate::rt_settings::choice();
         if crate::dev_aids::var(AID).is_none() && c.bounce && c.outdoors && nvf_assets::authored::physical_pbr() {
-            info!("rtgi window: not under Physical lighting yet (its light loop keeps the sky's own light outdoors); the stock light outdoors");
+            info!(
+                "rtgi window: not under Physical lighting yet (its light loop keeps the sky's own light outdoors); the stock light outdoors ({}=1 makes it there)",
+                crate::rt_settings::OUTDOOR_PHYSICAL
+            );
         }
         return;
     }
@@ -101,7 +113,14 @@ pub(crate) fn add(app: &mut App) {
         emission_gain: crate::dev_aids::rtgi_emission_gain(),
         rays: whole(RAYS_AID, RAYS, 1..=nvf_rtgi::MOST_RAYS),
     };
-    let by = if crate::dev_aids::var(AID).is_some() { format!("{AID}=1") } else { "the Bounce light outdoors row".to_string() };
+    let physical = nvf_assets::authored::physical_pbr() && crate::rt_settings::outdoor_physical();
+    let by = if crate::dev_aids::var(AID).is_some() {
+        format!("{AID}=1")
+    } else if physical {
+        format!("{}=1, under Physical lighting", crate::rt_settings::OUTDOOR_PHYSICAL)
+    } else {
+        "the Bounce light outdoors row".to_string()
+    };
     info!(
         "rtgi window: on ({by}): {:?} points {} apart around the camera, {} points a frame, {} rays a point, sky strength {:.2}, sun gain {:.2}",
         aids.shape.points,
@@ -133,5 +152,16 @@ mod tests {
             assert!(wanted_of(Some("1".into()), false, false, physical), "the aid on (physical {physical})");
             assert!(!wanted_of(Some("0".into()), true, true, physical), "the aid off (physical {physical})");
         }
+    }
+
+    /// Asked for under Physical lighting it is made with the bounce light; everywhere else, and
+    /// where the aid is set, that asks nothing.
+    #[test]
+    fn the_window_under_physical_lighting_where_it_is_asked_for() {
+        assert_eq!(wanted_physically(None, true, true, true), Some(true));
+        assert_eq!(wanted_physically(None, false, true, true), Some(false), "no bounce light at all");
+        assert_eq!(wanted_physically(None, true, false, true), None, "display lighting: the rows");
+        assert_eq!(wanted_physically(None, true, true, false), None, "not asked for");
+        assert_eq!(wanted_physically(Some("0".into()), true, true, true), None, "the aid decides");
     }
 }

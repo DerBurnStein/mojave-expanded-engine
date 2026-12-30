@@ -28,7 +28,7 @@ The uniform is 112 bytes (`rtgi_volume.wesl` `NvfRtgiVolume`):
 | light | b, g, share | F8 view |
 | direction | directional spill strength in x | remaining row padding |
 | sky | on (0 a room's volume, 1 the exterior window's), strength, 0 | 0 |
-| physical | floor, gain, never darker (0 or 1) (Physical lighting, `nvf_rtgi_physical`) | 0 |
+| physical | floor, gain, never darker (0 or 1) (Physical lighting, `nvf_rtgi_physical`) | the window is read (0 or 1) |
 
 The pronounced look experiment takes `NVF_PLAY_DEBUG_RTGI_DIRECTION` from 0 to 1 (default 0).
 [design] After fitting the room, this scales each surface's RGB bounce by its irradiance
@@ -300,8 +300,29 @@ The RT lamp shadows' hook and the bounce's contact rays (`nif_material.rs`,
 `NVF_RT_BOUNCE_CONTACT`) stay off under Physical lighting.
 
 With the exterior window bound (`sky.x` 1, "The exterior window") the physical hook gives the
-cube's light exactly, before anything of the volume is read: the window's volume holds display-value
-light and sky moments, not a room's physical bounce (tested: `the_physical_light_leaves_the_window_alone`).
+cube's light exactly, before anything of the volume is read (tested: `the_physical_light_leaves_the_window_alone`),
+unless the window is asked for there:
+
+**The window under Physical lighting** [design], off unless `NVF_RT_OUTDOOR_PHYSICAL=1` is set when the game starts
+(every build; a settings row is to come). Three things kept the two apart: `rtgi_window.rs` `wanted_of` does not make
+the window, the hook's guard above does not read it, and the settings row is greyed. The units do not: since the
+physical source came, the window is solved in it too (`light_of` takes `light_source()`), the lamps and the sun as the
+physical loop draws them (the sun's display value is its colour x illuminance x exposure / pi, and its physical gain
+is in the illuminance, sky.rs `sun_illuminance`, once), so E is what a room's is, the exposure divided out in the hook.
+With the variable the window is made wherever the Ray-traced bounce light row is on, and the hook reads it
+(`nvf_rtgi_sky_physical`; its twin nvf-rtgi beside.rs `under_sky`):
+
+```text
+stock  = C occ
+added  = a gain sun-gain mix(1 - V, 1, open) E occ / X
+kept   = 1 - (1 - V) strength                    (with "never darker": max(kept, 1 - Y(added) / Y(stock)))
+light  = mix(stock, kept stock + added, here)    here = min(m / thin, 1) share edge(p)
+```
+
+with V, strength, open and edge as in the display light ("The exterior window"), gain the look's physical one. The
+bounce is weighted as there for the same reason: the outdoor cube's lower half holds an open ground's light, so open
+places take none of it at open 0. The bounce is not weighed against the cube's ground beyond that; where a sunlit wall
+stands by, the cube knows nothing of it and the window adds it by the look's openness.
 
 The solve under Physical lighting is in the physical source mode (rtgi-solver.md "The physical
 source"): each lamp and the interior's directional light a surface as the physical light loop draws
@@ -505,8 +526,9 @@ outdoors row for the run while it is off (an On row stays switchable off, rt_set
 The entry's known-crash rule (#8069, rtgi-entry.md "The device": AMD integrated graphics on AMD's
 Windows driver) refuses the window too, after the ray queries and before the rest of its answer
 (render.rs `answer`), and the player's INI key `rt-ignore-known-crash` admits it there too.
-Under Physical lighting the rows do not make the window (`rtgi_window.rs` `wanted_of`) and the
-outdoors row is greyed (`nvf_settings_layout::NEEDS_CHOICE`): the physical hook gives the cube's
+Under Physical lighting the rows do not make the window (`rtgi_window.rs` `wanted_of`) unless
+`NVF_RT_OUTDOOR_PHYSICAL=1` is set (`wanted_physically`; "Under Physical lighting"), and the
+outdoors row is greyed (`nvf_settings_layout::NEEDS_CHOICE`): without it the physical hook gives the cube's
 light exactly wherever the window is bound ("Under Physical lighting"), so the window would cost
 its kernel, readbacks and draws on the shared budget for the same picture. One line says so
 (`rtgi window: not under Physical lighting yet ...`). The aid still makes it there, for development.
@@ -674,8 +696,8 @@ lit(a, S) = min(a max(S, 0)^2.2, 1)
 ```
 
 where a room's display source is `lit(a, A + D max(0, N.L) + lamps) - lit(a, A + D max(0, N.L))`
-and its physical source sums every directional unshadowed. The physical form is the window's for
-consistency only: the physical hook leaves the window alone (above). The CPU's reference is
+and its physical source sums every directional unshadowed. The physical hook reads the window's
+physical form only with `NVF_RT_OUTDOOR_PHYSICAL=1` (above). The CPU's reference is
 nvf-rtgi `window_gathered` (gather.rs `window_probe`, `sunlit`), in the kernel's order of roundings;
 the sun's shadow rays are counted with the lamps' (`Probe::shadow_rays`). A room (window off) is the
 same to the bit: every step of it is behind the window word, no Params word was added. `rtgi-live-
