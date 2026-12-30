@@ -523,6 +523,52 @@ fn a_held_host_is_told_who_waits_for_the_other_players() {
     assert!(!found(&g).contains("talk waits for"), "everyone is near");
 }
 
+/// #9673: in a story scene that holds the host, a far player that is down is waited
+/// for a while only: it cannot come, and the host cannot go to it. One that is up is waited
+/// for however long, one behind a loading screen (its stand-in out of the world) too, and so is one that is down while the host is free.
+#[test]
+fn a_held_host_does_not_wait_for_good_for_a_player_that_cannot_come() {
+    let f = fixture_of(plugin_bytes_starting(false, "QCashier", Some("NVDLC02MQ01")));
+    let mut g = game(&f, false);
+    let cashier = FormId(CASHIER_REF);
+    let cell = Some(FormId(CELL));
+    g.world.get(cashier).unwrap().cell = cell;
+    let other = g.world.place(FormId::PLAYER_BASE, cell, [3000.0, 0.0, 0.0], [0.0; 3], 1).unwrap();
+    g.coop_actors.insert(other, "P2".into());
+    // Asked twice a second, as a package does: how long until the talk may start.
+    fn waits(g: &mut fnv_game::Game, npc: FormId, most: f64) -> Option<f64> {
+        let from = g.time;
+        while g.time - from < most {
+            if !g.story_gate_npc(npc) {
+                return Some(g.time - from);
+            }
+            g.time += 0.5;
+        }
+        None
+    }
+    let hold = |g: &mut fnv_game::Game, on: bool| {
+        g.player.controls_disabled[0] = on;
+        g.story_locked[0] = on;
+    };
+    hold(&mut g, true);
+    assert_eq!(waits(&mut g, cashier, 120.0), None, "up: waited for");
+    g.extra.entry(other).or_default().dead = true;
+    let down = waits(&mut g, cashier, 120.0).expect("the talk goes on");
+    assert!((10.0..=20.0).contains(&down), "{down}");
+    assert!(!g.story_gate_npc(cashier), "and stays free to begin");
+    // Up again: waited for again.
+    g.extra.entry(other).or_default().dead = false;
+    assert_eq!(waits(&mut g, cashier, 30.0), None);
+    // On its way, behind a loading screen: its stand-in is out of the world.
+    g.world.set_enabled(other, false).unwrap();
+    assert_eq!(waits(&mut g, cashier, 120.0), None, "loading: waited for");
+    g.world.set_enabled(other, true).unwrap();
+    // Down, but the host is free to go to it: as before.
+    g.extra.entry(other).or_default().dead = true;
+    hold(&mut g, false);
+    assert_eq!(waits(&mut g, cashier, 120.0), None);
+}
+
 /// Party mode: an ordinary NPC's own greet of the host (a Dialogue package's force greet
 /// or Say To line) waits for every player too, as a story NPC's does; the host's own try
 /// to talk to it does not [design, 2026-12-11: with Party mode on, guests must be

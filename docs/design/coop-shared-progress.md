@@ -261,7 +261,7 @@ Single player is unchanged.
   the host is still pulled. A guest summoned within the last 15 s counts as at the summon's
   place while it loads. Single player has no guests and is unchanged.
 - **A move within a story scene takes everyone (`[design]`, #9673, #7008).** When a story
-  script holds the host's movement at the move (the story locks above), every guest is
+  script holds the host's movement at the move (`Game::story_script_holds`), every guest is
   summoned, one in another worldspace too (`replication::goes_along`): what ends such a
   hold is often an NPC's own greeting, and the story gate keeps that waiting for every
   player, with no limit, while the host cannot move. Three scenes of Honest Hearts are
@@ -270,6 +270,21 @@ Single player is unchanged.
   NVDLC02MQ01 stage 5, which gives them back) and Daniel's two choices (a timer of a few seconds moves
   the player to NVDLC02MQ05PlayerMarkerREF; Joshua's greeting gives the controls back). A
   move with the controls free (the Lucky 38 elevators) keeps the rule above.
+  - What counts as holding: DisablePlayerControls from a story script, which is a quest's
+    script or stage, a dialogue result or a trigger volume's script. A plugin's own Alt
+    lock (a mod's menu or its travel home) does not, though it holds the guests beside the
+    host like any story lock. Only a script's or the console's MoveTo is such a move; JIP's
+    own move functions (`put_ref`), doors and fast travel bring nobody.
+  - **A guest the move missed is summoned too (`replication::scene_summons`).** One that
+    joins during the scene, was out of touch at the move or was brought away since would
+    hold the greeting, and the host cannot go for it. While the script holds the host and
+    a greeting waits, each such guest is summoned to the host once, and again only when it
+    has not arrived after 30 s (`SUMMON_AGAIN`). Its game keeps the summon until it is up,
+    loaded and in its own game.
+  - **A guest that is down counts for 15 s (`DOWN_WAIT`)**, then the greeting goes on
+    without it: it can neither come nor be reached. One that is loading is waited for, one
+    out of touch until it is back or dropped from the lobby (`net::GRACE`, 120 s).
+    Otherwise the wait has no limit.
 - A soft-lock finding on a held host names the NPC whose talk waits for other players
   (`fnv_game::softlock`).
 

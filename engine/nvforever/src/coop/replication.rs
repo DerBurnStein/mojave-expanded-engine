@@ -93,6 +93,9 @@ const SUMMON_NEAR: f32 = 64.0;
 /// How long a guest that was summoned counts as being at the summon's place, though it
 /// still reports the old one while it loads (`settled_guests`) [design].
 const SUMMON_SETTLE: f32 = 15.0;
+/// How long a guest a held talk waits for has to arrive before it is summoned again
+/// ([`scene_summons`]) [design: two loading screens' time].
+const SUMMON_AGAIN: f32 = 30.0;
 
 /// What the guests are told of shared faction standing (`Effect::Standing`,
 /// `fnv_game::coop_standing`): whether it is on, and the host's real reputations
@@ -384,6 +387,9 @@ pub(super) struct Repl {
     /// The host's: guests seen at the place of their last summon; they report their own
     /// place from then on ([`settled_guests`]).
     summon_arrived: BTreeSet<u8>,
+    /// The host's: since when a story script holds its movement without a break
+    /// (`Game::story_script_holds`), for [`scene_summons`].
+    scene_since: Option<f32>,
     /// A guest's: the serial of the host's last answer to its `Effect::Sync`.
     pub sync_done: Option<u32>,
     /// A guest's: when the stream last set each reference's enabled flag. The host's
@@ -1326,6 +1332,18 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         }
     }
     let settled = settled_guests(&guests, &r.summoned, &r.summon_arrived, now);
+    // One that joins later under the same number has had no summon.
+    r.summoned.retain(|id, _| coop.peers.contains_key(id));
+    r.summon_arrived.retain(|id| coop.peers.contains_key(id));
+    // The players an NPC's greeting waits for while a story script holds the host.
+    let mut waited = None;
+    match script.as_deref_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.story_script_holds()) {
+        Some(rt) => {
+            r.scene_since.get_or_insert(now);
+            waited = nvf_play::script::with_world(rt, sim, |rt| rt.game.story_wait_live());
+        }
+        None => r.scene_since = None,
+    }
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
     if guests.is_empty() {
         r.stages_was = None;
@@ -1365,12 +1383,9 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 fnv_game::sound::CoopEffect::ShaderStop { on, shader } => Some(Effect::ShaderStop { on: on.0, shader: shader.0 }),
                 fnv_game::sound::CoopEffect::PlayerMoved => {
                     // Where the script put the host's player.
+                    let summon = summon_here(&sim.world)?;
                     let s = sim.world.peek(FormId::PLAYER_REF)?;
                     let cell = s.cell?;
-                    let summon = match sim.world.placed.world_of(cell) {
-                        Some(w) => Effect::Summon { interior: 0, world: w.0, pos: s.pos, yaw: s.rot[2] },
-                        None => Effect::Summon { interior: cell.0, world: 0, pos: s.pos, yaw: s.rot[2] },
-                    };
                     // A script that moves the host again and again to the same spot (14
                     // moves in a second) is one trip for the guests: one summon, one
                     // loading screen.
@@ -1387,7 +1402,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     // out of sight with no walkable way to where the host went (#5364:
                     // Ramos's MoveTo into Hidden Valley's inner bunker, whose only door
                     // needs a key no player can get, left a guest outside for good).
-                    let scene = fnv_extender::traits::NvseOtherGame::story_locks(&*g)[0];
+                    let scene = g.story_script_holds();
                     let (mut near, far) = goes_along(scene, r.host_was, &settled);
                     let to = fnv_nav::Place {
                         space: match sim.world.placed.world_of(cell) {
@@ -1426,6 +1441,16 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 }
             })
             .collect();
+        // A guest the scene's move missed (it joined since, was out of touch, or was down) holds the
+        // greeting, and the host cannot go for it: it is summoned to the host.
+        if let (Some((npc, far)), Some(since), Some(summon)) = (waited, r.scene_since, summon_here(&sim.world)) {
+            let far: Vec<u8> = guests.iter().map(|g| g.0).filter(|id| actors_of.get(id).is_some_and(|a| far.contains(a)) && !summons.iter().any(|(_, to)| to.contains(id))).collect();
+            let to = scene_summons(&far, &r.summoned, &r.summon_arrived, since, now);
+            if !to.is_empty() {
+                info!("replication: a story scene holds the host and {npc}'s greeting waits: {} summoned to the host", to.iter().map(|i| format!("player {}", i + 1)).collect::<Vec<_>>().join(", "));
+                summons.push((summon, to));
+            }
+        }
         // The lobby's rules: when they change, and again for a stream started anew.
         if r.rules_sent != Some(coop.friendly_fire) {
             r.rules_sent = Some(coop.friendly_fire);
@@ -4027,6 +4052,30 @@ fn goes_along(scene: bool, host: Option<(Place, [f32; 3])>, guests: &[GuestAt]) 
         return (guests.iter().map(|g| g.0).collect(), Vec::new());
     }
     near_guests(host, guests)
+}
+
+/// A summon to where the host's player is now.
+fn summon_here(world: &fnv_sim::World) -> Option<Effect> {
+    let s = world.peek(FormId::PLAYER_REF)?;
+    let cell = s.cell?;
+    Some(match world.placed.world_of(cell) {
+        Some(w) => Effect::Summon { interior: 0, world: w.0, pos: s.pos, yaw: s.rot[2] },
+        None => Effect::Summon { interior: cell.0, world: 0, pos: s.pos, yaw: s.rot[2] },
+    })
+}
+
+/// Of the guests a greeting waits for (`far`) in a story scene that holds the host `since`,
+/// those to summon now: each once in the scene, and again only when it has not arrived in
+/// [`SUMMON_AGAIN`] seconds. One already brought that went off again is left to its choice:
+/// it is offered the teleport as before. A guest that is down, loading or not in its own
+/// game yet keeps the summon until it can go (`coop::leash`) [design, #9673].
+fn scene_summons(far: &[u8], summoned: &HashMap<u8, (f32, Effect)>, arrived: &BTreeSet<u8>, since: f32, now: f32) -> Vec<u8> {
+    let due = |id: &u8| match summoned.get(id) {
+        None => true,
+        Some((at, _)) if arrived.contains(id) => *at < since,
+        Some((at, _)) => now - at >= SUMMON_AGAIN,
+    };
+    far.iter().copied().filter(due).collect()
 }
 
 /// Of the guests out of sight of the host's old spot (`far`), those in the place the host
@@ -7026,6 +7075,25 @@ mod tests {
         let host = Some((room, [0.0; 3]));
         assert_eq!(goes_along(true, host, &guests), (vec![0, 1, 2], vec![]));
         assert_eq!(goes_along(false, host, &guests), (vec![0], vec![1, 2]), "no scene: only those within sight, as before (#6112)");
+    }
+
+    /// #9673: a guest the scene's move missed is summoned while a greeting waits for it:
+    /// once in the scene, again only if it does not come.
+    #[test]
+    fn a_guest_the_scene_waits_for_is_summoned_once() {
+        let trip = Effect::Summon { interior: 0, world: 0x0200_8A3B, pos: [0.0; 3], yaw: 0.0 };
+        let (since, none) = (100.0, BTreeSet::new());
+        let mut sent = HashMap::new();
+        assert_eq!(scene_summons(&[1, 2], &sent, &none, since, 101.0), vec![1, 2], "joined during the scene");
+        // Taken along by the scene's own move, still loading.
+        sent.insert(1, (since, trip.clone()));
+        assert_eq!(scene_summons(&[1, 2], &sent, &none, since, 110.0), vec![2]);
+        assert_eq!(scene_summons(&[1], &sent, &none, since, since + SUMMON_AGAIN), vec![1], "it never came");
+        // Brought in this scene, and walked off: not pulled again.
+        let there = BTreeSet::from([1]);
+        assert!(scene_summons(&[1], &sent, &there, since, 900.0).is_empty());
+        // Brought by an earlier trip, before this scene began.
+        assert_eq!(scene_summons(&[1], &sent, &there, 500.0, 501.0), vec![1]);
     }
 
     /// A host's scripted move into a locked interior (the Lucky 38 elevators to the

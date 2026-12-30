@@ -412,8 +412,12 @@ the bullet and note the ruling in the spec it links to.
 - **A scripted move inside a story scene brings every co-op player along (#9673,
   #7008).** [design] While a story script holds the host's controls, its move of the host
   takes every guest, wherever they are, also one busy in another part of the world: the
-  greeting that ends such a scene waits for all of them. Rule that a far guest stays where
-  it is and the greeting has to go on without it, so that player misses the lines.
+  greeting that ends such a scene waits for all of them. A guest who joins during the
+  scene is brought too. That wait has no time limit any more (the 30 s stand-in for Zion is
+  gone), but for a guest who is down, who counts for 15 s. A trigger volume's script counts
+  as a story script; a mod's own control lock (DisablePlayerControlsAlt) does not. Rule that
+  a far guest stays where it is and the greeting has to go on without it, so that player
+  misses the lines.
   ([shared progress §6](design/coop-shared-progress.md))
 
 - **An NPC's greeting through a wall (#10301): keep your rule of 2026-10-23?** Your rule: an

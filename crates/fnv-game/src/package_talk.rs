@@ -22,7 +22,8 @@
 //! the talk that ends with that line then says nothing of the package begun afresh
 //! ([`Game::finish_package_talks`]), which talks once more. Honest Hearts' arrival is told
 //! that way, one Say Once line for each time the package is taken up [observed:
-//! HonestHearts.esm, the end scripts of INFO 0x0101118A and 0x01011187] (#9673).
+//! HonestHearts.esm, the end scripts of INFO 0x0101118A and 0x01011187, `fnvtool script
+//! decompile`] (#9673).
 //!
 //! Nobody is held for longer than the lines are said: whether the talk goes on is read
 //! from the lines themselves ([`Game::speech`]), so whatever ends or cuts them (a side
