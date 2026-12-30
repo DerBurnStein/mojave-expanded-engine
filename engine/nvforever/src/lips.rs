@@ -802,11 +802,13 @@ fn prepare(st: &mut LipState, rig: &LipRig, world: &ActorWorld, data: &GameData,
         // The file's own positions (mesh vertices, then the statistical morphs'
         // targets), shaped like the mesh, so a blink's targets follow the face.
         let mut shaped = tri.positions.clone();
+        let mut shaped_by = None;
         if let Some(fg) = &rig.facegen {
             let egm = world.facegen.lock().expect("facegen cache").egm(data, &sibling(&s.model, "egm"));
             if let Some(egm) = egm.filter(|e| base.len() <= e.vertices) {
                 egm.apply(&mut base, &fg.fggs, &fg.fgga);
                 egm.apply(&mut shaped, &fg.fggs, &fg.fgga);
+                shaped_by = Some(egm);
             }
         }
         let morphs = shape_morphs(&tri, Some(&shaped));
@@ -816,6 +818,11 @@ fn prepare(st: &mut LipState, rig: &LipRig, world: &ActorWorld, data: &GameData,
         let mut mesh = (*s.cpu).clone();
         mesh.asset_usage = RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD;
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, base.clone());
+        // As the mesh the face had at rest (facegen.rs `morph`), so its light does not change
+        // when it starts to move.
+        if let Some(egm) = &shaped_by {
+            world.facegen.lock().expect("facegen cache").follow_shape(&s.cpu, egm, &mut mesh, &base);
+        }
         count += morphs.len();
         out.push(Moving { entity: s.entity, rest: s.rest.clone(), mesh: meshes.add(mesh), base, morphs, shown: [0.0; SLOTS] });
     }

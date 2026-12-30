@@ -14,15 +14,16 @@
 //! docs/design/streaming-hitches.md]; an offset image takes well under a millisecond.
 //! Offset images are reused by what they are made of while anything draws them.
 
-use bevy::mesh::VertexAttributeValues;
+use bevy::mesh::{PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
+use fnv_actor::face_normals::FaceNormals;
 use fnv_actor::facegen::{Egm, Egt, TEXTURE_MODES};
 use fnv_actor::records::FaceGen;
 use nvf_assets::actor::{ActorCtx, PreparedPart};
 use nvf_assets::{GameData, NifMaterial};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 /// What an offset image is made of: the `.egt` (archive path) and the texture
 /// coefficients' bits.
@@ -53,6 +54,25 @@ pub fn make_offset(egt: &Egt, fgts: &[f64]) -> Result<Image, String> {
     offset_image(egt.columns, egt.rows, &offset_planes(egt, fgts))
 }
 
+/// Whether the normals of a shaped face follow its shape (docs/spec-notes/actors.md §4.6): off,
+/// unless `NVF_FACE_NORMALS=1` is set when the game starts [design; a settings row is to come].
+fn normals_follow() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("NVF_FACE_NORMALS").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// What the normals of a model's mesh `cpu` need to follow the shapes of `egm`; `None` for a
+/// mesh that is not a list of triangles with positions.
+fn face_normals(cpu: &Mesh, egm: &Egm) -> Option<FaceNormals> {
+    let Some(VertexAttributeValues::Float32x3(p)) = cpu.attribute(Mesh::ATTRIBUTE_POSITION) else { return None };
+    if cpu.primitive_topology() != PrimitiveTopology::TriangleList {
+        return None;
+    }
+    let corners: Vec<u32> = cpu.indices()?.iter().map(|i| i as u32).collect();
+    let triangles: Vec<[u32; 3]> = corners.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+    Some(FaceNormals::new(p, &triangles, |a, b| egm.alike(a, b)))
+}
+
 /// A mesh with a FaceGen morph applied, and its vertex positions.
 pub type Morphed = (Handle<Mesh>, Arc<Vec<[f32; 3]>>);
 
@@ -62,6 +82,9 @@ pub type Morphed = (Handle<Mesh>, Arc<Vec<[f32; 3]>>);
 pub struct FaceGenCache {
     egm: HashMap<String, Option<Arc<Egm>>>,
     egt: HashMap<String, Option<Arc<Egt>>>,
+    /// [`FaceNormals`] by the address of the model's mesh they were made for, which the weak
+    /// reference keeps from being given to another mesh; `None` for a mesh without them.
+    normals: HashMap<usize, (Weak<Mesh>, Option<Arc<FaceNormals>>)>,
     /// Offset images made, while something holds them.
     made: HashMap<OffsetKey, AssetId<Image>>,
     /// Offset images made ahead on a worker thread (`readahead.rs`), held until their
@@ -179,6 +202,28 @@ impl FaceGenCache {
         }
     }
 
+    /// Turn the normals and tangents of `mesh`, still those of the model's mesh `cpu`, to the
+    /// face shape `egm` gave it (its positions now); nothing unless [`normals_follow`].
+    pub(crate) fn follow_shape(&mut self, cpu: &Arc<Mesh>, egm: &Egm, mesh: &mut Mesh, positions: &[[f32; 3]]) {
+        if !normals_follow() {
+            return;
+        }
+        let key = Arc::as_ptr(cpu) as usize;
+        if !self.normals.contains_key(&key) {
+            self.normals.retain(|_, (mesh, _)| mesh.strong_count() > 0);
+            self.normals.insert(key, (Arc::downgrade(cpu), face_normals(cpu, egm).map(Arc::new)));
+        }
+        let Some(follow) = self.normals.get(&key).and_then(|(_, f)| f.clone()) else { return };
+        let mut tangents = match mesh.attribute(Mesh::ATTRIBUTE_TANGENT) {
+            Some(VertexAttributeValues::Float32x4(t)) => t.clone(),
+            _ => Vec::new(),
+        };
+        let Some(VertexAttributeValues::Float32x3(normals)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL) else { return };
+        if follow.follow(positions, normals, &mut tangents) > 0 && !tangents.is_empty() {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+        }
+    }
+
     /// Per shape of `part` (model `model`), a mesh morphed by `fg`'s FGGS and FGGA
     /// (`Appearance::shape_facegen`) where an `.egm` covers the shape's vertices. With an
     /// `.egm` beside the model: a one-shape part, or a shape with exactly the EGM's
@@ -205,6 +250,7 @@ impl FaceGenCache {
             let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) else { continue };
             egm.apply(p, &fg.fggs, &fg.fgga);
             let shaped = Arc::new(p.clone());
+            self.follow_shape(&s.cpu, &egm, &mut mesh, &shaped);
             out[i] = Some((ctx.models.meshes.add(mesh), shaped));
             self.morphed_shapes += 1;
         }
