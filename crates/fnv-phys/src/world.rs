@@ -543,6 +543,9 @@ pub struct PhysWorld {
     /// Unified rigid-body vehicles (`crate::vehicles`) solved once per fixed substep.
     pub(crate) vehicles: BTreeMap<u32, crate::vehicles::VehicleBody>,
     pub(crate) vehicle_bodies: HashMap<RigidBodyHandle, u32>,
+    /// By vehicle, the reference colliders that belong to it ([`Self::set_vehicle_own_refs`]).
+    /// Beside the vehicles and not in them: they are often told before the body is there.
+    pub(crate) vehicle_own_refs: BTreeMap<u32, BTreeSet<u32>>,
     pub(crate) vehicle_impacts: Vec<crate::vehicles::VehicleImpact>,
     pub(crate) vehicle_ai_arrivals: Vec<crate::vehicles::VehicleAiArrived>,
     pub(crate) vehicle_joints: BTreeMap<u64, crate::vehicles::ActiveVehicleJoint>,
@@ -633,6 +636,7 @@ impl PhysWorld {
             next_mod_grab: 0,
             vehicles: BTreeMap::new(),
             vehicle_bodies: HashMap::new(),
+            vehicle_own_refs: BTreeMap::new(),
             vehicle_impacts: Vec::new(),
             vehicle_ai_arrivals: Vec::new(),
             vehicle_joints: BTreeMap::new(),
@@ -2227,6 +2231,7 @@ impl PhysWorld {
             next_mod_grab: self.next_mod_grab,
             vehicles: self.vehicles.clone(),
             vehicle_bodies: self.vehicle_bodies.clone(),
+            vehicle_own_refs: self.vehicle_own_refs.clone(),
             vehicle_impacts: self.vehicle_impacts.clone(),
             vehicle_ai_arrivals: self.vehicle_ai_arrivals.clone(),
             vehicle_joints: self.vehicle_joints.clone(),

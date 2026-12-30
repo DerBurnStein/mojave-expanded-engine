@@ -280,15 +280,13 @@ pub(crate) struct VehicleBody {
     pub ai_drive: Option<VehicleAiDrive>,
     pub occupants: BTreeSet<u32>,
     pub wheel_state: Vec<WheelTelemetry>,
-    prev_compression_m: Vec<f32>,
+    /// Each wheel's spring at the last step, metres; `None` before the first one.
+    prev_compression_m: Option<Vec<f32>>,
     pub rpm: f32,
     pub altitude: f32,
     pub submerged: f32,
     pending_forces: Vec<PendingForce>,
     pending_torques: Vec<[f32; 3]>,
-    /// Reference colliders that belong to this vehicle (its VATS box): its own wheel and
-    /// height rays pass through them ([`PhysWorld::set_vehicle_own_refs`]).
-    own_refs: BTreeSet<u32>,
 }
 
 fn finite3(v: [f32; 3]) -> bool {
@@ -371,8 +369,9 @@ impl PhysWorld {
             }
         }
 
-        // Replace any existing body with the same id cleanly.
-        self.remove_vehicle(vehicle_id);
+        // Replace any existing body with the same id cleanly. What belongs to the vehicle
+        // stays: it is often told before the body is there (`set_vehicle_own_refs`).
+        self.remove_vehicle_body(vehicle_id);
 
         let k = self.k;
         let hx = spec.half_extents[0] * k;
@@ -439,13 +438,12 @@ impl PhysWorld {
                 ai_drive: None,
                 occupants: BTreeSet::new(),
                 wheel_state: vec![WheelTelemetry::default(); wheel_count],
-                prev_compression_m: vec![0.0; wheel_count],
+                prev_compression_m: None,
                 rpm: 800.0,
                 altitude: 0.0,
                 submerged: 0.0,
                 pending_forces: Vec::new(),
                 pending_torques: Vec::new(),
-                own_refs: BTreeSet::new(),
             },
         );
         Ok(())
@@ -453,6 +451,11 @@ impl PhysWorld {
 
     /// Remove a vehicle rigid body and collider from the physics world.
     pub fn remove_vehicle(&mut self, vehicle_id: u32) -> bool {
+        self.vehicle_own_refs.remove(&vehicle_id);
+        self.remove_vehicle_body(vehicle_id)
+    }
+
+    fn remove_vehicle_body(&mut self, vehicle_id: u32) -> bool {
         self.break_joints_for_vehicle(vehicle_id);
         let Some(v) = self.vehicles.remove(&vehicle_id) else {
             return false;
@@ -711,13 +714,11 @@ impl PhysWorld {
 
     /// Mark reference colliders as part of this vehicle, so its wheel and height rays skip
     /// them (a VATS box around it would otherwise be the "ground" its wheels stand on).
-    /// False: no such vehicle.
+    /// False: no such vehicle yet; they count from its first step on if it is added later,
+    /// and are forgotten with [`Self::remove_vehicle`].
     pub fn set_vehicle_own_refs(&mut self, vehicle_id: u32, refs: impl IntoIterator<Item = u32>) -> bool {
-        let Some(v) = self.vehicles.get_mut(&vehicle_id) else {
-            return false;
-        };
-        v.own_refs = refs.into_iter().collect();
-        true
+        self.vehicle_own_refs.insert(vehicle_id, refs.into_iter().collect());
+        self.vehicles.contains_key(&vehicle_id)
     }
 
     pub fn set_vehicle_occupants(&mut self, vehicle_id: u32, occupants: impl IntoIterator<Item = u32>) -> bool {
@@ -1020,7 +1021,7 @@ impl PhysWorld {
                 filter.exclude.push(Key::Character(*occ));
                 filter.exclude.push(Key::Actor(*occ));
             }
-            filter.exclude.extend(self.vehicles.get(&vid).into_iter().flat_map(|v| v.own_refs.iter().map(|r| Key::Ref(*r))));
+            filter.exclude.extend(self.vehicle_own_refs.get(&vid).into_iter().flatten().map(|r| Key::Ref(*r)));
 
             // Cast wheel rays (read-only borrow of self via Queries).
             let mut wheel_hits: Vec<Option<crate::world::RayHit>> = Vec::with_capacity(wheels.len());
@@ -1060,7 +1061,6 @@ impl PhysWorld {
 
             // 1. Raycast N-wheel suspension + combined-traction tire solver.
             for (idx, w) in wheels.iter().enumerate() {
-                let prev_c = prev_comp.get(idx).copied().unwrap_or(0.0);
                 let prev_spin = prev_spins.get(idx).copied().unwrap_or(0.0);
                 let Some(hit) = wheel_hits[idx] else {
                     new_wheel_state.push(WheelTelemetry {
@@ -1076,6 +1076,9 @@ impl PhysWorld {
                 let comp_u = (w.travel + w.radius - hit.distance).clamp(0.0, w.travel);
                 let comp_m = comp_u * k;
                 new_prev_comp[idx] = comp_m;
+                // A new vehicle's springs have not moved yet: one put down on its wheels stands,
+                // where counting from 0 took it for a hard landing and threw it up.
+                let prev_c = prev_comp.as_ref().map_or(comp_m, |p| p.get(idx).copied().unwrap_or(0.0));
                 let comp_vel = (comp_m - prev_c) / dt;
 
                 let spring_f = w.stiffness * comp_m + w.damping * comp_vel;
@@ -1364,7 +1367,7 @@ impl PhysWorld {
                 v.controls = controls;
                 v.ai_drive = ai_drive;
                 v.wheel_state = new_wheel_state;
-                v.prev_compression_m = new_prev_comp;
+                v.prev_compression_m = Some(new_prev_comp);
                 v.rpm = v.rpm + (target_rpm - v.rpm) * (8.0 * dt).clamp(0.0, 1.0);
                 v.altitude = chassis_altitude;
                 v.submerged = submerged_frac;
@@ -1773,6 +1776,64 @@ mod tests {
         }
         for i in 0..4 {
             assert!((boxed.rot[i] - bare.rot[i]).abs() < 0.01, "the box turned it: {:?}, bare {:?}", boxed.rot, bare.rot);
+        }
+    }
+
+    fn buggy_at(position: [f32; 3]) -> VehicleSpawnSpec {
+        VehicleSpawnSpec {
+            drive_kind: DriveKind::Wheeled,
+            mass: 900.0,
+            half_extents: [42.0, 84.0, 14.0],
+            com_offset: [0.0, 0.0, -10.0],
+            wheels: buggy_wheels(),
+            tuning: VehicleTuning::default(),
+            position,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn a_vats_box_told_before_the_body_is_there_is_no_ground_either() {
+        // The renderer makes the box in the frame of the spawn, the body comes in the next.
+        const BOX: u32 = 0x7E90_0001;
+        let mut w = flat_ground_world();
+        let at = [0.0, 0.0, 600.0];
+        let (v, f) = box_mesh(at);
+        assert!(w.add_query_trimesh(BOX, &v, &f));
+        assert!(!w.set_vehicle_own_refs(9, [BOX]), "no such vehicle yet");
+        w.update_queries();
+        w.add_vehicle(9, buggy_at(at)).unwrap();
+        let mut last = at[2];
+        for _ in 0..12 {
+            w.step();
+            let s = w.vehicle_state(9).unwrap();
+            assert!(s.wheels.iter().all(|wh| !wh.grounded), "in the air its wheels stand on nothing: {:?}", s.wheels);
+            assert!(s.pos[2] < last, "it falls: {} after {last}", s.pos[2]);
+            last = s.pos[2];
+        }
+        // Gone with the vehicle: the next one of that number knows no box.
+        w.remove_vehicle(9);
+        assert!(w.vehicle_own_refs.is_empty());
+        w.set_vehicle_own_refs(9, [BOX]);
+        assert!(!w.remove_vehicle(9), "its body never came");
+        assert!(w.vehicle_own_refs.is_empty());
+    }
+
+    #[test]
+    fn a_vehicle_put_down_on_its_wheels_does_not_hop() {
+        // Where it comes to rest from a drop is where a new one, or one from a save, is put.
+        let mut w = flat_ground_world();
+        w.add_vehicle(9, buggy_at([0.0, 0.0, 60.0])).unwrap();
+        for _ in 0..400 {
+            w.step();
+        }
+        let rest = w.vehicle_state(9).unwrap().pos;
+        let mut w = flat_ground_world();
+        w.add_vehicle(9, buggy_at(rest)).unwrap();
+        for i in 0..120 {
+            w.step();
+            let z = w.vehicle_state(9).unwrap().pos[2];
+            assert!((z - rest[2]).abs() < 0.5, "step {i}: {z}, at rest {}", rest[2]);
         }
     }
 
