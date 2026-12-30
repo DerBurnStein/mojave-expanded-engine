@@ -7,7 +7,14 @@
 //!
 //! This is opportunistic: materials still arriving, a view-key change, and actors
 //! appearing at the swap are handled by normal rendering. In particular this never
-//! marks a destination seen or skips the first-arrival black or its readiness checks.
+//! marks a destination seen or skips its readiness checks.
+//!
+//! `NVF_DOOR_FIRST_CUT=1` (off by default) reports a staged place once every pipeline asked
+//! for here is made ([`Batch::made`]): nvf-play then cuts into it at its first visit instead
+//! of holding black (`nvf_play::seamless::StagedPipelines`). A place with a mesh or material
+//! that never arrived is not reported. What this module does not ask for (its notes above) is
+//! still missing in the first frames; from `seamless::fade::LATE_BLACK_FROM` pipelines on the
+//! crossing turns black as any cut does [design].
 
 use crate::place_layers::{PlaceLayered, PlaceSlots, Slot};
 use bevy::{
@@ -25,16 +32,24 @@ use bevy::{
     },
     prelude::*,
     render::{
-        erased_render_asset::ErasedRenderAssets, mesh::RenderMesh, render_asset::RenderAssets, view::RetainedViewEntity, Extract,
-        ExtractSchedule, Render, RenderApp, RenderSystems,
+        erased_render_asset::ErasedRenderAssets,
+        mesh::RenderMesh,
+        render_asset::RenderAssets,
+        render_resource::{CachedRenderPipelineId, PipelineCache},
+        view::RetainedViewEntity,
+        Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
     },
 };
 use nvf_assets::NifMaterial;
 use nvf_play::{
-    seamless::{Phase, Staged},
+    seamless::{Phase, Staged, StagedPipelines},
     Location, PlayerCamera,
 };
-use std::{any::TypeId, collections::HashSet, sync::Arc};
+use std::{
+    any::TypeId,
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
 
 pub struct DoorPrewarmPlugin;
 
@@ -42,13 +57,45 @@ pub struct DoorPrewarmPlugin;
 // Normal drawing will request any remaining variants on first use.
 const READY_ATTEMPTS: u8 = 8;
 
+/// The render world's answer, shared with the main world: the staged place whose pipelines
+/// are all made ([`Batch::made`]).
+#[derive(Resource, Clone, Default)]
+struct Made(Arc<Mutex<Option<Location>>>);
+
+/// Hand the render world's answer to nvf-play.
+fn publish(made: Res<Made>, mut out: ResMut<StagedPipelines>) {
+    let now = made.0.lock().map_or(None, |m| *m);
+    out.set_if_neq(StagedPipelines(now));
+}
+
+/// Say which staged place has its pipelines made, at the end of each render frame.
+fn report(batch: Res<Batch>, cache: Res<PipelineCache>, made: Res<Made>) {
+    let now = batch.made(|id| cache.get_render_pipeline(id).is_some());
+    let Ok(mut said) = made.0.lock() else { return };
+    if *said != now {
+        if let Some(dest) = now {
+            info!("door prewarm: {dest:?} has its {} pipelines made", batch.ids.len());
+        }
+        *said = now;
+    }
+}
+
 impl Plugin for DoorPrewarmPlugin {
     fn build(&self, app: &mut App) {
+        let first_cut = std::env::var("NVF_DOOR_FIRST_CUT").is_ok_and(|v| v == "1");
+        let made = Made::default();
+        if first_cut {
+            info!("door prewarm: a first visit cuts once its pipelines are made (NVF_DOOR_FIRST_CUT=1)");
+            app.insert_resource(made.clone()).init_resource::<StagedPipelines>().add_systems(PreUpdate, publish);
+        }
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render
                 .init_resource::<Batch>()
                 .add_systems(ExtractSchedule, collect)
                 .add_systems(Render, submit.in_set(RenderSystems::Queue).run_if(has_work));
+            if first_cut {
+                render.insert_resource(made).add_systems(Render, report.in_set(RenderSystems::Cleanup));
+            }
         }
     }
 }
@@ -69,6 +116,11 @@ struct Batch {
     attempts: u8,
     complete: bool,
     submitted: HashSet<Shape>,
+    /// The pipelines asked for this target.
+    ids: HashSet<CachedRenderPipelineId>,
+    /// A shape's mesh or material never arrived, or has no such pipeline: what it needs is
+    /// not known.
+    missed: bool,
 }
 
 fn target(stage: &Staged, slots: &PlaceSlots) -> Option<(Location, Slot)> {
@@ -101,13 +153,23 @@ impl Batch {
             self.attempts = 0;
             self.pending.clear();
             self.submitted.clear();
+            self.ids.clear();
+            self.missed = false;
         }
+    }
+
+    /// The target, once all its shapes are looked at and every pipeline they need is made
+    /// (`ready`, the render world's cache).
+    fn made(&self, ready: impl Fn(CachedRenderPipelineId) -> bool) -> Option<Location> {
+        let whole = self.complete && self.pending.is_empty() && !self.missed && !self.ids.is_empty();
+        self.target.filter(|_| whole && self.ids.iter().all(|&id| ready(id))).map(|(dest, ..)| dest)
     }
 
     fn finish_attempt(&mut self) {
         if self.complete {
             self.attempts += 1;
             if self.attempts >= READY_ATTEMPTS {
+                self.missed |= !self.pending.is_empty();
                 self.pending.clear();
             }
         }
@@ -269,8 +331,14 @@ fn submit(world: &mut World) {
                 f(world, key, &layout, &properties)
             };
             match result {
-                Ok(_) => count[depth as usize] += 1,
-                Err(e) => debug!("door prewarm: skipping unavailable specialization: {e}"),
+                Ok(id) => {
+                    batch.ids.insert(id);
+                    count[depth as usize] += 1;
+                }
+                Err(e) => {
+                    batch.missed = true;
+                    debug!("door prewarm: skipping unavailable specialization: {e}");
+                }
             }
         }
         if count != [0, 0] {
@@ -367,6 +435,33 @@ mod tests {
         batch.pending.push(shape());
         batch.select(None);
         assert!(batch.pending.is_empty());
+    }
+
+    #[test]
+    fn a_place_is_made_once_whole_and_every_pipeline_is_ready() {
+        let (_, _, link) = fixture();
+        let id = CachedRenderPipelineId::INVALID;
+        let batch = |complete, asked, missed| {
+            let mut b = Batch { complete, missed, ..default() };
+            b.target = Some((link.dest, Slot::B, Entity::PLACEHOLDER));
+            b.ids.extend([id].into_iter().filter(|_| asked));
+            b
+        };
+        assert_eq!(batch(true, true, false).made(|_| true), Some(link.dest));
+        assert_eq!(batch(true, true, false).made(|_| false), None, "still compiling");
+        assert_eq!(batch(false, true, false).made(|_| true), None, "still loading");
+        assert_eq!(batch(true, false, false).made(|_| true), None, "nothing asked yet");
+        assert_eq!(batch(true, true, true).made(|_| true), None, "a shape never arrived");
+        let mut waiting = batch(true, true, false);
+        waiting.pending.push(shape());
+        assert_eq!(waiting.made(|_| true), None, "a shape still to look at");
+        for _ in 0..READY_ATTEMPTS {
+            waiting.finish_attempt();
+        }
+        assert!(waiting.pending.is_empty() && waiting.missed);
+        assert_eq!(waiting.made(|_| true), None, "given up on it");
+        waiting.select(None);
+        assert!(waiting.ids.is_empty() && !waiting.missed);
     }
 
     #[test]
