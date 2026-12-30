@@ -1,0 +1,192 @@
+# Materials that let light in or through, other than skin (soft_materials.rs, soft_materials.wesl).
+# A mod adds lines of the same form in textures\pbr\soft_materials.txt. Fields are parted by
+# spaces; '#' starts a comment. A material given again takes the place of the earlier one, and
+# of all picture lines that fit a shape the last one counts.
+#
+# sheet  <name> <red> <green> <blue> <back> <power> <forward>
+#     A thin sheet. The share of light a clean piece lets through, the share it sends back, how
+#     strongly pigment holds light back (1: as much as on the front; 1.7: dye in white cloth by
+#     Kubelka and Munk), and the part that keeps to the light's direction.
+# leaves <name> <red> <green> <blue> <back> <power>
+#     Cards with leaves painted on them, the leaves lying every way.
+# body   <name> <red> <green> <blue> <radius>
+#     A thick body: how far light gets in it, mm (1 / sqrt(3 a (a + s')), a the absorption and
+#     s' the reduced scattering), and the radius of its rounded parts, mm.
+# picture <name or none> <cut, solid or all> <words of the diffuse picture's path>
+#     cut: shapes with holes or see-through parts; solid: those without. The words are the rest
+#     of the line, below textures\.
+
+# Cloth. Collins, Wright & Kotey 2012, "Off-normal solar optical property measurements using an
+# integrating sphere", Measurement 45, table 2, at right angles: a closed white weave lets 0.30
+# through and sends 0.67 back, a closed blue one 0.20 and 0.37. The canvas of a tent is thicker:
+# half the closed weave [design]. How much keeps to the light's direction: [design].
+sheet cloth    0.30 0.29 0.26  0.67 1.7 0.25
+sheet curtain  0.30 0.29 0.26  0.67 1.7 0.10
+sheet canvas   0.16 0.15 0.12  0.60 1.7 0.10
+sheet velvet   0.05 0.045 0.04 0.40 1.7 0.0
+# Office paper: an opacity of 92 % at a reflectance of 0.85 lets 0.16 through by the relation of
+# Kubelka and Munk; old paper yellowed [design].
+sheet paper    0.18 0.16 0.11  0.80 1.5 0.0
+# A lamp's shade of cloth on paper [design].
+sheet shade    0.34 0.27 0.17  0.67 1.5 0.0
+# The clear skin of an insect's wing [design].
+sheet wing     0.60 0.58 0.50  0.40 1.0 0.30
+
+# Leaves: green light comes through about as well as it is sent back, red and blue are held by
+# the chlorophyll; the light that comes through is the yellower one [design, after the spectra
+# in Jacquemoud & Ustin 2001, "Leaf optical properties: a state of the art"]. The small, thick
+# leaves of the desert let less through [design].
+leaves leaf    0.080 0.130 0.030  0.13 1.0
+leaves scrub   0.065 0.080 0.030  0.13 1.0
+leaves needles 0.040 0.055 0.020  0.13 1.0
+leaves spines  0.020 0.032 0.010  0.13 1.0
+leaves petals  0.36 0.34 0.30     0.60 1.0
+
+# Bodies, from Jensen, Marschner, Levoy & Hanrahan 2001, "A practical model for subsurface light
+# transport", table 1: marble, apple, potato, chicken (meat), skin 2 (bare hide), whole milk
+# (wax and the shell of an egg, for want of a measurement of their own [design]). A cactus: the
+# apple's scattering with chlorophyll [design]. The radii are [design].
+body marble    8.51 5.57 3.95   60
+body fruit     6.96 6.40 1.90   30
+body root     14.27 7.23 2.04   30
+body mushroom 14.27 7.23 2.04   25
+body meat     11.61 3.88 1.75   25
+body hide      4.82 1.69 1.09   25
+# No picture of the game is of wax alone; a mod's candles can name it.
+body wax      10.90 6.58 2.51   20
+body egg      10.90 6.58 2.51   40
+body cactus    1.70 3.00 1.00   20
+
+# Desert plants.
+picture leaf    cut landscape\plants\
+picture leaf    cut landscape\trees\
+picture leaf    cut trees\
+picture none    all bark
+picture none    all tumbleweed
+picture none    all treeevergreendetail
+picture none    all treehardwooddetail
+picture none    all queenpalmlights
+picture none    all bananayuccatrunk
+picture none    all goldfingerbananastem
+picture scrub   all clutter\creosotebush\
+picture scrub   cut wastelandshrub
+picture scrub   cut sagebrush
+picture scrub   cut wastelandhedgerow
+picture spines  cut treejoshleaf
+picture spines  cut bananayuccaleaves
+picture spines  cut nevadaagave
+picture spines  cut aloeverafrond
+picture spines  cut sagopalmfrond
+picture petals  cut yuccaflower
+picture petals  cut mesquiteflowers
+picture petals  cut palmflower
+picture petals  cut daffodil
+picture petals  cut hollyhock
+picture petals  cut pansy
+picture needles cut cedarneedles
+picture needles cut cedarfrond
+picture needles cut juniperneedles
+picture needles cut juniperfrond
+picture needles cut cypress
+picture leaf    cut clutter\junk\nv\brocflower
+picture leaf    cut clutter\junk\nv\whitehorsenettle
+picture none    all flowerdead
+picture none    all nettledead
+picture leaf    cut architecture\vault22\v22vines
+picture leaf    cut architecture\vault22\v22moss
+picture cactus  all barrel_cactus
+picture cactus  all prickly_pear_cactus
+
+# Cloth, paper and lamps.
+picture canvas  all nv_legiotent
+picture canvas  all bs-refugee-tent
+picture canvas  all nvgreatkhantent
+picture canvas  all dlcanch\architecture\tents\dclanchten
+picture canvas  all wastelandmarquee
+picture canvas  all ghtarp
+picture cloth   all clutter\flags\
+picture cloth   all legionflag
+picture cloth   all greatkhanflag
+picture cloth   all clutter\junk\flag0
+picture cloth   all bosbanner
+picture cloth   all hooverdambanner
+picture cloth   all quantumbanner
+picture cloth   all golf_flags
+picture cloth   all legiocloth
+picture cloth   all clothdrape
+picture cloth   all clutter\umbrella
+picture curtain all topscurtain
+picture curtain all gomorrahcurtain
+picture curtain all gamorrahbedcurtain
+picture curtain all gamorrahgazebo.
+picture velvet  all velvetcurtain
+picture velvet  all stagecurtain
+picture paper   cut assortedpapers
+picture paper   cut paperdebris
+picture paper   cut clutter\junk\paper
+picture paper   cut clutter\office\paper
+picture paper   cut officepapers
+picture paper   all musicsheet
+picture paper   all blueprint
+picture shade   all hotellamp
+picture shade   all lights\floorlamp
+picture shade   all hanginglanternround
+picture shade   all ul_hanginglamp_d
+picture shade   all lucky38hanginglamp
+picture wing    all cazadores_wing
+picture wing    all mantiswing
+
+# Mushrooms, food and meat.
+picture mushroom all fungusstalk
+picture mushroom all fungusbrain
+picture mushroom all v22mushrooms
+picture mushroom all sporepod
+picture mushroom all creatures\sporecarrier
+picture mushroom all creatures\sporeplant
+picture fruit   all food\apple
+picture fruit   all food\pear
+picture fruit   solid food\mutfruit
+picture fruit   all jalapenofruit
+picture fruit   solid honeymesquite.
+picture root    all food\potato
+picture root    solid food\carrot
+picture root    solid xanderroot
+picture meat    all food\iguana
+picture meat    all food\squirrel
+picture meat    all food\steak
+picture meat    all geckosteak
+picture meat    all nightstalkertail
+picture meat    all food\dogmeat
+picture meat    all food\molemeat
+picture meat    all food\humanflesh
+picture meat    all food\antmeat
+picture meat    all food\fireantmeat
+picture meat    all food\roachmeat
+picture meat    all food\mirelurkmeat
+picture meat    all gore\meatcapgore
+picture meat    all gore\gorearm
+picture meat    all gore\goreleg
+picture meat    all gore\gorehead
+picture meat    all gore\goretorso
+picture meat    all gore\goreintestine
+picture egg     all geckoegg
+picture egg     all deathclawegg
+picture egg     all nesteggs
+picture egg     all mirelurkeggs
+picture egg     all mantisegg
+picture egg     all nightstalkeregg
+
+# Bare animal skin (fur and shells are none).
+picture hide    all creatures\gecko\
+picture hide    all creatures\molerat\molerat.
+picture hide    all creatures\giantrat\
+picture hide    all creatures\brahmin\brahmin.
+picture hide    all creatures\packbrahmin\
+picture hide    all creatures\deathclaw\deathclaw
+picture hide    all creatures\lakelurks\
+picture hide    all creatures\mirelurkking\
+
+# Stone.
+picture marble  all ul_marblewhite
+picture marble  all ul_greenmarble
+picture none    all marble_crack

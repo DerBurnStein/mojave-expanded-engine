@@ -32,6 +32,7 @@ pub mod nif_data;
 pub mod nif_material;
 pub mod nif_spawn;
 pub mod skin_curvature;
+pub mod soft_materials;
 pub mod tangents;
 pub mod terrain_macro;
 pub mod terrain_sampling;
