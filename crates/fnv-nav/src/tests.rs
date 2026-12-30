@@ -14,6 +14,7 @@ mod detour;
 mod dear;
 mod drops;
 mod ground;
+mod patches;
 mod reach;
 
 /// A navmesh over a grid of `nx` × `ny` squares of side `size` from `origin`, each

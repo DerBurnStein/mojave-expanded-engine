@@ -484,9 +484,16 @@ impl NavGraph {
     /// Count the cutting obstacles over each triangle ([`ObstacleCut::cuts_now`]) and,
     /// when that changed, work out the areas again for the affected spaces [design].
     fn recut(&mut self) {
+        self.keep_patches(Self::recut_ground);
+    }
+
+    /// [`NavGraph::recut`]; the navmeshes with triangles that changed, when that is known.
+    fn recut_ground(&mut self) -> Option<Vec<u32>> {
         // Ground under a high part closes to large creatures without any triangle being cut.
         self.ways_changed();
-        self.cut_overhead = self.obstacles.values().filter(|o| o.cuts_now()).flat_map(|o| o.overhead.iter().copied()).collect();
+        let overhead = self.obstacles.values().filter(|o| o.cuts_now()).flat_map(|o| o.overhead.iter().copied()).collect();
+        let overhead_before = std::mem::replace(&mut self.cut_overhead, overhead);
+        let mut touched: Vec<u32> = overhead_before.symmetric_difference(&self.cut_overhead).map(|&t| self.tris[t as usize].mesh).collect();
         let before = std::mem::take(&mut self.cut);
         if self.obstacles.values().any(ObstacleCut::cuts_now) {
             self.cut.resize(self.tris.len(), 0);
@@ -506,17 +513,21 @@ impl NavGraph {
                 continue;
             }
             let tri = &self.tris[i];
+            touched.push(tri.mesh);
             if tri.has(crate::record::tri_flags::DELETED) || !self.meshes[tri.mesh as usize].enabled {
                 continue;
             }
             let Some(space) = self.space_of_tri(i as u32) else {
                 self.compute_areas();
-                return;
+                return None;
             };
             dirty_spaces.push(space);
         }
         dirty_spaces.sort_unstable();
         dirty_spaces.dedup();
         self.recompute_areas_for_spaces(&dirty_spaces);
+        touched.sort_unstable();
+        touched.dedup();
+        Some(touched)
     }
 }
