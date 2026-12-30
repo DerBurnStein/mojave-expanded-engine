@@ -119,6 +119,12 @@ impl Compiler {
         Self::build_with(&[], true, pairing, physical_pbr, rt_shadows_hook, sss)
     }
 
+    /// As [`Self::for_run`] (no RT hook, no pairing), with `source` registered in place of the
+    /// production file `name`.
+    pub fn for_run_and_source(physical_pbr: bool, sss: bool, name: &str, source: &str) -> Self {
+        Self::build_with_overrides(&[], true, false, physical_pbr, false, sss, &[(name, source)])
+    }
+
     fn build(
         remove_invariance: &[&str],
         all_assets: bool,
