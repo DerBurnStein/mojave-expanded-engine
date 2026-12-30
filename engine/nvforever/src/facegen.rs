@@ -62,15 +62,16 @@ fn normals_follow() -> bool {
 }
 
 /// What the normals of a model's mesh `cpu` need to follow the shapes of `egm`; `None` for a
-/// mesh that is not a list of triangles with positions.
+/// mesh that is not a list of triangles with positions and normals.
 fn face_normals(cpu: &Mesh, egm: &Egm) -> Option<FaceNormals> {
     let Some(VertexAttributeValues::Float32x3(p)) = cpu.attribute(Mesh::ATTRIBUTE_POSITION) else { return None };
+    let Some(VertexAttributeValues::Float32x3(n)) = cpu.attribute(Mesh::ATTRIBUTE_NORMAL) else { return None };
     if cpu.primitive_topology() != PrimitiveTopology::TriangleList {
         return None;
     }
     let corners: Vec<u32> = cpu.indices()?.iter().map(|i| i as u32).collect();
     let triangles: Vec<[u32; 3]> = corners.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
-    Some(FaceNormals::new(p, &triangles, |a, b| egm.alike(a, b)))
+    Some(FaceNormals::new(p, n, &triangles, |a, b| egm.alike(a, b), |v| egm.still(v)))
 }
 
 /// A mesh with a FaceGen morph applied, and its vertex positions.

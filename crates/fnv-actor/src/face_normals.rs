@@ -5,28 +5,36 @@
 //! the model's maker stored stays, and a face without a shape keeps its normals to the last bit
 //! [design].
 //!
-//! - A texture seam stores a vertex more than once. Copies at one place that move alike are one
-//!   point of the surface; two points that only touch (closed lips) stay two.
-//! - The longest open border keeps its normals, and the turn fades in over two rings of
-//!   triangles above it: at the neck the head meets the body, whose normals do not change
-//!   [design; that a head's longest border is its neck: observed, actors.md §4.6].
+//! - A texture seam stores a vertex more than once. Copies at one place that move alike and
+//!   whose stored normals point the same way are one point of the surface. Two points that only
+//!   touch (closed lips) stay two, and so do the two sides of a sheet that is stored once for
+//!   each side (hair, beards, brows): together their triangles' normals would cancel out and
+//!   leave a direction made of rounding [observed, actors.md §4.6].
+//! - Points no shape moves keep their normals, and the turn fades in over two rings of
+//!   triangles round them: on a head they are the neck ring, where it meets the body, whose
+//!   normals do not change [design; observed, actors.md §4.6].
 //! - No normal turns by more than [`LARGEST_TURN`]: thin triangles (eyelids) can turn over.
 //!
 //! Headless and without game data: the caller gives positions, triangles and the movement.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 type V3 = [f32; 3];
 
 /// The most a normal turns, in radians: 60° [design].
 pub const LARGEST_TURN: f32 = 60.0 * std::f32::consts::PI / 180.0;
 
-/// Rings of triangles over which the turn fades in from the held border [design].
+/// Rings of triangles over which the turn fades in from the held points [design].
 pub const FADE_RINGS: u32 = 2;
 
 /// Vertices nearer than this (in model units) are at one place [design: a seam's copies are
 /// stored with the same numbers, so any small value does].
 const SAME_PLACE: f32 = 1e-3;
+
+/// The least share of its triangles' area that must be left in a point's summed normal. Below
+/// it the triangles face each other (both sides of a sheet on the same vertices) and the sum
+/// has no direction worth following [design].
+const LEAST_LEFT: f32 = 0.02;
 
 fn add(a: V3, b: V3) -> V3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
@@ -80,16 +88,28 @@ pub struct FaceNormals {
     triangles: Vec<[u32; 3]>,
     /// The unmoved surface's normal at each point.
     before: Vec<Option<V3>>,
-    /// How much of its turn each point takes: 0 at the held border, 1 away from it.
+    /// How much of its turn each point takes: 0 at the held points, 1 away from them.
     share: Vec<f32>,
 }
 
 impl FaceNormals {
-    /// For a mesh as its model stores it. `alike(a, b)`: whether vertices `a` and `b`, which are
-    /// at one place, move together under every shape ([`crate::facegen::Egm::alike`]).
-    /// Triangles that name a vertex the mesh does not have are left out.
-    pub fn new(positions: &[V3], triangles: &[[u32; 3]], alike: impl Fn(usize, usize) -> bool) -> FaceNormals {
-        let (point, first) = points(positions, alike);
+    /// For a mesh as its model stores it: its positions, its normals (one for each vertex) and
+    /// its triangles; those that name a vertex the mesh does not have are left out.
+    /// `alike(a, b)`: whether vertices `a` and `b`, which are at one place, move together under
+    /// every shape ([`crate::facegen::Egm::alike`]). `still(v)`: whether no shape moves vertex
+    /// `v` ([`crate::facegen::Egm::still`]).
+    pub fn new(
+        positions: &[V3],
+        normals: &[V3],
+        triangles: &[[u32; 3]],
+        alike: impl Fn(usize, usize) -> bool,
+        still: impl Fn(usize) -> bool,
+    ) -> FaceNormals {
+        let facing = |a: usize, b: usize| match (normals.get(a), normals.get(b)) {
+            (Some(&a), Some(&b)) => dot(a, b) >= 0.0,
+            _ => true,
+        };
+        let (point, first) = points(positions, |a, b| facing(a, b) && alike(a, b));
         let triangles: Vec<[u32; 3]> = triangles
             .iter()
             .filter_map(|t| {
@@ -98,7 +118,8 @@ impl FaceNormals {
                 (a != b && b != c && c != a).then_some([a, b, c])
             })
             .collect();
-        let share = shares(first.len(), &triangles, &longest_border(positions, &first, &triangles));
+        let held: Vec<u32> = (0..first.len() as u32).filter(|&q| still(first[q as usize] as usize)).collect();
+        let share = shares(first.len(), &triangles, &held);
         let mut out = FaceNormals { point, first, triangles, before: Vec::new(), share };
         out.before = out.surface(positions);
         out
@@ -110,16 +131,20 @@ impl FaceNormals {
     }
 
     /// The surface's normal at each point: its triangles' normals, weighted by their area.
+    /// `None` where they cancel out ([`LEAST_LEFT`]) or there are none.
     fn surface(&self, positions: &[V3]) -> Vec<Option<V3>> {
-        let mut sum = vec![[0.0f32; 3]; self.first.len()];
+        let mut sum = vec![([0.0f32; 3], 0.0f32); self.first.len()];
         let at = |q: u32| positions[self.first[q as usize] as usize];
         for &[a, b, c] in &self.triangles {
             let n = cross(sub(at(b), at(a)), sub(at(c), at(a)));
+            let area = length(n);
             for q in [a, b, c] {
-                sum[q as usize] = add(sum[q as usize], n);
+                let (s, all) = &mut sum[q as usize];
+                *s = add(*s, n);
+                *all += area;
             }
         }
-        sum.into_iter().map(unit).collect()
+        sum.into_iter().map(|(s, all)| if length(s) < LEAST_LEFT * all { None } else { unit(s) }).collect()
     }
 
     /// Turn the stored `normals` (and `tangents`: x, y, z and a sign that stays; may be empty)
@@ -160,8 +185,9 @@ impl FaceNormals {
     }
 }
 
-/// Each vertex's point, and each point's first vertex.
-fn points(positions: &[V3], alike: impl Fn(usize, usize) -> bool) -> (Vec<u32>, Vec<u32>) {
+/// Each vertex's point, and each point's first vertex: vertices at one place are one point when
+/// they are the `same` as its first.
+fn points(positions: &[V3], same: impl Fn(usize, usize) -> bool) -> (Vec<u32>, Vec<u32>) {
     // Cells twice as wide as the tolerance: a vertex's place is in its cell or one beside it.
     let cell = |p: V3| p.map(|v| (f64::from(v) / f64::from(2.0 * SAME_PLACE)).floor() as i64);
     let near = |a: V3, b: V3| (0..3).all(|k| (a[k] - b[k]).abs() <= SAME_PLACE);
@@ -175,7 +201,7 @@ fn points(positions: &[V3], alike: impl Fn(usize, usize) -> bool) -> (Vec<u32>, 
             .copied()
             .find(|&q| {
                 let f = first[q as usize] as usize;
-                near(p, positions[f]) && alike(v, f)
+                near(p, positions[f]) && same(v, f)
             });
         point.push(found.unwrap_or_else(|| {
             let q = first.len() as u32;
@@ -185,38 +211,6 @@ fn points(positions: &[V3], alike: impl Fn(usize, usize) -> bool) -> (Vec<u32>, 
         }));
     }
     (point, first)
-}
-
-/// The points of the longest open border: the edges only one triangle has, in connected
-/// pieces, the piece with the greatest length. Empty for a closed surface.
-fn longest_border(positions: &[V3], first: &[u32], triangles: &[[u32; 3]]) -> Vec<u32> {
-    let mut uses = BTreeMap::<(u32, u32), u32>::new();
-    for t in triangles {
-        for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-            *uses.entry((a.min(b), a.max(b))).or_default() += 1;
-        }
-    }
-    let mut beside = BTreeMap::<u32, Vec<u32>>::new();
-    for (&(a, b), _) in uses.iter().filter(|(_, n)| **n == 1) {
-        beside.entry(a).or_default().push(b);
-        beside.entry(b).or_default().push(a);
-    }
-    let at = |q: u32| positions[first[q as usize] as usize];
-    let (mut best, mut best_length) = (Vec::new(), 0.0f32);
-    while let Some((&start, _)) = beside.iter().next() {
-        let (mut piece, mut open, mut twice) = (Vec::new(), vec![start], 0.0f32);
-        while let Some(q) = open.pop() {
-            // Taken out when visited, so each point is visited once.
-            let Some(next) = beside.remove(&q) else { continue };
-            twice += next.iter().map(|&r| length(sub(at(q), at(r)))).sum::<f32>();
-            open.extend(next);
-            piece.push(q);
-        }
-        if twice > best_length {
-            (best, best_length) = (piece, twice);
-        }
-    }
-    best
 }
 
 /// Each point's share of its turn: 0 at the points of `held`, rising in equal steps over
@@ -289,7 +283,7 @@ mod tests {
     #[test]
     fn without_a_shape_the_stored_normals_stay_to_the_last_bit() {
         let (p, t) = ball();
-        let f = FaceNormals::new(&p, &t, |_, _| true);
+        let f = FaceNormals::new(&p, &p, &t, |_, _| true, |_| false);
         assert_eq!(f.first.len(), p.len() - 15, "the seam's copies are one point each");
         // Not the surface's own normals: a maker's smoothing.
         let stored: Vec<V3> = p.iter().map(|p| unit([p[0], p[1] + 0.2, p[2]]).unwrap()).collect();
@@ -306,7 +300,7 @@ mod tests {
         let shaped: Vec<V3> = p.iter().map(|p| [0, 1, 2].map(|k| p[k] * stretch[k])).collect();
         let exact: Vec<V3> = p.iter().map(|p| unit([0, 1, 2].map(|k| p[k] / stretch[k])).unwrap()).collect();
         let worst = |n: &[V3]| n.iter().zip(&exact).map(|(a, b)| angle(*a, *b)).fold(0.0, f32::max);
-        let f = FaceNormals::new(&p, &t, |_, _| true);
+        let f = FaceNormals::new(&p, &p, &t, |_, _| true, |_| false);
         let mut n = p.clone();
         assert!(worst(&n) > 10.0 * DEGREE, "the stored ones are wrong by {} degrees", worst(&n) / DEGREE);
         assert!(f.follow(&shaped, &mut n, &mut []) > p.len() * 9 / 10);
@@ -318,16 +312,16 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_border_keeps_its_normals_and_the_turn_fades_in() {
+    fn points_that_never_move_keep_their_normals_and_the_turn_fades_in() {
         let (p, t) = tube(7);
-        let f = FaceNormals::new(&p, &t, |_, _| true);
+        let stored: Vec<V3> = p.iter().map(|p| unit([p[0], p[1], 0.0]).unwrap()).collect();
+        // Both ends are open; only the lower one stands still.
+        let f = FaceNormals::new(&p, &stored, &t, |_, _| true, |v| p[v][2] == 0.0);
         for (v, p) in p.iter().enumerate() {
             let want = (p[2] / 3.0).min(1.0);
             assert!((f.share[f.point[v] as usize] - want).abs() < 1e-6, "ring {}", p[2]);
         }
-        // Both ends are open; the wider one is held, the other turns fully.
         let shaped: Vec<V3> = p.iter().map(|p| [p[0] * (1.0 + 0.2 * p[2]), p[1] * (1.0 + 0.2 * p[2]), p[2]]).collect();
-        let stored: Vec<V3> = p.iter().map(|p| unit([p[0], p[1], 0.0]).unwrap()).collect();
         let mut n = stored.clone();
         assert_eq!(f.follow(&shaped, &mut n, &mut []), p.len() - 12);
         assert_eq!(n[..12], stored[..12]);
@@ -338,11 +332,9 @@ mod tests {
 
     #[test]
     fn tangents_turn_with_the_normals_and_keep_their_sign() {
-        // One triangle has only a border, so the rule for it is put aside here.
         let p = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-        let mut f = FaceNormals::new(&p, &[[0, 1, 2]], |_, _| true);
-        assert_eq!(f.share, [0.0; 3]);
-        f.share = vec![1.0; 3];
+        let f = FaceNormals::new(&p, &[[0.0, 0.0, 1.0]; 3], &[[0, 1, 2]], |_, _| true, |_| false);
+        assert_eq!(f.share, [1.0; 3], "an open border that moves is not held");
         // The triangle leans by 45° round y.
         let shaped = [[0.0, 0.0, 0.0], [1.0, 0.0, -1.0], [0.0, 1.0, 0.0]];
         let (mut n, mut t) = ([[0.0, 0.0, 1.0]; 3], [[1.0, 0.0, 0.0, -1.0]; 3]);
@@ -355,8 +347,7 @@ mod tests {
     #[test]
     fn no_normal_turns_past_the_limit_or_with_a_triangle_that_turned_over() {
         let p = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-        let mut f = FaceNormals::new(&p, &[[0, 1, 2]], |_, _| true);
-        f.share = vec![1.0; 3];
+        let f = FaceNormals::new(&p, &[[0.0, 0.0, 1.0]; 3], &[[0, 1, 2]], |_, _| true, |_| false);
         let mut n = [[0.0, 0.0, 1.0]; 3];
         // Leaning by 80°.
         let (s, c) = (80.0 * DEGREE).sin_cos();
@@ -366,6 +357,71 @@ mod tests {
         let mut n = [[0.0, 0.0, 1.0]; 3];
         assert_eq!(f.follow(&[[0.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], &mut n, &mut []), 0);
         assert_eq!(n, [[0.0, 0.0, 1.0]; 3]);
+    }
+
+    /// A strand of hair as a bent strip, 2 wide and 8 long, stored once for each side as game
+    /// hair is: the second half of the vertices are copies with the opposite normal, and their
+    /// triangles run the other way round. Bent like a roof gutter, so that the triangles' normals
+    /// differ from one another and the sum of both sides is not exactly nothing.
+    fn strand() -> (Vec<V3>, Vec<V3>, Vec<[u32; 3]>) {
+        let (mut p, mut n) = (Vec::new(), Vec::new());
+        for k in 0..9 {
+            let (s, c) = (k as f32 * 0.13).sin_cos();
+            for side in [-1.0f32, 0.0, 1.0] {
+                p.push([side, 7.3 * s, 7.3 * c - 0.21 * side * side]);
+                n.push(unit([0.42 * side, s, c]).unwrap());
+            }
+        }
+        let front: Vec<[u32; 3]> = (0..8u32)
+            .flat_map(|k| (0..2).flat_map(move |i| {
+                let a = 3 * k + i;
+                [[a, a + 1, a + 4], [a, a + 4, a + 3]]
+            }))
+            .collect();
+        let half = p.len() as u32;
+        let back = front.iter().map(|t| [t[0] + half, t[2] + half, t[1] + half]);
+        let t = front.iter().copied().chain(back).collect();
+        p.extend_from_within(..);
+        n.extend(n.clone().into_iter().map(|n| scale(n, -1.0)));
+        (p, n, t)
+    }
+
+    #[test]
+    fn both_sides_of_a_strand_of_hair_turn_with_it() {
+        let (p, stored, t) = strand();
+        let half = p.len() / 2;
+        let f = FaceNormals::new(&p, &stored, &t, |_, _| true, |_| false);
+        assert_eq!(f.first.len(), p.len(), "the two sides are not one surface");
+        for (v, before) in f.before.iter().enumerate() {
+            let off = angle(before.expect("a side has a direction"), stored[v]);
+            assert!(off < 25.0 * DEGREE, "vertex {v}: the surface is {} degrees from its normal", off / DEGREE);
+        }
+        // A wider head: the strand leans over by 10° and grows a little.
+        let (s, c) = (10.0 * DEGREE).sin_cos();
+        let lean = |a: V3| [a[0] * c + a[2] * s, a[1], a[2] * c - a[0] * s];
+        let shaped: Vec<V3> = p.iter().map(|&a| scale(lean(a), 1.05)).collect();
+        let mut n = stored.clone();
+        assert_eq!(f.follow(&shaped, &mut n, &mut []), p.len());
+        for v in 0..half {
+            // The shortest turn is not the lean itself but takes the surface to the same place.
+            let off = angle(n[v], lean(stored[v]));
+            assert!(off < 3.0 * DEGREE, "vertex {v} is {} degrees off", off / DEGREE);
+            assert!(length(add(n[v], n[v + half])) < 1e-5, "vertex {v}: the back is not opposite the front");
+        }
+    }
+
+    #[test]
+    fn a_sheet_with_both_sides_on_the_same_vertices_keeps_its_normals() {
+        let (p, stored, t) = strand();
+        let half = p.len() / 2;
+        // The same triangles twice, once round each way, on the front's vertices.
+        let front = &t[..t.len() / 2];
+        let both: Vec<[u32; 3]> = front.iter().copied().chain(front.iter().map(|t| [t[0], t[2], t[1]])).collect();
+        let f = FaceNormals::new(&p[..half], &stored[..half], &both, |_, _| true, |_| false);
+        let shaped: Vec<V3> = p[..half].iter().map(|p| [1.07 * p[0], 0.93 * p[1] + 0.11 * p[2], 1.03 * p[2]]).collect();
+        let mut n = stored[..half].to_vec();
+        assert_eq!(f.follow(&shaped, &mut n, &mut []), 0, "the triangles have no side to follow");
+        assert_eq!(n, stored[..half]);
     }
 
     #[test]
@@ -382,16 +438,21 @@ mod tests {
         let egm = crate::facegen::Egm { vertices: 3, symmetric: 1, asymmetric: 1, basis_version: 0, modes };
         assert!(egm.alike(0, 1) && !egm.alike(0, 2));
         assert!(!egm.alike(0, 3), "a vertex the file does not have");
+        assert!(!egm.still(0));
+        let modes = vec![(1.0, vec![[0, 0, 0], [0, 0, 1], [0, 0, 0]]), (0.5, vec![[0, 0, 0], [0, 0, 0], [2, 0, 0]])];
+        let egm = crate::facegen::Egm { vertices: 3, symmetric: 1, asymmetric: 1, basis_version: 0, modes };
+        assert!(egm.still(0) && !egm.still(1) && !egm.still(2));
+        assert!(!egm.still(3), "a vertex the file does not have");
     }
 
     #[test]
     fn a_broken_mesh_is_left_alone() {
         let p = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-        let f = FaceNormals::new(&p, &[[0, 1, 9], [0, 0, 1]], |_, _| true);
+        let f = FaceNormals::new(&p, &p, &[[0, 1, 9], [0, 0, 1]], |_, _| true, |_| false);
         assert_eq!((f.vertices(), f.triangles.len()), (3, 0));
         let mut n = [[0.0, 0.0, 1.0]; 3];
         assert_eq!(f.follow(&p, &mut n, &mut []), 0);
         assert_eq!(f.follow(&p[..2], &mut n, &mut []), 0, "positions of another mesh");
-        assert_eq!(FaceNormals::new(&[], &[], |_, _| true).follow(&[], &mut [], &mut []), 0);
+        assert_eq!(FaceNormals::new(&[], &[], &[], |_, _| true, |_| false).follow(&[], &mut [], &mut []), 0);
     }
 }

@@ -1120,11 +1120,18 @@ and the engine draws a shaped head with the normals its model stores, so every f
 the unshaped one. `fnv_actor::face_normals` turns each stored normal, and its tangent, by the
 shortest turn from the surface's normal before the shape to the one after it [design]:
 
-- Vertices at one place are one point when every mode moves them alike (`Egm::alike`), so a
-  texture seam stays closed and lips that only touch stay two edges [design].
-- The longest open border keeps its normals and the turn fades in over two rings of
-  triangles. On `headhuman.nif` and `headfemale.nif` that border is the neck ring, which no
-  mode moves; the other three are the mouth and the eyes [observed].
+- Vertices at one place are one point when every mode moves them alike (`Egm::alike`) and
+  their stored normals are within 90° of each other. So a texture seam stays closed, lips that
+  only touch stay two edges, and the two sides of a sheet stay two surfaces [design]. Most hair,
+  all beards and all brows are such sheets: each side has vertices and triangles of its own,
+  the triangles wound the other way round, with opposite normals; joined, they cancel out and
+  what is left points anywhere [observed: the 162 shapes with an `.egm` of their vertices in
+  the `head` and `hair` folders of `Fallout - Meshes.bsa`, 2026-12-30]. A point whose
+  triangles cancel out all the same keeps its normals [design].
+- Points no mode moves (`Egm::still`) keep their normals and the turn fades in over two rings
+  of triangles round them. On all eight heads these are the neck ring and nothing else; hair,
+  beards, brows, eyes and mouths have none, so they turn up to their edge, as the skin under
+  them does [observed: the same shapes].
 - No normal turns by more than 60° [design: a few thin triangles turn over almost completely
   under the shapes of placed NPCs, observed].
 

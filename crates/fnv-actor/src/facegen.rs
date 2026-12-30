@@ -106,6 +106,12 @@ impl Egm {
         self.modes.iter().all(|(_, d)| d.get(a) == d.get(b))
     }
 
+    /// Whether no mode moves the vertex `v`: on a head, the neck ring. Not for a vertex the
+    /// file does not have.
+    pub fn still(&self, v: usize) -> bool {
+        self.modes.iter().all(|(_, d)| d.get(v) == Some(&[0; 3]))
+    }
+
     /// Add the morphs to `positions` (the mesh's vertices, the EGM's first ones):
     /// `sym` weights the symmetric modes, `asym` the asymmetric ones; missing
     /// coefficients count as 0. Vertices beyond the EGM's are left alone.
