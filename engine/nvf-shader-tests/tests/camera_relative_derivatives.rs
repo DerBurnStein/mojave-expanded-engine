@@ -166,10 +166,12 @@ const UNCHANGED: [(u8, &[&str]); 13] = [
 
 /// The variants that take them: (compiler, defs, rebuilds at nif_fragment's top level, in
 /// soft_fade's).
-const CHANGED: [(u8, &[&str], usize, usize); 6] = [
+const CHANGED: [(u8, &[&str], usize, usize); 7] = [
     // The landscape's own NIF materials with anti-tiling (nvf-assets terrain_sampling.rs
     // `anti_tiling_defs`): the footprint from the rebuild's derivatives.
     (0, &["TERRAIN_ANTI_TILING"], 1, 0),
+    // The shared fine picture (nvf-assets surface_detail.rs).
+    (0, &["NVF_SURFACE_DETAIL"], 1, 0),
     (0, &SOFT, 0, 2),
     (2, &["NVF_SKIN_SSS", "NVF_PHYSICAL_PBR"], 1, 0),
     (2, &["NVF_EYE", "STANDARD_MATERIAL_CLEARCOAT", "NVF_PHYSICAL_PBR"], 1, 0),
@@ -180,9 +182,10 @@ const CHANGED: [(u8, &[&str], usize, usize); 6] = [
 /// A variant of each site kind with the ray-traced lighting compiled in (#8437): the site is
 /// there, of the absolute position, and nothing calls the rebuild. The soft fade's is in
 /// UNCHANGED (its text is as it was).
-const RAY_TRACED_SITES: [(u8, &[&str]); 6] = [
+const RAY_TRACED_SITES: [(u8, &[&str]); 7] = [
     (1, &["TERRAIN_ANTI_TILING", "NVF_RT_SHADOWS"]),
     (1, &["TERRAIN_ANTI_TILING", "NVF_RTGI_VOLUME"]),
+    (1, &["NVF_SURFACE_DETAIL", "NVF_RT_SHADOWS"]),
     (2, &["NVF_SKIN_SSS", "NVF_PHYSICAL_PBR", "NVF_RTGI_VOLUME"]),
     (2, &["NVF_EYE", "STANDARD_MATERIAL_CLEARCOAT", "NVF_PHYSICAL_PBR", "NVF_RTGI_VOLUME"]),
     (2, &["NVF_HAIR", "NVF_PHYSICAL_PBR", "VERTEX_UVS", "VERTEX_UVS_A", "STANDARD_MATERIAL_BASE_COLOR_TEXTURE", "NVF_RTGI_VOLUME"]),
