@@ -339,16 +339,29 @@ pub fn fnv1a(bytes: &[u8], mut h: u64) -> u64 {
 }
 pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 
+/// The plugins at the top of the mod folders `layers` (lowest precedence first), by
+/// lower-case name: the highest folder's file of each name.
+fn layered_files(layers: &[PathBuf]) -> HashMap<String, PathBuf> {
+    let entries = layers.iter().filter_map(|l| std::fs::read_dir(l).ok()).flatten().flatten();
+    entries.filter_map(|e| Some((e.file_name().to_str()?.to_ascii_lowercase(), e.path()))).filter(|(n, _)| n.ends_with(".esp") || n.ends_with(".esm")).collect()
+}
+
 /// Cache key over the generator version, parameters, worldspace and load order (file
 /// name, size and modification time of each plugin), plus a human-readable manifest.
-pub fn cache_key(params: &GenParams, world: &str, data_dir: &Path, plugins: &[String]) -> (String, String) {
+/// `layers`: the folders loose files come from (`Vfs::loose_roots`). A mod's plugin is in
+/// one of them, not in `data_dir`; looked for in `data_dir` alone it counted as size 0,
+/// so a mod's new version kept the ground made from its old one.
+pub fn cache_key(params: &GenParams, world: &str, data_dir: &Path, layers: &[PathBuf], plugins: &[String]) -> (String, String) {
+    // The Data folder alone: as before, without listing it.
+    let layered = if layers.iter().all(|l| l == data_dir) { HashMap::new() } else { layered_files(layers) };
     let mut manifest = format!(
         "NVForever generated LOD (docs/design/generated-lod.md). Game-derived: do not share.\n\
          generator {GENERATOR_VERSION}\nres {}\ntile {}\nworld {world}\n",
         params.res, params.tile
     );
     for p in plugins {
-        let meta = std::fs::metadata(fnv_install::child_ci(data_dir, p).unwrap_or_else(|| data_dir.join(p))).ok();
+        let file = layered.get(&p.to_ascii_lowercase()).cloned();
+        let meta = std::fs::metadata(file.or_else(|| fnv_install::child_ci(data_dir, p)).unwrap_or_else(|| data_dir.join(p))).ok();
         let size = meta.as_ref().map_or(0, |m| m.len());
         let mtime = meta
             .and_then(|m| m.modified().ok())
@@ -850,11 +863,40 @@ mod tests {
     fn cache_key_depends_on_inputs() {
         let p = GenParams { res: 1024, step: 2, tile: 682.0 };
         let dir = Path::new("does-not-exist");
-        let a = cache_key(&p, "WastelandNV", dir, &["A.esm".into()]).0;
-        assert_ne!(a, cache_key(&GenParams { res: 512, ..p.clone() }, "WastelandNV", dir, &["A.esm".into()]).0);
-        assert_ne!(a, cache_key(&p, "Other", dir, &["A.esm".into()]).0);
-        assert_ne!(a, cache_key(&p, "WastelandNV", dir, &["A.esm".into(), "B.esm".into()]).0);
-        assert_eq!(a, cache_key(&p, "WastelandNV", dir, &["A.esm".into()]).0);
+        let a = cache_key(&p, "WastelandNV", dir, &[], &["A.esm".into()]).0;
+        assert_ne!(a, cache_key(&GenParams { res: 512, ..p.clone() }, "WastelandNV", dir, &[], &["A.esm".into()]).0);
+        assert_ne!(a, cache_key(&p, "Other", dir, &[], &["A.esm".into()]).0);
+        assert_ne!(a, cache_key(&p, "WastelandNV", dir, &[], &["A.esm".into(), "B.esm".into()]).0);
+        assert_eq!(a, cache_key(&p, "WastelandNV", dir, &[], &["A.esm".into()]).0);
+    }
+
+    #[test]
+    fn cache_key_follows_a_plugin_in_a_mod_folder() {
+        let p = GenParams { res: 1024, step: 2, tile: 682.0 };
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+        let (data, low, high) = (folder("Data"), folder("low"), folder("high"));
+        let plugins = ["Game.esm".to_string(), "Mod.esm".to_string()];
+        let key = |layers: &[PathBuf]| cache_key(&p, "World", &data, layers, &plugins);
+        std::fs::write(data.join("Game.esm"), b"game").unwrap();
+        // Without mod folders the key is what it always was.
+        assert_eq!(key(&[]), key(std::slice::from_ref(&data)));
+        let layers = [data.clone(), low.clone(), high.clone()];
+        let absent = key(&layers);
+        assert_eq!(absent, key(&[]), "no plugin in them: nothing to follow");
+        std::fs::write(low.join("mod.esm"), b"one").unwrap();
+        let first = key(&layers);
+        assert_ne!(first.0, absent.0);
+        assert!(first.1.contains("plugin Mod.esm 3 "), "{}", first.1);
+        // A new version of it, then a higher folder's own.
+        std::fs::write(low.join("mod.esm"), b"three").unwrap();
+        assert!(key(&layers).1.contains("plugin Mod.esm 5 "));
+        std::fs::write(high.join("Mod.esm"), b"longest").unwrap();
+        assert!(key(&layers).1.contains("plugin Mod.esm 7 "));
     }
 
     #[test]

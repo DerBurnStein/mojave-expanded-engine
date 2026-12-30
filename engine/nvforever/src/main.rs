@@ -493,7 +493,7 @@ fn lodgen_job(args: &Args, world: &WorldData, game: &GameData) -> Result<lodgen:
     let params = lodgen::GenParams { res, step, tile: args.terrain_tile };
     let world_name = world.index.worldspaces[&world.world].edid.clone().unwrap_or_default();
     let cache = fnv_install::EngineHome::user().map(|home| {
-        let (key, manifest) = lodgen::cache_key(&params, &world_name, args.data(), &args.plugins);
+        let (key, manifest) = lodgen::cache_key(&params, &world_name, args.data(), game.vfs.loose_roots(), &args.plugins);
         let dir = home.cache().join("lod").join(world_name.to_ascii_lowercase()).join(key);
         info!("generated LOD cache: {}", dir.display());
         lodgen::GenCache { dir, manifest, game: fnv_install::GameInstall::open(args.data()).ok() }

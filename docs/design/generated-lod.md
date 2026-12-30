@@ -74,7 +74,8 @@ drawn there (from forever-sunset 67bb0db74). `--lodgen-over-mods` generates it a
 ```
 
 `<key>` is a 64-bit FNV-1a hash (hex) of: generator version, `res`, the terrain tile size,
-the worldspace, and each plugin's file name, size and modification time in load order.
+the worldspace, and each plugin's file name, size and modification time in load order (the
+file in the highest mod folder that has the plugin at its top, else the one in `Data`).
 Files are written to a temporary name and renamed, so a crash never leaves a truncated
 entry under the final name. About 1 MB per chunk; WastelandNV's playable area is roughly
 250 MB if every chunk is visited.
