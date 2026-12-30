@@ -1230,7 +1230,8 @@ fn measure(
         player_cover = cover.as_deref_mut().map_or(0.0, |c| f64::from(c.cover(std::time::Instant::now(), player_noise)));
         // What the scripts read of movement, sneaking and swimming (IsMoving, IsRunning,
         // IsSneaking, IsSwimming): the people measured now; the others are forgotten.
-        g.senses.motion.retain(|k, _| people.iter().any(|p| p.id == k.0));
+        let measured: HashSet<u32> = people.iter().map(|p| p.id).collect();
+        g.senses.motion.retain(|k, _| measured.contains(&k.0));
         for p in &people {
             // The player's speed mode is the Walk toggle, moving or not (IsRunning).
             let run_mode = if p.id == FormId::PLAYER_REF.0 { player_run_mode } else { p.running };
