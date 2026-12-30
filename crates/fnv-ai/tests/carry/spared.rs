@@ -55,7 +55,7 @@ fn the_spared_do_the_same_and_end_at_the_same_places() {
         let kinds = people.map(|p| s.events(p).iter().map(|e| std::mem::discriminant(*e)).collect::<Vec<_>>());
         let ends = people.map(|p| {
             let a = &s.ai.agents[&FormId(p)];
-            (a.activity.clone(), a.using, s.feet(p))
+            (a.activity, a.using, s.feet(p))
         });
         (kinds, ends, s.ai.process_stats.spared)
     };
