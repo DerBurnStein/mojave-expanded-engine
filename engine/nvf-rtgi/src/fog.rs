@@ -8,7 +8,7 @@
 use crate::vec3::{luminance, V3};
 use crate::volume::{Reader, THIN};
 
-/// How many places of a line of sight are read, evenly apart (rtgi_volume.wesl `NVF_RTGI_FOG_PLACES`).
+/// How many places of a line of sight are read, evenly apart (rtgi_volume.wesl `nvf_rtgi_fog`).
 pub const FOG_PLACES: usize = 6;
 
 /// What the uniform gives the fog.

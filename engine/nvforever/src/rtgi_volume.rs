@@ -568,11 +568,8 @@ struct RtgiVolumeUniform {
     fit: Vec4,
     light: Vec4,
     direction: f32,
-    /// A room's fog under Physical lighting (rtgi_volume.wesl `nvf_rtgi_fog`): how many times the cell's
-    /// brightness it may get (0: the cell's fog as it is), and the part of it left without light ([`fog_row`]).
-    fog: Vec2,
     /// The exterior window's (#3009 exterior S3): on (0 or 1), strength, the gain on its bounce, the
-    /// look's openness of the bounce.
+    /// look's openness of the bounce. A room's: 0, its fog's two under Physical lighting ([`fog_row`]), 0.
     sky: Vec4,
     /// Under Physical lighting, the last field (rtgi_volume.wesl `nvf_rtgi_physical`): floor, gain, whether no
     /// surface gets darker than without the volume (0 or 1), whether the exterior window is read (0 or 1)
@@ -610,8 +607,15 @@ fn physical_row(p: crate::rt_settings::PhysicalLook, never_darker: bool, outdoor
     Vec4::new(p.floor, p.gain, on(never_darker), on(outdoors))
 }
 
-/// The row of the uniform for a room's fog [design]: `most` as asked for (rt_settings.rs `LIT_FOG`), 0
-/// the cell's fog; and what is left of the fog's own brightness where the volume has no light: the
+/// The uniform's `sky` of a room, whose fog has `fog` ([`fog_row`]): `sky.x` 0, a room's, and all of it 0
+/// where the fog is the cell's.
+fn room_sky(fog: Vec2) -> Vec4 {
+    Vec4::new(0.0, fog.x, fog.y, 0.0)
+}
+
+/// A room's fog under Physical lighting (rtgi_volume.wesl `nvf_rtgi_fog`) [design]: how many times the
+/// cell's brightness it may get, `most` as asked for (rt_settings.rs `LIT_FOG`), 0 the cell's fog;
+/// and what is left of the fog's own brightness where the volume has no light: the
 /// part of the room's ambient light that the surfaces keep there, `ambient` (rt_settings.rs
 /// `RoomLight`) of it in the cube, and of that the floor, or all of it where no surface may get
 /// darker. So fog and surfaces fall into the dark together.
@@ -643,8 +647,7 @@ impl RtgiVolumeUniform {
             fit: Vec4::new(fit.pay, fit.least, nvf_rtgi::THIN, fit.pull),
             light: Vec4::new(fit.b, fit.g, share, 0.0),
             direction: fit.direction,
-            fog: fog_look(),
-            sky: Vec4::ZERO,
+            sky: room_sky(fog_look()),
             physical: physical_look(),
         }
     }
@@ -678,7 +681,6 @@ impl RtgiVolumeUniform {
             fit: Vec4::new(0.0, 0.0, nvf_rtgi::THIN, 0.0),
             light: Vec4::new(1.0, 0.0, 0.0, 0.0),
             direction: 0.0,
-            fog: Vec2::ZERO,
             sky: Vec4::ZERO,
             physical: Vec4::ZERO,
         }

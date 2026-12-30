@@ -193,7 +193,8 @@ pub(crate) fn arm() -> Arm {
 
 /// The hard arm's mode at the start: hard where the aid asked for the arm, or the lamp shadows row
 /// (or, under Physical lighting, its switch) is on; else off, the effects' structure and pass
-/// there for a look's contact rays alone (the lamp loop takes nothing of the visibility, no direct ray is traced, ALC keeps its lamps).
+/// there for a look's contact rays alone (the lamp loop takes nothing of the visibility, no direct
+/// ray is traced, ALC keeps its lamps).
 pub(crate) fn start_mode() -> Mode {
     let asked = crate::rt_settings::choice().lamp_shadows || crate::rt_settings::lamp_shadows_physical();
     start_mode_of(crate::dev_aids::var(AID).is_some(), asked)

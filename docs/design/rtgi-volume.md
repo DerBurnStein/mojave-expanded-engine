@@ -305,7 +305,8 @@ fog    = F mix(1, times, here)         here: the share, and less where fewer tha
 - Not in it: the lamps' own light in the air (shafts and halos; the volume holds what surfaces send back), and what
   does not read the volume and keeps the cell's fog: grass, water, particles, and the few surfaces that opt out.
 
-The arithmetic and its tests are nvf-rtgi's fog.rs.
+The arithmetic and its tests are nvf-rtgi's fog.rs. The two numbers, n and `least`, are `sky.y` and `sky.z` of the
+uniform, which a room's volume leaves 0 otherwise (`room_sky`).
 
 The flat ambient's lines go through the same function: their light (the occlusion and the world
 view's weight already in it) is passed whole as C with an occlusion of 1, so the stock light is
