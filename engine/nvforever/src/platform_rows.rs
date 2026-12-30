@@ -1842,6 +1842,14 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             |w, on| w.resource_mut::<Graphics>().subsurface_scattering = on,
         ),
         (
+            "face-normals",
+            "Light follows the face (experimental)",
+            FACE_NORMALS_NOTE,
+            "--graphics-only",
+            |w| w.resource::<Graphics>().face_normals,
+            |w, on| w.resource_mut::<Graphics>().face_normals = on,
+        ),
+        (
             "ssgi",
             "Screen-space bounce light (experimental)",
             "On: sunlit surfaces, signs and lamps bounce one hop of coloured light onto nearby walls, ceilings and ground seen on screen. Costs frame rate. Not in the original.",
@@ -1935,7 +1943,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     }
     // Read once at the start, before the first material or shader hook (main.rs
     // `authored_after_ini` and its siblings): a change takes effect at the next start.
-    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering"] {
+    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering", "face-normals"] {
         nvf_play::settings::set_applies_at_start(app, key);
     }
     // Screen-space reflections (#6151): read at the start, greyed while off where the adapter
@@ -2229,6 +2237,26 @@ pub(crate) fn sss_after_ini(command_line: bool, given: Option<&nvf_play::setting
     let Some(given) = given else { return command_line };
     let stored = stored_at_start("subsurface-scattering").and_then(|v| nvf_play::settings::parse_switch(&v));
     nvf_play::settings::switch_after_ini(command_line, stored, given, "--graphics-only")
+}
+
+/// The Light follows the face row's note (docs/spec-notes/actors.md §4.6).
+const FACE_NORMALS_NOTE: &str = "On: light and shade follow each person's own face, hair and moving mouth, not the shared model's. Takes effect at the next start. Not in the original.";
+
+/// The run's Light follows the face state, decided before the first face is shaped, so faces
+/// kept in the cache never mix the two: `NVF_FACE_NORMALS=1`/`0` in any build
+/// (facegen.rs `normals_asked`), then the row by [`sss_after_ini`]'s rule.
+pub(crate) fn face_normals_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+    let stored = given.and_then(|_| stored_at_start("face-normals"));
+    face_normals_after_stored(crate::facegen::normals_asked(), command_line, stored.as_deref(), given)
+}
+
+/// [`face_normals_after_ini`] with the variable's word and the INI's stored text given.
+fn face_normals_after_stored(asked: Option<bool>, command_line: bool, stored: Option<&str>, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+    if let Some(on) = asked {
+        return on;
+    }
+    let Some(given) = given else { return command_line };
+    nvf_play::settings::switch_after_ini(command_line, stored.and_then(nvf_play::settings::parse_switch), given, "--graphics-only")
 }
 
 /// The run's Screen-space reflections row (#6151; surface_buffer/reflect.rs), decided before the
@@ -4186,6 +4214,7 @@ dlss-model=Preset K
             ("night-sky-detail", &["--graphics", "--graphics-only"]),
             ("physical-pbr", &["--graphics-only"]),
             ("subsurface-scattering", &["--graphics-only"]),
+            ("face-normals", &["--graphics-only"]),
             ("ssgi", &["--graphics-only"]),
             (crate::surface_buffer::reflect::KEY, &["--graphics-only"]),
             (crate::surface_buffer::reflect::REACH_KEY, &[]),
@@ -4653,6 +4682,22 @@ dlss-model=Preset K
         assert_eq!(status(&app, physical), None);
         assert_eq!(status(&app, sss), sss_needs.map(|(_, why)| why), "the row off: the shared rule's words");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Light follows the face: off unless asked; the INI's row counts at the start, the command
+    /// line in a test run keeps its own, and `NVF_FACE_NORMALS` wins over both.
+    #[test]
+    fn the_light_that_follows_the_face_is_read_at_the_start() {
+        let (play, test_run) = (GivenSwitches::default(), GivenSwitches { given: vec!["--graphics-only".into()], win: true });
+        let state = |asked, line, stored, given| face_normals_after_stored(asked, line, stored, given);
+        assert!(!state(None, false, None, Some(&play)), "off by default");
+        assert!(state(None, false, Some("1"), Some(&play)), "the row");
+        assert!(!state(None, true, Some("0"), Some(&play)), "the row over the command line in play");
+        assert!(state(None, true, Some("0"), Some(&test_run)), "a test run keeps the command line's");
+        assert!(state(None, true, Some("0"), None), "no INI read: the command line's");
+        assert!(!state(None, false, Some("maybe"), Some(&play)), "text that is no switch changes nothing");
+        assert!(state(Some(true), false, Some("0"), Some(&play)) && !state(Some(false), true, Some("1"), Some(&play)), "the variable");
+        assert_eq!(["1", " 1 ", "0", "", "yes"].map(crate::facegen::normals_word), [Some(true), Some(true), Some(false), None, None]);
     }
 
     /// #2661: the mesh terrain blend's row stands among the Graphics switches, off in a
@@ -5519,7 +5564,7 @@ mod benchmark_tests {
             }
         }
         marked.sort_unstable();
-        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "screen-space-reflections", "smooth-terrain", "subsurface-scattering", "texture-size"]);
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "face-normals", "occlusion-culling", "physical-pbr", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "screen-space-reflections", "smooth-terrain", "subsurface-scattering", "texture-size"]);
     }
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from

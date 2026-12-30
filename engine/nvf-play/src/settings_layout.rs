@@ -590,6 +590,7 @@ mod shared_table_tests {
         ("night-sky-detail", "Graphics"),
         ("physical-pbr", "Graphics"),
         ("subsurface-scattering", "Graphics"),
+        ("face-normals", "Graphics"),
         ("ssgi", "Graphics"),
         ("rt-bounce-light", "Graphics"),
         ("rt-bounce-light-outdoors", "Graphics"),

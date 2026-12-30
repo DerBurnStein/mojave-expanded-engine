@@ -1787,6 +1787,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     nvf_assets::authored::set_physical_pbr(physical_pbr);
     let sss = settings::sss_after_ini(graphics.subsurface_scattering, start_given.as_ref());
     nvf_assets::authored::set_sss_enabled(sss);
+    // Light follows the face (docs/spec-notes/actors.md §4.6): the run's state by the same rule,
+    // given to the face cache below; the page's row changes the next start's.
+    let face_normals = settings::face_normals_after_ini(graphics.face_normals, start_given.as_ref());
     // The Texture size row (#3780), before any texture is loaded: read once at the start.
     let mip_skip = texture_size::wanted(start_given.is_some());
     nvf_assets::texture::set_mip_skip(mip_skip);
@@ -2453,7 +2456,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_plugins(caravan_view::CaravanViewPlugin);
     }
     if let Some(mut a) = actor_world {
-        a.facegen.get_mut().expect("facegen cache").follow_normals = facegen::normals_asked();
+        a.facegen.get_mut().expect("facegen cache").follow_normals = face_normals;
         if let Some(c) = creator_data.take() {
             app.insert_resource(c);
         }

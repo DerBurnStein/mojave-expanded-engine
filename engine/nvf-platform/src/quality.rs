@@ -323,6 +323,9 @@ pub const TABLE: [(&str, Entry); 56] = [
     // Off in both looks, unmeasured.
     // Slice 2: Off at Low, Medium and Steam Deck.
     ("subsurface-scattering", effect(FREE)),
+    // Off in both looks; work of the processor when a face is shaped or speaks, none of the
+    // graphics card's beyond the upload: no tier changes it. Unmeasured in the game.
+    ("face-normals", effect(FREE)),
     // Off in both looks; +3.4 ms GPU (780M) [observed].
     // Slice 2: Off at Low, Medium and Steam Deck.
     ("ssgi", effect(FREE)),

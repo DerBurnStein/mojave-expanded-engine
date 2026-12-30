@@ -55,10 +55,20 @@ pub fn make_offset(egt: &Egt, fgts: &[f64]) -> Result<Image, String> {
 }
 
 /// Whether the normals of shaped faces are to follow their shape
-/// ([`FaceGenCache::follow_normals`]): off, unless `NVF_FACE_NORMALS=1` is set when the game
-/// starts [design; a settings row is to come].
-pub fn normals_asked() -> bool {
-    std::env::var("NVF_FACE_NORMALS").is_ok_and(|v| v.trim() == "1")
+/// ([`FaceGenCache::follow_normals`]) by the word of `NVF_FACE_NORMALS` when the game starts:
+/// `1` on, `0` off, over the settings row `face-normals`; `None` leaves it to the row
+/// (settings `face_normals_after_ini`) [design].
+pub fn normals_asked() -> Option<bool> {
+    normals_word(&std::env::var("NVF_FACE_NORMALS").ok()?)
+}
+
+/// [`normals_asked`] of the variable's text.
+pub(crate) fn normals_word(text: &str) -> Option<bool> {
+    match text.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
 }
 
 /// What the normals of a model's mesh `cpu` need to follow the shapes of `egm`; `None` for a

@@ -71,6 +71,9 @@
 //! - **Night sky detail** (`night-sky-detail`, off in every preset): the stars twinkle, the
 //!   moon has a glow and the clouds take its light, from the weather's own colours and fog
 //!   (night_sky.rs, #2995).
+//! - **Light follows the face** (`face-normals`, off in every preset): the normals of a shaped
+//!   face, its hair, beard and brows follow the shape and the moving mouth (facegen.rs, lips.rs;
+//!   docs/spec-notes/actors.md §4.6).
 //! - **Distant lights** (`distant-lights`, off in both presets): at night, placed lights in
 //!   the cells beyond the loaded ones show as small glows (distant_lights.rs, #3013).
 //!
@@ -276,6 +279,9 @@ pub struct Graphics {
     /// Skin, eyes, hair and foliage scattering (graphics-enhanced.md §3.26; needs
     /// `physical_pbr`; fixed at the start: nvf_assets `authored::set_sss_enabled`) [design, #1503].
     pub subsurface_scattering: bool,
+    /// The normals of a shaped face follow its shape (facegen.rs `FaceGenCache::follow_normals`;
+    /// docs/spec-notes/actors.md §4.6; off in every preset, fixed at the start: main.rs) [design].
+    pub face_normals: bool,
     /// One bounce of screen-space indirect light (ssgi.rs; off in both presets; a live
     /// switch; `NVF_SSGI=1`/`0`/`debug` overrides it in a build with the developer aids)
     /// [design, #3827].
@@ -346,7 +352,7 @@ impl Reflections {
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object, cloud-level, reflection and bounce-look choices
 /// that are not vanilla's, in the order of [`Graphics::describe`].
-pub const KEYS: [&str; 43] = [
+pub const KEYS: [&str; 44] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -381,6 +387,7 @@ pub const KEYS: [&str; 43] = [
     "night-sky-detail",
     "physical-pbr",
     "subsurface-scattering",
+    "face-normals",
     "ssgi",
     "screen-space-reflections",
     "distant-lights",
@@ -475,6 +482,9 @@ impl Graphics {
             night_sky_detail: false,
             physical_pbr: false,
             subsurface_scattering: false,
+            // Off in every preset: an addition of our own; the original lights a shaped face by
+            // the shared model's normals [design].
+            face_normals: false,
             ssgi: false,
             // Off in every preset: an experiment of our own [design, #6151; the fork owner's
             // decision, 2026-12-12].
@@ -540,6 +550,7 @@ impl Graphics {
             "night-sky-detail" => &mut self.night_sky_detail,
             "physical-pbr" => &mut self.physical_pbr,
             "subsurface-scattering" => &mut self.subsurface_scattering,
+            "face-normals" => &mut self.face_normals,
             "ssgi" => &mut self.ssgi,
             crate::surface_buffer::reflect::KEY => &mut self.screen_space_reflections,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
@@ -645,6 +656,7 @@ impl Graphics {
             // The effect needs Physical lighting (main.rs logs it off without it), so the
             // line names it only when that is on (#8524).
             (self.subsurface_scattering && self.physical_pbr, "subsurface scattering"),
+            (self.face_normals, "light that follows the face"),
             (self.ssgi, "screen-space global illumination"),
             (self.screen_space_reflections, "screen-space reflections on authored materials"),
             (self.distant_lights, "distant lights"),
@@ -2755,6 +2767,17 @@ mod tests {
         *g.switch("night-sky-detail").expect("settings key") = true;
         assert_eq!(g, on);
         assert!(!Graphics::preset(Preset::Enhanced).describe().contains("night sky"));
+    }
+
+    #[test]
+    fn the_light_that_follows_the_face_is_off_in_both_looks_and_has_its_own_key() {
+        assert!(!Graphics::preset(Preset::Vanilla).face_normals && !Graphics::preset(Preset::Enhanced).face_normals);
+        let on = Graphics::only(&["face-normals".into()]).expect("face-normals");
+        assert!(on.face_normals);
+        assert_eq!(on.describe(), "light glow, light that follows the face");
+        let mut g = Graphics::preset(Preset::Vanilla);
+        *g.switch("face-normals").expect("settings key") = true;
+        assert_eq!(g, on);
     }
 
     /// The light in the air (#3032 stage 3) is composed in the HDR picture too: its demand

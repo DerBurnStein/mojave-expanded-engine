@@ -2088,6 +2088,20 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.26
 
+### `face-normals`: Light follows the face (experimental)
+
+- On the page: On: light and shade follow each person's own face, hair and moving mouth, not the
+  shared model's. Takes effect at the next start. Not in the original.
+- In full: A person's face is the shared head model moved into a shape of its own, while the
+  original keeps the shared model's normals, so the light falls as on the shared face. On: the
+  normals turn with the shape, for the head, hair, beard and brows, and again while the mouth,
+  lids and brows move. The neck's edge keeps its normals, so no seam shows at the body.
+  `NVF_FACE_NORMALS=1` or `0`, set when the game starts, goes over the row.
+  Read at the start. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/spec-notes/actors.md §4.6
+- Registered in `engine/nvforever/src/platform_rows.rs`
+
 ### `ssgi`: Screen-space bounce light (experimental)
 
 - On the page: On: sunlit surfaces, signs and lamps bounce one hop of coloured light onto

@@ -257,7 +257,8 @@ after `resolution`: a list, so before the switch `borderless`), #3783's `occlusi
 default since #8266; not a benchmark's), #3843's
 `localized-dt-dr` (Gameplay › Rules since #9746), `physical-pbr` (Lighting and Effects, after
 `night-sky-detail`; read at the next start), `subsurface-scattering` (after
-`physical-pbr`; read at the next start), `ssgi` (after `subsurface-scattering`), #3009's ray-traced rows
+`physical-pbr`; read at the next start), `face-normals` (after `subsurface-scattering`; read at
+the next start), `ssgi` (after `face-normals`), #3009's ray-traced rows
 `rt-bounce-light`, `rt-bounce-light-outdoors`, `rt-bounce-look` and `rt-lamp-shadows`
 (after `ssgi`, before `tonemap-preset`, read at the next start).
 Every preset starts with bounce light, outdoors and lamp shadows off and the look set to Faithful.

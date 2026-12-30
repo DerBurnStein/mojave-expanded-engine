@@ -1117,8 +1117,10 @@ reference is known; all 50 + 30 `.egm` modes are added); a side by side with the
 
 An `.egm` holds offsets of positions only [documented: FaceGen SDK manual, "File Formats"],
 and the engine draws a shaped head with the normals its model stores, so every face is lit as
-the unshaped one. `fnv_actor::face_normals` turns each stored normal, and its tangent, by the
-shortest turn from the surface's normal before the shape to the one after it [design]:
+the unshaped one. With the settings row `face-normals` on (Light follows the face, off by default,
+read at the start; `NVF_FACE_NORMALS=1` or `0` goes over it), `fnv_actor::face_normals` turns
+each stored normal, and its tangent, by the shortest turn from the surface's normal before the
+shape to the one after it [design]:
 
 - Vertices at one place are one point when every mode moves them alike (`Egm::alike`) and
   their stored normals are within 90° of each other. So a texture seam stays closed, lips that
