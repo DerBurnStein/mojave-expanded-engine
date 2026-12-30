@@ -500,6 +500,9 @@ fn generated_ground(args: &Args, world: &WorldData, game: &GameData, own: &world
 /// The generated-terrain job: parameters, cache folder (NVForever's home, never the game's
 /// folder) and shared data (docs/design/generated-lod.md).
 fn lodgen_job(args: &Args, world: &WorldData, game: &GameData, own: &world_lod::WorldLod) -> Result<lodgen::GenJob, String> {
+    // The mod folders are the run's; walking them again for each worldspace would hold it up.
+    static MOD_PLUGINS: std::sync::OnceLock<std::collections::HashMap<String, std::path::PathBuf>> = std::sync::OnceLock::new();
+    let mod_plugins = MOD_PLUGINS.get_or_init(|| lodgen::mod_plugins(args.data(), game.vfs.loose_roots()));
     let step = args.lodgen_step;
     lodgen::check_res(args.lodgen_res).map_err(|e| format!("--lodgen-res {e}"))?;
     if step == 0 || 32 % step != 0 {
@@ -509,7 +512,7 @@ fn lodgen_job(args: &Args, world: &WorldData, game: &GameData, own: &world_lod::
     let world_name = world.index.worldspaces[&world.world].edid.clone().unwrap_or_default();
     let cache_for = |params: &lodgen::GenParams| {
         fnv_install::EngineHome::user().map(|home| {
-            let (key, manifest) = lodgen::cache_key(params, &world_name, args.data(), game.vfs.loose_roots(), &args.plugins);
+            let (key, manifest) = lodgen::cache_key(params, &world_name, args.data(), mod_plugins, &args.plugins);
             let dir = home.cache().join("lod").join(world_name.to_ascii_lowercase()).join(key);
             info!("generated LOD cache: {}", dir.display());
             lodgen::GenCache { dir, manifest, game: fnv_install::GameInstall::open(args.data()).ok() }

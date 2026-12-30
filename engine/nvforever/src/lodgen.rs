@@ -348,21 +348,20 @@ pub fn check_res(res: usize) -> Result<(), String> {
     }
 }
 
-/// The plugins at the top of the mod folders `layers` (lowest precedence first), by
-/// lower-case name: the highest folder's file of each name.
-fn layered_files(layers: &[PathBuf]) -> HashMap<String, PathBuf> {
-    let entries = layers.iter().filter_map(|l| std::fs::read_dir(l).ok()).flatten().flatten();
-    entries.filter_map(|e| Some((e.file_name().to_str()?.to_ascii_lowercase(), e.path()))).filter(|(n, _)| n.ends_with(".esp") || n.ends_with(".esm")).collect()
+/// The plugin files of the mod folders among `layers`, the folders loose files come from
+/// (`Vfs::loose_roots`), by lower-case name, found as the start finds the ones it opens
+/// (`layered_plugin_files`: also deeper in a mod's folder). It walks those folders whole.
+pub fn mod_plugins(data_dir: &Path, layers: &[PathBuf]) -> HashMap<String, PathBuf> {
+    let mods: Vec<PathBuf> = layers.iter().filter(|l| *l != data_dir).cloned().collect();
+    fnv_install::plugins::layered_plugin_files(&mods, None)
 }
 
 /// Cache key over the generator version, parameters, worldspace and load order (file
 /// name, size and modification time of each plugin), plus a human-readable manifest.
-/// `layers`: the folders loose files come from (`Vfs::loose_roots`). A mod's plugin is in
-/// one of them, not in `data_dir`; looked for in `data_dir` alone it counted as size 0,
-/// so a mod's new version kept the ground made from its old one.
-pub fn cache_key(params: &GenParams, world: &str, data_dir: &Path, layers: &[PathBuf], plugins: &[String]) -> (String, String) {
-    // The Data folder alone: as before, without listing it.
-    let layered = if layers.iter().all(|l| l == data_dir) { HashMap::new() } else { layered_files(layers) };
+/// `layered`: the mods' plugins ([`mod_plugins`]). They are not in `data_dir`; looked for
+/// there alone they counted as size 0, so a mod's new version kept the ground made from its
+/// old one.
+pub fn cache_key(params: &GenParams, world: &str, data_dir: &Path, layered: &HashMap<String, PathBuf>, plugins: &[String]) -> (String, String) {
     let mut manifest = format!(
         "NVForever generated LOD (docs/design/generated-lod.md). Game-derived: do not share.\n\
          generator {GENERATOR_VERSION}\nres {}\ntile {}\nworld {world}\n",
@@ -424,6 +423,13 @@ impl GenCache {
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Keep a baked chunk for the next start. One that cannot be written (a full disk) is
+    /// drawn all the same and baked again next time.
+    fn keep(&self, chunk: (i32, i32), diffuse: &[u8], normals: &[u8]) -> Result<(), String> {
+        self.write(&self.file(chunk, "diffuse"), diffuse)?;
+        self.write(&self.file(chunk, "normals"), normals)
     }
 }
 
@@ -598,9 +604,8 @@ impl GenJob {
         let origin = Vec2::new(chunk.0 as f32 * CELL_SIZE, chunk.1 as f32 * CELL_SIZE);
         let diffuse = encode_dds_bc1(&diffuse_rgba(mip_chain(bake_diffuse(&cells, res, params.tile, origin), res, false)));
         let normals = encode_dds_bc1(&normal_rgba(mip_chain(bake_normals(&cells, res / 2), res / 2, true)));
-        if let Some(c) = cache {
-            c.write(&c.file(chunk, "diffuse"), &diffuse)?;
-            c.write(&c.file(chunk, "normals"), &normals)?;
+        if let Some(Err(e)) = cache.map(|c| c.keep(chunk, &diffuse, &normals)) {
+            bevy::log::warn_once!("generated LOD: made, but not kept for the next start: {e}");
         }
         Ok(Some(Baked { heights, diffuse, normals, baked: true }))
     }
@@ -688,23 +693,34 @@ struct BakerQueue {
     waiting: std::collections::VecDeque<Bake>,
     /// Finished bakes, oldest first.
     done: std::collections::VecDeque<BakeResult>,
+    /// Bake threads that started.
+    threads: usize,
     closed: bool,
 }
 
 impl Baker {
     pub fn new(job: GenJob, threads: usize) -> Baker {
+        Self::with(threads.max(1), move |chunk| job.run(chunk))
+    }
+
+    /// `threads` threads that `run` the waiting chunks. Every chunk scheduled gets a result:
+    /// what stands on one's ground waits for it (lod.rs `AwaitedGround`), so a bake that
+    /// panics has failed, and so has every one when no thread could be started.
+    fn with(threads: usize, run: impl Fn(Bake) -> Result<Option<Baked>, String> + Clone + Send + 'static) -> Baker {
         let shared = Arc::new(BakerShared { state: Mutex::new(BakerQueue::default()), wake: Default::default() });
-        for i in 0..threads.max(1) {
-            let (shared, job) = (shared.clone(), job.clone());
+        for i in 0..threads {
+            let (thread_shared, run) = (shared.clone(), run.clone());
             let spawned = std::thread::Builder::new().name(format!("lodgen {i}")).spawn(move || {
                 lowest_thread_priority();
-                while let Some(chunk) = shared.next() {
-                    let result = job.run(chunk);
-                    shared.state.lock().unwrap().done.push_back((chunk, result));
+                while let Some(chunk) = thread_shared.next() {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(chunk)));
+                    let result = result.unwrap_or_else(|_| Err("its bake panicked".into()));
+                    thread_shared.state.lock().unwrap().done.push_back((chunk, result));
                 }
             });
-            if let Err(e) = spawned {
-                warn!("generated LOD: cannot start a bake thread: {e}");
+            match spawned {
+                Ok(_) => shared.state.lock().unwrap().threads += 1,
+                Err(e) => warn!("generated LOD: cannot start a bake thread: {e}"),
             }
         }
         Baker { shared }
@@ -722,6 +738,10 @@ impl Baker {
         }
         s.waiting = want.iter().copied().filter(|c| was.contains(c) || !pending.contains(c)).collect();
         pending.extend(s.waiting.iter().copied());
+        if s.threads == 0 {
+            let left = std::mem::take(&mut s.waiting);
+            s.done.extend(left.into_iter().map(|c| (c, Err("no bake thread could be started".into()))));
+        }
         self.shared.wake.notify_all();
     }
 
@@ -922,11 +942,12 @@ mod tests {
     fn cache_key_depends_on_inputs() {
         let p = GenParams { res: 1024, step: 2, tile: 682.0 };
         let dir = Path::new("does-not-exist");
-        let a = cache_key(&p, "WastelandNV", dir, &[], &["A.esm".into()]).0;
-        assert_ne!(a, cache_key(&GenParams { res: 512, ..p.clone() }, "WastelandNV", dir, &[], &["A.esm".into()]).0);
-        assert_ne!(a, cache_key(&p, "Other", dir, &[], &["A.esm".into()]).0);
-        assert_ne!(a, cache_key(&p, "WastelandNV", dir, &[], &["A.esm".into(), "B.esm".into()]).0);
-        assert_eq!(a, cache_key(&p, "WastelandNV", dir, &[], &["A.esm".into()]).0);
+        let none = HashMap::new();
+        let a = cache_key(&p, "WastelandNV", dir, &none, &["A.esm".into()]).0;
+        assert_ne!(a, cache_key(&GenParams { res: 512, ..p.clone() }, "WastelandNV", dir, &none, &["A.esm".into()]).0);
+        assert_ne!(a, cache_key(&p, "Other", dir, &none, &["A.esm".into()]).0);
+        assert_ne!(a, cache_key(&p, "WastelandNV", dir, &none, &["A.esm".into(), "B.esm".into()]).0);
+        assert_eq!(a, cache_key(&p, "WastelandNV", dir, &none, &["A.esm".into()]).0);
     }
 
     #[test]
@@ -940,7 +961,7 @@ mod tests {
         };
         let (data, low, high) = (folder("Data"), folder("low"), folder("high"));
         let plugins = ["Game.esm".to_string(), "Mod.esm".to_string()];
-        let key = |layers: &[PathBuf]| cache_key(&p, "World", &data, layers, &plugins);
+        let key = |layers: &[PathBuf]| cache_key(&p, "World", &data, &mod_plugins(&data, layers), &plugins);
         std::fs::write(data.join("Game.esm"), b"game").unwrap();
         // Without mod folders the key is what it always was.
         assert_eq!(key(&[]), key(std::slice::from_ref(&data)));
@@ -956,6 +977,49 @@ mod tests {
         assert!(key(&layers).1.contains("plugin Mod.esm 5 "));
         std::fs::write(high.join("Mod.esm"), b"longest").unwrap();
         assert!(key(&layers).1.contains("plugin Mod.esm 7 "));
+        // One that lies deeper in its mod's folder, as the launcher lists it.
+        std::fs::remove_file(high.join("Mod.esm")).unwrap();
+        std::fs::create_dir_all(high.join("Main files")).unwrap();
+        std::fs::write(high.join("Main files").join("Mod.esm"), b"deeper one").unwrap();
+        assert!(key(&layers).1.contains("plugin Mod.esm 10 "));
+    }
+
+    /// Every result of `want`, however long the threads take to give it.
+    fn results(baker: &Baker, want: &[Bake]) -> Vec<BakeResult> {
+        let mut pending = HashSet::new();
+        baker.schedule(want, &mut pending);
+        assert_eq!(pending.len(), want.len());
+        let mut out = Vec::new();
+        while out.len() < want.len() {
+            match baker.try_recv() {
+                Some(r) => out.push(r),
+                None => std::thread::yield_now(),
+            }
+        }
+        out.sort_by_key(|(bake, _)| *bake);
+        out
+    }
+
+    #[test]
+    fn a_bake_that_panics_or_that_no_thread_takes_has_failed() {
+        let want = [((0, 0), Detail::Fine), ((4, 0), Detail::Fine)];
+        let one = Baker::with(1, |(chunk, _)| if chunk == (0, 0) { panic!("a made-up fault") } else { Ok(None) });
+        let got = results(&one, &want);
+        assert!(got[0].1.is_err(), "its square must not stay awaited");
+        assert!(matches!(got[1].1, Ok(None)), "the thread goes on with the next one");
+        let none = Baker::with(0, |_| Ok(None));
+        assert!(results(&none, &want).iter().all(|(_, r)| r.is_err()));
+    }
+
+    #[test]
+    fn a_chunk_that_cannot_be_kept_says_so_and_no_more() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("in the way");
+        std::fs::write(&file, b"x").unwrap();
+        let cache = |dir: PathBuf| GenCache { dir, manifest: "m".into(), game: None };
+        assert!(cache(file.join("lod")).keep((0, 0), b"d", b"n").is_err());
+        cache(tmp.path().join("lod")).keep((0, 0), b"d", b"n").unwrap();
+        assert_eq!(std::fs::read(tmp.path().join("lod").join("x0.y0.normals.dds")).unwrap(), b"n");
     }
 
     #[test]

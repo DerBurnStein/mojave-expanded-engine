@@ -114,9 +114,11 @@ keys. Ground reaches to 250,000 units by default (`--lod-terrain-distance`), so 
 
 `<key>` is a 64-bit FNV-1a hash (hex) of: generator version, `res`, the terrain tile size,
 the worldspace, and each plugin's file name, size and modification time in load order (the
-file in the highest mod folder that has the plugin at its top, else the one in `Data`).
+file the start finds among the mod folders, also deeper in one of them, else the one in
+`Data`).
 Files are written to a temporary name and renamed, so a crash never leaves a truncated
-entry under the final name. About 1 MB per chunk; WastelandNV's playable area is roughly
+entry under the final name. A chunk that cannot be written (a full disk) is drawn all the
+same and baked again at the next start; the log says so once. About 1 MB per chunk; WastelandNV's playable area is roughly
 250 MB if every chunk is visited.
 
 ## 4. Runtime
@@ -126,7 +128,9 @@ not Bevy's async compute pool, whose render-pipeline compiles a frame can wait o
 streaming-hitches.md §3), nearest chunks first; chunks the camera left behind are taken
 off the queue (one being baked finishes). A chunk shows the game's LOD until its bake (or
 cache read) is ready; finished bakes are uploaded two a frame and only their chunks are
-rebuilt. Decoded layer textures (one mip level each) are shared between the threads. The overlay reports generated
+rebuilt. A bake that panics counts as failed, and so do all of them if no thread can be started:
+where a mod turned the game's ground off, blocks and trees wait for their ground, and must not
+wait for ever. Decoded layer textures (one mip level each) are shared between the threads. The overlay reports generated
 chunks drawn and still baking; `--run-seconds` logs frames per second and chunks baked
 or read from the cache; `--screenshot` waits until no chunk is baking.
 
