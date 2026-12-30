@@ -247,9 +247,22 @@ pub struct Coarser {
     pub triangles: u32,
 }
 
-/// The levels of one mesh. Level 0 is the full mesh, level `i` is `coarser[i - 1]`.
+/// A finer mesh than the full one, for a shape seen from near (`edge_detail.rs`). The full mesh
+/// stays the shape's own all the same.
+#[derive(Clone, Debug)]
+pub struct Near {
+    pub mesh: Handle<Mesh>,
+    /// How wrong the full mesh counts beside it, in the mesh's own units.
+    pub error: f32,
+    pub triangles: u32,
+}
+
+/// The levels of one mesh. Level 0 is the full mesh, level `i` is `coarser[i - 1]`; with a
+/// finer mesh than the full one that is level 0, and all the others count on by one
+/// ([`Self::full_level`]).
 #[derive(Clone, Debug, Default)]
 pub struct MeshLevels {
+    pub near: Option<Near>,
     /// A ball around the full mesh, in its own space.
     pub centre: Vec3,
     pub radius: f32,
@@ -269,14 +282,34 @@ impl MeshLevels {
                 Coarser { mesh: store(mesh), error, triangles }
             })
             .collect();
-        Self { centre: made.centre, radius: made.radius, triangles: made.triangles, coarser }
+        Self { near: None, centre: made.centre, radius: made.radius, triangles: made.triangles, coarser }
+    }
+
+    /// The level that is the full mesh.
+    pub fn full_level(&self) -> usize {
+        usize::from(self.near.is_some())
+    }
+
+    fn coarser(&self, level: usize) -> Option<&Coarser> {
+        level.checked_sub(self.full_level() + 1).and_then(|i| self.coarser.get(i))
+    }
+
+    /// The mesh of a level; `full`: the full mesh.
+    pub fn mesh<'a>(&'a self, full: &'a Handle<Mesh>, level: usize) -> &'a Handle<Mesh> {
+        match &self.near {
+            Some(near) if level == 0 => &near.mesh,
+            _ => self.coarser(level).map_or(full, |l| &l.mesh),
+        }
     }
 
     /// The level to draw where an error of `allowed` (in the mesh's units) cannot be seen;
     /// `now`: the level drawn now, `None` for a shape not drawn before.
     pub fn pick(&self, allowed: f32, now: Option<usize>) -> usize {
         // The errors never fall from one level to the next.
-        let coarsest = |allowed: f32| self.coarser.iter().take_while(|l| l.error <= allowed).count();
+        let coarsest = |allowed: f32| match &self.near {
+            Some(near) if near.error > allowed => 0,
+            _ => self.full_level() + self.coarser.iter().take_while(|l| l.error <= allowed).count(),
+        };
         let most = coarsest(allowed);
         match now {
             Some(now) if now < most => coarsest(allowed * COARSER_AT).max(now),
@@ -285,7 +318,15 @@ impl MeshLevels {
     }
 
     pub fn triangles_of(&self, level: usize) -> u32 {
-        level.checked_sub(1).and_then(|i| self.coarser.get(i)).map_or(self.triangles, |l| l.triangles)
+        match &self.near {
+            Some(near) if level == 0 => near.triangles,
+            _ => self.coarser(level).map_or(self.triangles, |l| l.triangles),
+        }
+    }
+
+    /// The meshes that are drawn in place of the full one.
+    fn others(&self) -> impl Iterator<Item = AssetId<Mesh>> + '_ {
+        self.coarser.iter().map(|l| l.mesh.id()).chain(self.near.iter().map(|n| n.mesh.id()))
     }
 }
 
@@ -316,10 +357,21 @@ pub struct LevelTable {
 impl LevelTable {
     pub fn add(&mut self, full: &Handle<Mesh>, levels: Arc<MeshLevels>) {
         let Handle::Strong(strong) = full else { return };
-        for l in &levels.coarser {
-            self.full_of.insert(l.mesh.id(), full.id());
+        for id in levels.others() {
+            self.full_of.insert(id, full.id());
         }
         self.by_full.insert(full.id(), (Arc::downgrade(strong), levels));
+    }
+
+    /// Hang a finer mesh beside `full`, with the coarser ones it may have; `plain`: the ball and
+    /// the triangles of one that has none. A full mesh that variants of a model share keeps the
+    /// first it got.
+    pub fn add_near(&mut self, full: &Handle<Mesh>, near: Near, plain: MeshLevels) {
+        let held = self.get(full.id()).map(|l| MeshLevels::clone(l));
+        if held.as_ref().is_some_and(|l| l.near.is_some()) {
+            return;
+        }
+        self.add(full, Arc::new(MeshLevels { near: Some(near), ..held.unwrap_or(plain) }));
     }
 
     pub fn is_empty(&self) -> bool {
@@ -346,8 +398,8 @@ impl LevelTable {
         self.by_full.retain(|_, (full, levels)| {
             let held = full.strong_count() > 0;
             if !held {
-                for l in &levels.coarser {
-                    full_of.remove(&l.mesh.id());
+                for id in levels.others() {
+                    full_of.remove(&id);
                 }
             }
             held
