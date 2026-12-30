@@ -2452,7 +2452,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // The Caravan table in 3D (caravan_view.rs).
         app.add_plugins(caravan_view::CaravanViewPlugin);
     }
-    if let Some(a) = actor_world {
+    if let Some(mut a) = actor_world {
+        a.facegen.get_mut().expect("facegen cache").follow_normals = facegen::normals_asked();
         if let Some(c) = creator_data.take() {
             app.insert_resource(c);
         }

@@ -1137,7 +1137,11 @@ shortest turn from the surface's normal before the shape to the one after it [de
 
 A face that starts to talk or blink gets a mesh of its own made from the model's
 (`lips.rs` `prepare`), so the same turn is needed there, or the light on the face would change
-at that moment. The moving mouth itself does not turn normals yet.
+at that moment. While the face moves, its normals are turned to the positions of each frame
+that rewrites them, always from the model's stored ones (`facegen.rs` `ShapeNormals`), so an
+open mouth is lit as an open one and nothing adds up over a long line. None of the 46 morphs of
+`headhuman.tri` and `headfemale.tri` parts two vertices that the `.egm` joins [observed, each
+morph on one shaped face, 2026-12-30]. A face without an `.egm` keeps the model's normals.
 
 ## 5. CLI contract
 

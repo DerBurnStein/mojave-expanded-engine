@@ -29,8 +29,10 @@
 //!   ([`FIXATIONS`]) and now and then look away, on top of the line's own Look and
 //!   Blink channels ([`layered_eyes`], #8645).
 //! - **How.** An actor with a moving face ([`Face`]) has each of its moving shapes drawn
-//!   from a mesh of its own whose positions are rewritten when the weights change
-//!   (normals are kept as they are); it gets its own meshes back when it is let go.
+//!   from a mesh of its own whose positions are rewritten when the weights change; it gets
+//!   its own meshes back when it is let go. Its normals are kept as they are, unless they
+//!   follow the face's shape (`FaceGenCache::follow_normals`, actors.md §4.6): then they are
+//!   rewritten with the positions.
 //!   Speakers without a rig — creatures, robots, talking activators, the unseen — are
 //!   skipped, with a log line.
 //!
@@ -60,7 +62,7 @@ use std::sync::Arc;
 
 use crate::actors::ActorWorld;
 use crate::face_morphs::FaceMorphs;
-use crate::facegen::sibling;
+use crate::facegen::{sibling, ShapeNormals};
 use crate::head_look::{HeadLook, NoHeadLook};
 use crate::limbs::ActorRig;
 use crate::locomotion::Dying;
@@ -580,6 +582,8 @@ struct Moving {
     /// The mesh it is drawn from while its face moves.
     mesh: Handle<Mesh>,
     base: Vec<[f32; 3]>,
+    /// What turns its normals with its shape and its morphs; `None`: the model's stay.
+    normals: Option<ShapeNormals>,
     morphs: Vec<(usize, Displacement)>,
     /// The weights its mesh was last written with (all 0: the base positions it is made
     /// with).
@@ -820,11 +824,15 @@ fn prepare(st: &mut LipState, rig: &LipRig, world: &ActorWorld, data: &GameData,
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, base.clone());
         // As the mesh the face had at rest (facegen.rs `morph`), so its light does not change
         // when it starts to move.
-        if let Some(egm) = &shaped_by {
-            world.facegen.lock().expect("facegen cache").follow_shape(&s.cpu, egm, &mut mesh, &base);
+        let normals = shaped_by.and_then(|egm| {
+            let mut cache = world.facegen.lock().expect("facegen cache");
+            cache.shape_normals(&s.cpu, &egm)
+        });
+        if let Some(n) = &normals {
+            n.write(&base, &mut mesh);
         }
         count += morphs.len();
-        out.push(Moving { entity: s.entity, rest: s.rest.clone(), mesh: meshes.add(mesh), base, morphs, shown: [0.0; SLOTS] });
+        out.push(Moving { entity: s.entity, rest: s.rest.clone(), mesh: meshes.add(mesh), base, normals, morphs, shown: [0.0; SLOTS] });
     }
     (out, count)
 }
@@ -1265,7 +1273,11 @@ fn drive(
                 continue;
             }
             if let Some(mut mesh) = meshes.get_mut(&m.mesh) {
-                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, morphed(&m.base, &m.morphs, &w));
+                let moved = morphed(&m.base, &m.morphs, &w);
+                if let Some(n) = &m.normals {
+                    n.write(&moved, &mut mesh);
+                }
+                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, moved);
                 m.shown = w;
             }
         }
@@ -1959,6 +1971,13 @@ mod tests {
         /// `line`: the `.lip` of [`LINE`]. `idle`: the faces between lines are on, with the
         /// camera beside the actor.
         fn new(line: &Lip, idle: bool) -> Talker {
+            let cpu = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; HEAD_MORPHS.len()]);
+            Talker::with_head(line, idle, cpu, None)
+        }
+
+        /// [`Talker::new`] with a head of its own, and with a face shape given by an `.egm`:
+        /// whether its normals follow it (`FaceGenCache::follow_normals`).
+        fn with_head(line: &Lip, idle: bool, cpu: Mesh, shaped: Option<(fnv_actor::facegen::Egm, bool)>) -> Talker {
             let lip_file = fnv_voice::lip::lip_path(LINE).replace('\\', "/");
             let (mut app, files) = crate::outfits::tests::asset_fixture_with(|dir| {
                 std::fs::write(dir.join("meshes/talker.tri"), head_tri()).unwrap();
@@ -1972,7 +1991,14 @@ mod tests {
                 .insert_resource(voice)
                 .init_resource::<Time<Real>>()
                 .init_resource::<Time>();
-            let cpu = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default()).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; HEAD_MORPHS.len()]);
+            // The first mode at weight 1.
+            let facegen = shaped.is_some().then(|| FaceGen { fggs: vec![1.0], fgga: Vec::new(), fgts: Vec::new() });
+            if let Some((egm, follow)) = shaped {
+                let mut world = app.world_mut().resource_mut::<ActorWorld>();
+                let cache = world.facegen.get_mut().unwrap();
+                cache.follow_normals = follow;
+                cache.offer(r"meshes\talker.egm".into(), crate::facegen::FaceGenFile::Egm(Some(Arc::new(egm))));
+            }
             let rest = app.world_mut().resource_mut::<Assets<Mesh>>().add(cpu.clone());
             let w = app.world_mut();
             let entity = w.spawn(Mesh3d(rest.clone())).id();
@@ -1980,7 +2006,7 @@ mod tests {
             let shape = LipShape { entity, model: r"meshes\talker.nif".into(), cpu: Arc::new(cpu), rest };
             let skel = nvf_assets::actor::PreparedSkeleton { names: vec![Some("Bip01 Head".into())], parents: vec![None], locals: vec![Transform::default()], bind_world: vec![default()], ..default() };
             let rig = ActorRig { reference: SPEAKER.0, base: 0, body: 0, skeleton: String::new(), skel: Arc::new(skel), nodes: vec![head], base_scale: 1.0 };
-            let root = w.spawn((rig, LipRig { shapes: vec![shape.clone()], facegen: None }, GlobalTransform::default())).id();
+            let root = w.spawn((rig, LipRig { shapes: vec![shape.clone()], facegen }, GlobalTransform::default())).id();
             w.spawn((Camera3d::default(), crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }, GlobalTransform::default()));
             let mut t = Talker { app, root, shape, head, frame: 0, _files: files };
             // Some way into a session.
@@ -2051,6 +2077,50 @@ mod tests {
     fn speaking_line() -> Lip {
         let c = |n| channel(n).unwrap();
         lip(-3, vec![frame(&[(c("Aah"), 0.6), (c("BlinkLeft"), 0.5), (c("BlinkRight"), 0.5), (c("LookLeft"), 0.15), (HEAD_PITCH, 0.06)]); 93])
+    }
+
+    /// A mouth to look at: a middle vertex (the one "Aah" moves) and four round it, flat
+    /// before it is shaped, facing +x; and a face shape that lifts the middle 0.2 above the rim.
+    fn fan() -> (Mesh, fnv_actor::facegen::Egm) {
+        let p = vec![[0.0f32, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]];
+        let mesh = Mesh::new(bevy::mesh::PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, p)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[1.0f32, 0.0, 0.0]; 5])
+            .with_inserted_indices(bevy::mesh::Indices::U32(vec![0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1]));
+        let mode = vec![[1i16, 0, 0], [-1, 0, 0], [-1, 0, 0], [-1, 0, 0], [-1, 0, 0]];
+        (mesh, fnv_actor::facegen::Egm { vertices: 5, symmetric: 1, asymmetric: 0, basis_version: 0, modes: vec![(0.1, mode)] })
+    }
+
+    /// The normals of a face that moves are those of what is drawn, on every frame: of the
+    /// person's own shape when the mouth starts and ends, of the open mouth in between. With
+    /// `follow_normals` off the model's own stay.
+    #[test]
+    fn the_normals_of_a_talking_face_follow_its_mouth() {
+        let line = lip(-3, vec![frame(&[(channel("Aah").unwrap(), 0.6)]); 60]);
+        for follow in [true, false] {
+            let (mesh, egm) = fan();
+            let mut t = Talker::with_head(&line, false, mesh, Some((egm, follow)));
+            t.say(2.0);
+            let (mut least, mut most, mut frames) = (f32::MAX, 0.0f32, 0);
+            for _ in 0..180 {
+                t.step(false);
+                if test_faces::moved(&t.app).is_empty() {
+                    break;
+                }
+                let drawn = &t.app.world().get::<Mesh3d>(t.shape.entity).unwrap().0;
+                let Some(VertexAttributeValues::Float32x3(n)) = t.app.world().resource::<Assets<Mesh>>().get(drawn).unwrap().attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("no normals") };
+                let off = test_faces::offsets(&t.app, &t.shape);
+                let high = off[0][0] - off[1][0];
+                (least, most, frames) = (least.min(high), most.max(high), frames + 1);
+                // The rim leans outwards by as much as the middle stands above it.
+                let lean = if follow { high } else { 0.0 };
+                for (v, out) in [Vec3::ZERO, Vec3::Y, Vec3::Z, Vec3::NEG_Y, Vec3::NEG_Z].into_iter().enumerate() {
+                    let want = (Vec3::X + lean * out).normalize();
+                    assert!(Vec3::from(n[v]).distance(want) < 1e-4, "follow {follow}, vertex {v}, {high} high: {:?} instead of {want:?}", n[v]);
+                }
+            }
+            assert!(frames > 100 && least < 0.3 && (most - 0.8).abs() < 1e-3, "follow {follow}: {frames} frames, {least} to {most} high");
+        }
     }
 
     /// #9143: a line whose begin script opens a menu is held from its first frame on. Its
