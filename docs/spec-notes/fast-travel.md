@@ -203,6 +203,12 @@ pass for the player's effects and needs (`fnv_game::Game::pass_hours`) and, a wh
 hour at a time, for the people (`wait::HourPassed`, as after a wait) [design]. A trip
 within one cell's width (4096 units) passes no time [design].
 
+A plugin whose map is larger can shorten trips with the game setting
+`fFastTravelSpeedMult`: a value above 0 divides the hours, one below 0.1 as 0.1; without it,
+or at 0 or below, they are as above [design]. The original has the setting too, at -1 [observed:
+builtin-gmst-defaults.md]; what it does there is not known, and no public documentation of
+it for this game was found (GECK wiki not checked), so this is not taken as the original's rule.
+
 **The original's clock is shorter** [observed: captures `p193c`, `p193b`, `p194a` and
 `p195a_ttw_bigtown_*_trip_9505`, 2026-12-29, Tale of Two Wastelands 3.4, trips to Big Town
 (0x0032F3)]. Whether the base game keeps the same time is not measured, nor is the rule:

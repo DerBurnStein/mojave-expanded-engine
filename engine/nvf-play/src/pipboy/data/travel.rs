@@ -234,6 +234,21 @@ pub fn trip_hours(no_travel_time: bool, co_op: bool, distance: f32, walk: f32, t
     }
 }
 
+/// The game setting [`travel_speed`] goes by.
+const TRAVEL_SPEED: &str = "fFastTravelSpeedMult";
+
+/// How many times as fast as a walk a trip passes on the clock: the value of
+/// [`TRAVEL_SPEED`], for a mod whose map is larger. 1 where it is not set or not above 0, and
+/// at least a tenth [design]. The original has the setting too, at -1 [observed:
+/// builtin-gmst-defaults.md]; what it does there is not known, so this is ours and not the
+/// original's rule.
+pub fn travel_speed(setting: Option<f32>) -> f32 {
+    /// People live through a trip hour by hour: a value close to 0 would make so many hours
+    /// of it that the game stood still.
+    const SLOWEST: f32 = 0.1;
+    setting.filter(|v| v.is_finite() && *v > 0.0).map_or(1.0, |v| v.max(SLOWEST))
+}
+
 /// The game's TimeScale when the plugins lack the global [documented: GECK wiki
 /// TimeScale, default 30].
 const OWN_TIME_SCALE: f64 = 30.0;
@@ -587,7 +602,8 @@ pub fn go(
     // The player's tweak: no time passes on the trip (and so no needs) [design: docs/design/tweaks.md].
     // In a co-op game no time passes either: the clock is every player's (host or guest).
     let co_op = coop.as_ref().is_some_and(|c| c.role != crate::coop_progress::Role::Solo);
-    let hours = trip_hours(tweaks.as_ref().is_some_and(|t| t.no_travel_time), co_op, distance, crate::player::MoveSpeeds::OBSERVED.walk, scale);
+    let walk = crate::player::MoveSpeeds::OBSERVED.walk * travel_speed(sim.world.setting_f32(TRAVEL_SPEED));
+    let hours = trip_hours(tweaks.as_ref().is_some_and(|t| t.no_travel_time), co_op, distance, walk, scale);
     let travel = Travel { world, interior, feet: dest_pos, heading_deg: crate::activate::outcome::heading_deg(dest_rot), pitch_deg: None };
     info!(
         "fast travel: to {} ({}): arrive at {} {:?}, {:.0} units away, {hours:.2} hours on the clock",
@@ -823,6 +839,33 @@ end)"#,
         assert!((trip_hours(false, false, 86.8 * 3600.0, 86.8, 1.0) - 1.0).abs() < 1e-5);
         assert!((travel_hours(86.8 * 120.0, 86.8, 30.0) - 1.0).abs() < 1e-5);
         assert_eq!(travel_hours(1000.0, 86.8, 30.0), 0.0);
+    }
+
+    #[test]
+    fn a_plugins_travel_speed_shortens_the_trip() {
+        let hours = |setting: Option<f32>| trip_hours(false, false, 86.8 * 3600.0, 86.8 * travel_speed(setting), 1.0);
+        let usual = travel_hours(86.8 * 3600.0, 86.8, 1.0);
+        // Not set, the original's own -1, 0 and nonsense: to the last bit as without it.
+        for unset in [None, Some(-1.0), Some(0.0), Some(f32::NAN), Some(f32::INFINITY), Some(1.0)] {
+            assert_eq!(hours(unset).to_bits(), usual.to_bits(), "{unset:?}");
+        }
+        assert!((hours(Some(5.0)) - 0.2).abs() < 1e-5);
+        assert!((hours(Some(0.5)) - 2.0).abs() < 1e-5);
+        // Never more than ten times the hours.
+        for slow in [0.1, 0.001, f32::MIN_POSITIVE] {
+            assert!((hours(Some(slow)) - 10.0).abs() < 1e-4, "{slow}");
+        }
+    }
+
+    #[test]
+    fn the_travel_speed_is_read_from_the_plugins() {
+        use fnv_sim::{FormStore, RefTable, SimConfig, World};
+        let refs = RefTable::default();
+        let speed = |forms: &FormStore| travel_speed(World::new(forms, &refs, SimConfig::default()).setting_f32(TRAVEL_SPEED));
+        let mut forms = FormStore::default();
+        assert_eq!(speed(&forms), 1.0);
+        forms.settings.insert(TRAVEL_SPEED.to_ascii_lowercase(), Setting::Float(5.0));
+        assert_eq!(speed(&forms), 5.0);
     }
 
     #[test]
