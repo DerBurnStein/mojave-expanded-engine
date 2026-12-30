@@ -56,6 +56,8 @@ mod two_banks;
 mod shut_gate_creature;
 #[path = "carry/random_choice.rs"]
 mod random_choice;
+#[path = "carry/spared.rs"]
+mod spared;
 
 // ---- plugin builders ---------------------------------------------------------------
 

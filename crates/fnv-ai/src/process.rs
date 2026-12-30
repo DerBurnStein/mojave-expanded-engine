@@ -168,6 +168,8 @@ pub struct ProcessStats {
     pub far_scripts: usize,
     /// Actors put at their first package's place, out of sight ([`Ai::start_at_place`]).
     pub started_there: usize,
+    /// Updates of actors in the high process left out ([`crate::spared`]).
+    pub spared: usize,
 }
 
 /// The loaded area, as the engine has it ([`Ai::set_loaded`]): an interior, or the
