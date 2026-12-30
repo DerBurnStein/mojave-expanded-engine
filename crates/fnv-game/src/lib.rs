@@ -233,6 +233,7 @@ pub mod runner;
 pub mod save_repairs;
 pub mod services;
 pub mod sight;
+pub mod sight_book;
 pub mod templates;
 pub mod terminal;
 pub mod trace;

@@ -28,8 +28,8 @@
 //!   out of it, only the landscape blocks sight (`fnv_game::sight::over_land`, the
 //!   heights read from the cells' LAND records) [engineering choice].
 //!   One ray answers both ways where two actors ask the same two points (eyes to eyes),
-//!   and a pair that stood still (within [`STILL`]) since the last measurement keeps
-//!   that measurement's answer once (`sights`, [`KeptSight`]) [design].
+//!   and a pair that stood still (within `STILL`) since the last measurement keeps
+//!   that measurement's answer once (`sights`, `fnv_game::sight_book`) [design].
 //! - **Field of view**: 95° either side of where the body faces, for every actor and for
 //!   the player's detection [documented: GECK wiki GetLineOfSight; observed for the
 //!   player: player.GetDetected Ringo 1 to 90° off the facing on both sides and 0 from
@@ -136,6 +136,7 @@ use fnv_game::awareness::{Change, DetectionEvent, EventType, State, SHOT_LANDS_B
 use fnv_game::holding::{Hold, HoldChange};
 use fnv_game::detection::{Band, Settings, Situation, SoundLevel};
 use fnv_game::sight::in_view;
+use fnv_game::sight_book::{Ask, Seen, SightBook, SIGHT_BUDGET};
 use fnv_phys::{layers, Filter, Owner, Queries};
 use fnv_game::functions::senses::Motion;
 use fnv_sim::FormId;
@@ -273,7 +274,7 @@ pub struct DetectionState {
     /// Landscape heights of the exterior cells, for sight out of the collision world.
     land: LandCache,
     /// The pairs' lines of sight at the last measurement, for still pairs.
-    kept: KeptSights,
+    kept: SightBook,
     /// The Pip-Boy light's radius and strength, read from its LIGH once (`None` inside:
     /// not in the load order).
     pip_light: Option<Option<(f32, f32)>>,
@@ -606,7 +607,7 @@ fn clear_sight_walk(q: &Queries, filters: &SightFilters, from: [f32; 3], to: [f3
 /// Test aid `NVF_PLAY_TEST_SIGHT_CHECK=1`: every line of sight cast is also worked out
 /// the old way (the crawl past actors alone, [`clear_sight_walk`]), every answer shared between askers
 /// ([`sights`]) is cast again from its own asker, and still pairs' lines of sight are not
-/// kept ([`STILL`]) but counted where keeping them would have answered otherwise. The
+/// kept (`fnv_game::sight_book`) but counted where keeping them would have answered otherwise. The
 /// detection summary gives the counts.
 fn sight_check() -> bool {
     static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -663,23 +664,15 @@ struct SightCounts {
     /// already cast for another asker: the same two points either way round.
     asked: usize,
     shared: usize,
-    /// Lines of sight of still pairs answered from the last measurement ([`STILL`]).
-    kept: usize,
+    /// Those the last measurement answered: still pairs, and over its [`SIGHT_BUDGET`].
+    book: fnv_game::sight_book::Counts,
     /// Rays cast. With the sight check: the rays the old way cast for the same lines,
-    /// the answers that differ from the old way's, the shared answers that differ from
-    /// the asker's own ray, and the still pairs that could have been kept and of them
-    /// those whose kept answer would have differed.
+    /// the answers that differ from the old way's, and the shared answers that differ from
+    /// the asker's own ray.
     rays: usize,
     old_rays: usize,
     walk_differs: usize,
     shared_differs: usize,
-    kept_would: usize,
-    kept_differs: usize,
-    /// Lines of sight over a measurement's [`SIGHT_BUDGET`]: answered from their last
-    /// measurement, or out of sight when there is none, and how many measurements had any.
-    deferred: usize,
-    deferred_new: usize,
-    over_budget: usize,
 }
 
 /// Two points as bits, the same whichever comes first: the key of a line of sight that
@@ -769,39 +762,6 @@ fn sights(phys: Option<&mut PhysState>, land: &mut LandCache, world: Option<&Wor
     seen
 }
 
-/// A line of sight of the last measurement, kept for still pairs ([`STILL`]): where it
-/// was seen from, the target's chest and eyes, the answer, and whether it was cast then
-/// (not itself kept).
-#[derive(Clone, Copy)]
-struct KeptSight {
-    from: [f32; 3],
-    chest: [f32; 3],
-    eyes: [f32; 3],
-    clear: bool,
-    cast: bool,
-    /// Measurements since it was cast (0: cast at this one).
-    age: u32,
-}
-
-/// A pair's line of sight is kept for the next measurement when neither the detector's
-/// eyes (or the player's camera) nor the target's chest and eyes moved more than this
-/// many units since it was cast. A kept answer is not kept again, so every line of sight
-/// is cast at least every second measurement (half a second), and a door that opened
-/// between two shows at most one measurement late [design: 4 units, about 6 cm, less
-/// than a step].
-const STILL: f32 = 4.0;
-
-/// The most lines of sight a measurement casts besides the always-cast pairs below
-/// [design, #1426: at 118 actors (the stress battle at 50 a side) every pair's line was
-/// cast in one measurement, about 6,900, and `detection::measure` took 140-166 ms in its
-/// slow frames, 21.6 ms a frame on average; with 1,024 it took 7.3 ms on average and
-/// about 70 in a measurement's frame, with 512 5.0 ms and at most 39, no longer among the
-/// slow frames' causes (profile build, battle-50, 2026-11-06)]. The pairs with the player and those of
-/// a fighter on the one it fights ([`uncapped`]) are always cast; over the budget the others
-/// are cast oldest answer first, and the rest keep their last answer for this measurement
-/// (out of sight when they have none). Under it nothing changes.
-const SIGHT_BUDGET: usize = 512;
-
 /// Whether the line of `detector` (an index of the measured people, 0 the player) on
 /// `target` is cast whatever the budget ([`SIGHT_BUDGET`]): the player's pairs, and a
 /// fighter's on the one it fights, `fights[detector]` (its combat target and the one it
@@ -812,20 +772,6 @@ const SIGHT_BUDGET: usize = 512;
 /// they are at most twice the fighters; the others take their turn oldest answer first.
 fn uncapped(detector: usize, target: usize, ids: &[u32], fights: &[[Option<u32>; 2]]) -> bool {
     detector == 0 || target == 0 || fights[detector].contains(&Some(ids[target]))
-}
-
-impl KeptSight {
-    fn still(&self, from: [f32; 3], chest: [f32; 3], eyes: [f32; 3]) -> bool {
-        self.cast && distance(self.from, from) <= STILL && distance(self.chest, chest) <= STILL && distance(self.eyes, eyes) <= STILL
-    }
-}
-
-/// The lines of sight of the last measurement, by (detector, target, the player's
-/// camera rather than its eyes), and when it was.
-#[derive(Default)]
-struct KeptSights {
-    at: f32,
-    sights: HashMap<(u32, u32, bool), KeptSight>,
 }
 
 /// A band change: detector and target (indices into the people), distance, the band
@@ -1195,15 +1141,7 @@ fn measure(
     let (mut pairs, mut far_pairs, mut far_detected) = (0, 0, 0);
     let land = &mut state.land;
     let mut counts = state.stats.sight;
-    let kept_all = std::mem::take(&mut state.kept);
-    // Kept lines of sight serve still pairs at the measurement right after theirs only;
-    // over the budget ([`SIGHT_BUDGET`]) a pair keeps its last answer however old, or
-    // after a slow frame every pair would read as never measured and be out of sight.
-    let fresh = now - kept_all.at <= INTERVAL * 1.5;
-    let last_answers = kept_all.sights;
-    let empty = HashMap::new();
-    let kept_before = if fresh { &last_answers } else { &empty };
-    let mut kept_now: HashMap<(u32, u32, bool), KeptSight> = HashMap::new();
+    let book = &mut state.kept;
     let check = sight_check();
     let world = world.as_deref();
     let impacts = std::mem::take(&mut state.impacts);
@@ -1279,7 +1217,7 @@ fn measure(
         // The lines of sight, cast at once (`sights`): the detector's eyes to the target's
         // chest, else its eyes; for the player also the camera's, where the target is in
         // the camera's view.
-        // A still pair's line of sight of the last measurement serves again ([`STILL`]).
+        // A still pair's line of sight of the last measurement serves again.
         // Pairs whose line is cast first when a measurement has more than its budget: the
         // player's, and a fighter's on its combat target ([`SIGHT_BUDGET`]).
         let ids: Vec<u32> = people.iter().map(|p| p.id).collect();
@@ -1291,66 +1229,23 @@ fn measure(
             })
             .collect();
         let first: Vec<bool> = ordered.iter().map(|&(i, j)| uncapped(i, j, &ids, &fights)).collect();
-        let mut budget = SIGHT_BUDGET;
-        let mut look = |asked: Vec<(usize, [f32; 3], bool)>, answers: &mut Vec<bool>| {
-            let mut cast = Vec::new();
-            let mut would = Vec::new();
-            for (k, from, camera) in asked {
-                let (d, t) = (&people[ordered[k].0], &people[ordered[k].1]);
-                let key = (d.id, t.id, camera);
-                let (chest, eyes) = (t.chest(), t.eyes);
-                match kept_before.get(&key).filter(|s| s.still(from, chest, eyes)) {
-                    Some(s) if !check => {
-                        answers[k] = s.clear;
-                        counts.kept += 1;
-                        kept_now.insert(key, KeptSight { cast: false, age: s.age + 1, ..*s });
-                    }
-                    kept => {
-                        if let Some(s) = kept {
-                            would.push((k, s.clear));
-                        }
-                        cast.push((k, from, key, chest, eyes));
-                    }
-                }
-            }
-            // Over the budget: the first pairs, then the oldest answers, are cast; the
-            // others keep their last answer (out of sight without one) and are older next
-            // time, so every pair is cast in turn.
-            let firsts = cast.iter().filter(|c| first[c.0]).count();
-            if cast.len() > budget.max(firsts) {
-                counts.over_budget += 1;
-                let age = |key: &(u32, u32, bool)| last_answers.get(key).map_or(u32::MAX, |s| s.age);
-                cast.sort_by_key(|&(k, _, key, ..)| (!first[k], std::cmp::Reverse(age(&key))));
-                for (k, _, key, ..) in cast.split_off(budget.max(firsts)) {
-                    match last_answers.get(&key) {
-                        Some(s) => {
-                            answers[k] = s.clear;
-                            kept_now.insert(key, KeptSight { cast: false, age: s.age.saturating_add(1), ..*s });
-                        }
-                        None => {
-                            answers[k] = false;
-                            counts.deferred_new += 1;
-                        }
-                    }
-                    counts.deferred += 1;
-                }
-            }
-            budget = budget.saturating_sub(cast.len());
-            let asks: Vec<_> = cast.iter().map(|&(_, from, _, chest, eyes)| (from, [chest, eyes])).collect();
-            for (&(k, from, key, chest, eyes), clear) in cast.iter().zip(sights(phys.as_deref_mut(), land, world, exterior, &asks, &mut counts)) {
-                answers[k] = clear;
-                kept_now.insert(key, KeptSight { from, chest, eyes, clear, cast: true, age: 0 });
-            }
-            counts.kept_would += would.len();
-            counts.kept_differs += would.iter().filter(|&&(k, clear)| answers[k] != clear).count();
+        // Which are cast, and which the last measurement answers (`fnv_game::sight_book`).
+        // After a slow frame its answers no longer serve still pairs.
+        book.begin(people.iter().map(|p| Seen { id: p.id, chest: p.chest(), eyes: p.eyes }).collect(), now, INTERVAL * 1.5, SIGHT_BUDGET);
+        let mut look = |asks: Vec<Ask>, answers: &mut [bool]| {
+            let cast = book.choose(asks, answers, check, &mut counts.book);
+            let lines: Vec<_> = cast.iter().map(|a| (a.from, book.points(a))).collect();
+            let clear = sights(phys.as_deref_mut(), land, world, exterior, &lines, &mut counts);
+            book.note(&cast, &clear, answers, &mut counts.book);
         };
-        let eye_asks: Vec<_> = (0..ordered.len()).filter(|&k| !(all_visible && ordered[k].0 != 0)).map(|k| (k, people[ordered[k].0].view, false)).collect();
+        let ask = |k: usize, from: [f32; 3], camera: bool| Ask { answer: k, detector: ordered[k].0, target: ordered[k].1, from, camera, first: first[k] };
+        let eye_asks: Vec<_> = (0..ordered.len()).filter(|&k| !(all_visible && ordered[k].0 != 0)).map(|k| ask(k, people[ordered[k].0].view, false)).collect();
         let mut eye_sight = vec![true; ordered.len()];
         look(eye_asks, &mut eye_sight);
         let camera_asks: Vec<_> = (0..ordered.len())
             .filter_map(|k| {
                 let (d, t) = (&people[ordered[k].0], &people[ordered[k].1]);
-                d.camera.filter(|&(at, ahead)| in_view(at, ahead, t.chest(), half_field)).map(|(at, _)| (k, at, true))
+                d.camera.filter(|&(at, ahead)| in_view(at, ahead, t.chest(), half_field)).map(|(at, _)| ask(k, at, true))
             })
             .collect();
         let mut camera_sight = vec![false; ordered.len()];
@@ -1553,7 +1448,6 @@ fn measure(
     }
 
     // The log and the counts.
-    state.kept = KeptSights { at: now, sights: kept_now };
     let st = &mut state.stats;
     st.sight = counts;
     st.measurements += 1;
@@ -1759,15 +1653,15 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<DetectionState>) {
         "detection summary, lines of sight: {} asked through the collision world, {} answered by a line cast for another asker, {} kept for still pairs; {} rays cast; {} over the budget of {SIGHT_BUDGET} a measurement ({} without a last answer, in {} measurements){}",
         c.asked,
         c.shared,
-        c.kept,
+        c.book.kept,
         c.rays,
-        c.deferred,
-        c.deferred_new,
-        c.over_budget,
+        c.book.deferred,
+        c.book.deferred_new,
+        c.book.over_budget,
         if sight_check() {
             format!(
                 "; sight check: the old way cast {} rays, {} answers differ from it, {} shared answers differ from the asker's own ray; {} still pairs could have been kept, {} of them would have answered otherwise",
-                c.old_rays, c.walk_differs, c.shared_differs, c.kept_would, c.kept_differs
+                c.old_rays, c.walk_differs, c.shared_differs, c.book.kept_would, c.book.kept_differs
             )
         } else {
             String::new()
