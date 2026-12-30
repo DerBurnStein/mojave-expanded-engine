@@ -2679,7 +2679,14 @@ impl PhysState {
     /// finds them where physics put them. Logs each one coming to rest (its body asleep).
     /// Returns the references whose pose changed.
     pub fn settle_created(&mut self, index: &WorldIndex, world_id: u32, sim: &mut World) -> Vec<u32> {
-        let mut out = CreatedSettled::default();
+        self.settle_created_as(index, world_id, sim, false)
+    }
+
+    /// [`PhysState::settle_created`]; `listed`: whoever draws the items is given the ones
+    /// moved ([`stirred::Walks::list_moved`]), so their moves within a cell need not have
+    /// all of them planned again (`World::move_created`).
+    fn settle_created_as(&mut self, index: &WorldIndex, world_id: u32, sim: &mut World, listed: bool) -> Vec<u32> {
+        let mut out = CreatedSettled { listed, ..Default::default() };
         let look = self.look_created();
         let world: &PhysWorld = &self.world;
         match look {
@@ -2707,7 +2714,7 @@ impl PhysState {
                 out.moved.sort_unstable();
             }
         }
-        let CreatedSettled { moved, lost, awake, woke } = out;
+        let CreatedSettled { moved, lost, awake, woke, .. } = out;
         self.note_created_sinking(woke, awake);
         for id in lost {
             let start = self.created.remove(&id).map(|c| c.start);
@@ -3973,6 +3980,8 @@ pub(crate) fn piles_pass_their_corpses(mut phys: ResMut<PhysState>, script: Opti
 /// What [`PhysState::settle_created`] found of the dropped items it looked at.
 #[derive(Default)]
 struct CreatedSettled {
+    /// The moved are told to those who draw them.
+    listed: bool,
     /// Their pose was written to the simulation.
     moved: Vec<u32>,
     /// Fallen through the world.
@@ -4028,19 +4037,31 @@ fn settle_created_one(world: &PhysWorld, index: &WorldIndex, id: u32, cb: &mut C
         let dist = (0..3).map(|i| (pos[i] - s.pos[i]).powi(2)).sum::<f32>().sqrt();
         dist > 0.01 || max_diff(&ref_rotation(s.rot), &rot) > 1e-4
     };
-    if sim.peek(FormId(id)).is_none_or(differs) {
+    // Outdoors the reference is in the grid cell containing it (as an actor
+    // is after a teleport into a worldspace [observed, simulation.md §5]).
+    let cell_at = |was: Option<FormId>| {
+        let world = was.and_then(|c| index.cells.get(&c.0)).and_then(|c| c.world);
+        world.and_then(|w| index.worldspaces.get(&w)).and_then(|w| w.grid.get(&cell_of(pos[0], pos[1]))).map(|&c| FormId(c)).or(was)
+    };
+    // One that rolls over a square's edge is counted as any change: it is drawn under
+    // another cell, though the reference may keep its own (a square the world has none for).
+    let stays = |s: &&fnv_sim::world::RefState| cell_of(s.pos[0], s.pos[1]) == cell_of(pos[0], pos[1]);
+    if let Some(s) = sim.peek(FormId(id)).filter(|_| out.listed).filter(stays) {
+        if differs(s) {
+            let cell = cell_at(s.cell);
+            // Moved from where the drop put it: its way from the holder was checked.
+            if sim.move_created(FormId(id), pos, ref_angles(&rot), cell).is_ok() {
+                out.moved.push(id);
+            }
+        }
+    } else if sim.peek(FormId(id)).is_none_or(differs) {
         let Ok(s) = sim.get(FormId(id)) else { return };
         if differs(s) {
             s.pos = pos;
             s.rot = ref_angles(&rot);
             // Moved from where the drop put it: its way from the holder was checked.
             s.dropped_from = None;
-            // Outdoors the reference is in the grid cell containing it (as an actor
-            // is after a teleport into a worldspace [observed, simulation.md §5]).
-            let world = s.cell.and_then(|c| index.cells.get(&c.0)).and_then(|c| c.world);
-            if let Some(&cell) = world.and_then(|w| index.worldspaces.get(&w)).and_then(|w| w.grid.get(&cell_of(pos[0], pos[1]))) {
-                s.cell = Some(FormId(cell));
-            }
+            s.cell = cell_at(s.cell);
             out.moved.push(id);
         }
     }
@@ -4118,10 +4139,12 @@ pub(crate) fn settle_created(d: Res<PlayWorld>, mut sim: ResMut<SimState>, mut p
         phys.write_pile_grounds(&mut sim.world);
     }
     if phys.created.is_empty() {
+        phys.walks.list_moved(Vec::new());
         return;
     }
-    let world = phys.worldspace;
-    phys.settle_created(d.index, world, &mut sim.world);
+    let (world, listed) = (phys.worldspace, phys.walks.lists_moves());
+    let moved = phys.settle_created_as(d.index, world, &mut sim.world, listed);
+    phys.walks.list_moved(moved);
 }
 
 /// Keep the cells around the player loaded (around the start position until the

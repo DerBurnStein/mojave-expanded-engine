@@ -131,3 +131,27 @@ fn the_actors_kept_apart_are_those_among_all_created() {
     }
     assert!(most > 50, "{most} actors at most");
 }
+
+/// Physics' own write of a pose changes the state as a write through `get` does; only a move
+/// into another cell is counted for those who plan by the count.
+#[test]
+fn a_pose_physics_writes_is_counted_only_when_the_cell_changes() {
+    let mut forms = FormStore::default();
+    let (item, a, b) = (FormId(0x0001_0001), FormId(0x200), FormId(0x201));
+    forms.sigs.insert(item, *b"MISC");
+    let placed = RefTable::default();
+    let mut w = World::new(&forms, &placed, SimConfig::default());
+    let id = w.place(item, Some(a), [1.0; 3], [0.0; 3], 1).unwrap();
+    w.get(id).unwrap().dropped_from = Some([9.0; 3]);
+    let gen = w.non_actor_created_gen();
+    w.move_created(id, [2.0; 3], [0.5; 3], Some(a)).unwrap();
+    assert_eq!(w.non_actor_created_gen(), gen);
+    let s = w.peek(id).unwrap();
+    assert_eq!((s.pos, s.rot, s.cell, s.dropped_from), ([2.0; 3], [0.5; 3], Some(a), None));
+    w.move_created(id, [3.0; 3], [0.5; 3], Some(b)).unwrap();
+    assert!(w.non_actor_created_gen() != gen);
+    let mut there = Vec::new();
+    w.changed_in_cell(b, &mut there);
+    assert_eq!(there, [id], "filed under its new cell");
+    assert!(w.move_created(FormId(0xFF12_3456), [0.0; 3], [0.0; 3], None).is_err());
+}

@@ -343,6 +343,18 @@ fn next_sync_key(pending_spawn: bool, key: DroppedSyncKey) -> Option<DroppedSync
     (!pending_spawn).then_some(key)
 }
 
+/// Give the drawn items among `moved` the simulation's poses: what [`plan`] lists as moved,
+/// for items that stayed in their cells. Which, and where they are now.
+fn take_poses(drawn: &mut BTreeMap<u32, DrawnRef>, moved: &[u32], world: &fnv_sim::World) -> Vec<(DrawnRef, Placed)> {
+    let mut out = Vec::new();
+    for id in moved {
+        let (Some(r), Some(s)) = (drawn.get_mut(id), world.peek(FormId(*id))) else { continue };
+        (r.at.pos, r.at.rot) = (s.pos, s.rot);
+        out.push((*r, r.at));
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sync_drawn(
     mut commands: Commands,
@@ -357,8 +369,11 @@ fn sync_drawn(
     mut last_sync: Local<Option<DroppedSyncKey>>,
     mut refresh: Option<ResMut<crate::script_draw::ModelRefresh>>,
     phys: Option<Res<crate::phys::PhysState>>,
+    mut seen_moves: Local<u64>,
 ) {
     let redraw_empty = phys.as_deref().is_none_or(|p| p.between.redraw.is_empty());
+    // Moved by physics within their cells, which the count in the key leaves out.
+    let moved = phys.as_deref().map_or(Some(&[][..]), |p| p.walks.moved_since(&mut seen_moves));
     let mut cell_count = 0usize;
     let mut cell_sig = 0u64;
     for (e, _, t) in &cells {
@@ -377,9 +392,16 @@ fn sync_drawn(
         drawn_len: drawn.0.len(),
     };
     let refreshing = refresh.as_ref().is_some_and(|b| b.ids().any(|id| drawn.0.contains_key(&id)));
-    if !refreshing && *last_sync == Some(sync_key) {
-        if redraw_empty {
+    if let Some(moved) = moved.filter(|_| !refreshing && *last_sync == Some(sync_key)) {
+        if redraw_empty && moved.is_empty() {
             return;
+        }
+        if !moved.is_empty() {
+            for (r, at) in take_poses(&mut drawn.0, moved, &sim.world) {
+                let Some(origin) = cells.get(r.cell_entity).ok().map(|(_, _, t)| t.translation) else { continue };
+                let Ok(mut t) = transforms.get_mut(r.root) else { continue };
+                *t = Transform::from_matrix(Mat4::from(Affine3A::from_translation(-origin) * at.affine()));
+            }
         }
         // Only physics-driven dropped items moved this frame: update their transforms
         // directly without scanning `sim.world.non_actor_created()` or rebuilding the spawn plan [design].

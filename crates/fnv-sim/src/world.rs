@@ -1021,6 +1021,22 @@ impl<'a> World<'a> {
         self.non_actor_created.iter().filter_map(|&id| self.refs.get(&id).map(|s| (id, s)))
     }
 
+    /// Write the pose physics gave created reference `id`, now in `cell`; what is known of
+    /// where it was dropped from goes. As through [`World::get`], but a move within its cell
+    /// is not counted in [`World::non_actor_created_gen`]: a caller that uses this tells
+    /// those who plan by that count which references moved [design: one rolling item had
+    /// every dropped item planned again each frame].
+    pub fn move_created(&mut self, id: FormId, pos: [f32; 3], rot: [f32; 3], cell: Option<FormId>) -> Result<(), SimError> {
+        let gen = self.non_actor_created_gen;
+        let s = self.get(id)?;
+        let stays = s.cell == cell;
+        (s.pos, s.rot, s.cell, s.dropped_from) = (pos, rot, cell, None);
+        if stays {
+            self.non_actor_created_gen = gen;
+        }
+        Ok(())
+    }
+
     /// Dynamic references of an actor base (NPC_, CREA or a leveled list of them), taken
     /// ones included, in FormID order: [`World::created`]'s without the items.
     pub fn actor_created(&self) -> impl Iterator<Item = (FormId, &RefState)> {

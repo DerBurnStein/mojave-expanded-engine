@@ -636,3 +636,47 @@ fn a_pile_is_put_on_the_ground_under_it() {
     assert!(phys.pile_grounds.is_empty());
     assert!(phys.write_pile_grounds(&mut sim).is_empty());
 }
+
+/// The drawn items given their new poses from the list of those moved are where the plan
+/// over all dropped items puts them; what moved to another cell, and only that, is left to
+/// the plan by the count `sync_drawn` keys it on.
+#[test]
+fn poses_taken_from_the_list_are_those_the_plan_gives() {
+    let ix = index();
+    let mut forms = FormStore::default();
+    forms.sigs.insert(FormId(0x100), *b"MISC");
+    let placed = RefTable::default();
+    let mut sim = World::new(&forms, &placed, SimConfig::default());
+    let mut ids = Vec::new();
+    for i in 0..21 {
+        ids.push(sim.place(FormId(0x100), Some(FormId(CELL_00)), [i as f32 * 50.0, 300.0, 0.0], [0.0; 3], 1).unwrap());
+    }
+    let wanted = |sim: &World| Placed::wanted(&ix, sim.non_actor_created());
+    let mut drawn: BTreeMap<u32, DrawnRef> = wanted(&sim)
+        .into_iter()
+        .map(|(id, at)| (id, DrawnRef { root: Entity::PLACEHOLDER, cell_entity: Entity::PLACEHOLDER, at, base: FormId(0x100) }))
+        .collect();
+    assert_eq!(drawn.len(), 21);
+    let left = |drawn: &BTreeMap<u32, DrawnRef>, sim: &World| plan(&wanted(sim), &drawn.iter().map(|(&id, r)| (id, r.at)).collect(), |_| true);
+    let gen = sim.non_actor_created_gen();
+    let moved = [ids[0].0, ids[3].0, ids[17].0];
+    for id in moved {
+        sim.move_created(FormId(id), [500.0, id as f32 % 7.0, 9.0], [0.1, 0.2, 0.3], Some(FormId(CELL_00))).unwrap();
+    }
+    assert_eq!(sim.non_actor_created_gen(), gen, "the plan would not run");
+    assert_eq!(left(&drawn, &sim).moved, moved, "and has these to move");
+    // One of no such number, and one not drawn, change nothing.
+    let mut told = moved.to_vec();
+    told.push(0xFF99_9999);
+    let taken = take_poses(&mut drawn, &told, &sim);
+    assert_eq!(taken.len(), 3);
+    for (_, at) in &taken {
+        assert_eq!((at.pos[0], at.rot), (500.0, [0.1, 0.2, 0.3]));
+    }
+    assert_eq!(left(&drawn, &sim), Plan::default(), "nothing left for the plan");
+    // Rolled into the next cell: counted, so the plan runs.
+    sim.move_created(ids[5], [CELL_SIZE + 5.0, 0.0, 0.0], [0.0; 3], Some(FormId(CELL_10))).unwrap();
+    assert!(sim.non_actor_created_gen() != gen);
+    let p = left(&drawn, &sim);
+    assert_eq!((p.despawn, p.spawn), (vec![ids[5].0], vec![ids[5].0]));
+}
