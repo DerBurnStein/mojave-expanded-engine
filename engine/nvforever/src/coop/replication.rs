@@ -1607,6 +1607,10 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 r.starting.insert(id);
                 r.start_round.remove(&id);
                 r.start_backlog.remove(&id);
+                // A summon on its way went with the old stream: a scene that waits for this
+                // guest asks again at once ([`scene_summons`]).
+                r.summoned.remove(&id);
+                r.summon_arrived.remove(&id);
                 info!("replication: player {} starts again: the whole area goes to it", id + 1);
             }
             Event::Reliable { id, item } => {

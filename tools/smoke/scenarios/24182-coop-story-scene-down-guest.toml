@@ -11,7 +11,8 @@ order = [[
   { re = 'co-op test guest: SmokeGuest welcomed as player', label = "the test guest joins" },
   "NVDLC02MQ00 stage 100 set",
   { re = 'a script moved the host to .*: a story scene holds it: player 2 go with it', label = "the guest is asked along all the same" },
-  { re = 'JedREF.*says \[GREETING\]', label = "Jed greets without it" },
+  { re = 'NVDLC02JedREF says 0x..00A10F', label = "Jed greets without it" },
+  { re = 'NVDLC02JedREF ended line 0x..00F193', label = "and says his next line" },
 ]]
 forbid = [
   { text = "panicked", label = "no panic" },

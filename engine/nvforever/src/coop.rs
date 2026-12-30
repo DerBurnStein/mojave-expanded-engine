@@ -3881,6 +3881,9 @@ fn leash(
     // script that moves the host's player (a DLC's start, MoveTo) takes the guests along
     // (`replication`'s Summon).
     let Some((interior, w, feet, yaw)) = coop.repl.summon.take() else { return };
+    // A summon while this guest is still joining is its joining trip: its saved place would
+    // take it away from the scene that waits for it (#9673).
+    coop.progress.places.summoned();
     // Beside the host, not on it: a guest put on the host's feet pushed the host 40 units
     // aside, out of a 250-unit greeting's reach, and the greeting never came
     // [observed: buckallobill, in game, FNV 1.4.0.525].
