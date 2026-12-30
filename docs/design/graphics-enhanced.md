@@ -6823,6 +6823,35 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   cloth's sheen strength in `thickness` for sss.wesl. Body skin (`is_body_skin_shape`:
   not the head) keeps its relief, a faint vascular tint and its concavity occlusion
   [design].
+- **Soft materials** (`NVF_SOFT_MATERIALS=1`, read once at the start; needs Physical
+  lighting; off by default until its look is settled) [design]: what lets light in or through
+  other than skin. nvf-assets `soft_materials.txt` says which picture is of which material and
+  gives its numbers, a mod adds lines in `textures\pbr\soft_materials.txt`, and nvforever
+  `soft_materials.wesl` shades it, on skin's own functions, in three kinds:
+  - a *sheet* (cloth, canvas, paper, a lamp's shade, a wing) shows on this side a share of the
+    light that falls on the far one, tinted by its picture more strongly than the front, since
+    light let through passes the pigment more often [documented: Kubelka and Munk 1931];
+  - *leaves* are painted on cards and lie every way, so how much of what the viewer sees is
+    lit from behind goes by the way between him and the light and not by the card's normal
+    [documented: Ross 1981, "The radiation regime and architecture of plant stands", the area
+    scattering function of leaves that lie every way]. It is two thirds of the light against
+    the sun and none with it. A tree's crown holds back light by the way through it;
+  - a *body* (marble, fruit, meat, bare hide, a cactus) takes skin's wrap with each colour's
+    own diffusion length over the radius of its parts, brought to the light that falls on a
+    ball, so it spreads light and adds none; light comes through thin parts by the depth in the
+    sun's shadow map.
+
+  The sun, the lamps, the sky's light and the volume's bounce each give their part. What comes
+  through and what the front sends back are together never more than what falls in, and full
+  shade stays dark, as the shadow is asked for on the far side [checked: nvf-shader-tests
+  `soft_materials.rs`]. A leaf asks for one hardware look at the sun's shadow map, and only on
+  the side turned from the sun; a tree's leaves use the look the light loop has already made;
+  a sheet asks for the filtered shadow, again only on its far side. Grass keeps its own light
+  from behind (`NVF_FOLIAGE_SSS`) and takes none of this. How open the far side of a sheet or a
+  body is to the sky nobody has worked out: it is taken from this side's. A lamp without a
+  shadow map shines through a wall onto the far side as it does onto the near one. Under the
+  display-value sum there is none.
+
 | Constant | Value | Tag and basis |
 |---|---|---|
 | skin profile (`sss/screen.rs` `PROFILE`, `sss.rs` tests `GAUSSIANS`) | six Gaussians, 0.0064-7.41 mm² | [documented: d'Eon and Luebke 2007, GPU Gems 3 ch. 14] |
@@ -6860,6 +6889,11 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 | `NVF_HAIR_R_SHARE` | 0.3 | [design] the glint's mean a quarter of the diffuse for dark brown hair; at 1 the owner's frames of 2026-11-24 read wet and grey |
 | Kajiya-Kay share, half-Lambert | a third; `0.5 · (N·L + 1)` | [design] |
 | `HAIR_ROUGHNESS` (nif_spawn.rs) | 0.35-0.5 | [documented: lobe widths of 5-10° measured for real fibres, Marschner et al. 2003 Table 1] widened to 7-14° for the meshes' few strands [design] |
+| soft bodies' lengths (`soft_materials.txt`) | mm for red, green and blue: marble 8.51, 5.57, 3.95; fruit 6.96, 6.40, 1.90; root 14.27, 7.23, 2.04; meat 11.61, 3.88, 1.75; hide 4.82, 1.69, 1.09 | [documented: Jensen, Marschner, Levoy and Hanrahan 2001, table 1: marble, apple, potato, chicken, skin 2] as 1 / sqrt(3 a (a + s')) [checked: tests]; wax and egg by its whole milk, cactus, the radii [design] |
+| soft sheets' shares (`soft_materials.txt`) | cloth 0.30 through, 0.67 back; canvas about half of that | [documented: Collins, Wright and Kotey 2012, Measurement 45, table 2, a closed white weave at right angles]; the others and all leaves [design] |
+| `NVF_SOFT_CROWN` (soft_materials.wesl) | 1 over a whole crown | [documented: Monsi and Saeki 1953, exp(-G LAI), G 0.5 for leaves that lie every way]; a shrub's leaf area index of 2 [design] |
+| `NVF_SOFT_LIFT_MIN`, `NVF_SOFT_LIFT_MAX`, `NVF_SOFT_LEAF_LIFT` | 4, 12, 3 units | [design] past a second layer of cloth and the shadow map's texels |
+| `NVF_SOFT_BUMP_MM`, `NVF_SOFT_SIGMA_MAX` | 3 mm, 0.6 | [design] the normal map's bumps light evens out; the widest wrap |
 | strand direction mip (nif_material.wesl `hair_strand`) | about 128 texels across | [design] at 256 the direction turned from stroke to stroke (owner's frames, 2026-11-24) |
 
 - **Cost**: not measured yet (to be measured as in §5: a face filling the screen in the
