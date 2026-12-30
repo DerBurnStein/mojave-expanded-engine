@@ -14,8 +14,8 @@
 
 use crate::graph::{EdgeKind, NavGraph, NONE};
 use crate::record::tri_flags;
-use rayon::prelude::*;
 use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
 
 /// Edges at least this wide are wide enough for every actor asked about, game units: the most
 /// the clearance of a path is set to [design].
@@ -101,8 +101,8 @@ impl Patches {
             parts.push((m as u32, own));
             (rest, at) = (tail, mesh.first_tri + mesh.tri_count);
         }
-        let flags: Vec<Vec<u8>> = parts.into_par_iter().map(|(m, own)| divide(g, m, slope, own)).collect();
-        let links: Vec<Vec<Link>> = (0..g.meshes.len() as u32).into_par_iter().map(|m| links(g, &of, m)).collect();
+        let flags: Vec<Vec<u8>> = on_own_threads(parts, |(m, own)| divide(g, m, slope, own));
+        let links: Vec<Vec<Link>> = on_own_threads((0..g.meshes.len() as u32).collect(), |m| links(g, &of, m));
         let meshes = flags.into_iter().zip(links).map(|(flags, links)| MeshPatches { flags, links }).collect();
         Patches { slope, of, meshes }
     }
@@ -182,6 +182,35 @@ impl Patches {
     }
 }
 
+/// How many jobs a thread of [`on_own_threads`] takes at once.
+pub(crate) const AT_ONCE: usize = 256;
+
+/// What `f` makes of each of `jobs`, in their order, worked out on threads of its own. Not on
+/// rayon's: patches are made under the lock of [`crate::ground::ByPatches`], and a rayon thread
+/// that waits for others takes up any other work. If that is a search, it waits for the lock
+/// its own thread holds, for good.
+fn on_own_threads<J: Send, R: Send>(jobs: Vec<J>, f: impl Fn(J) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(jobs.len().div_ceil(AT_ONCE));
+    if threads < 2 {
+        return jobs.into_iter().map(f).collect();
+    }
+    let jobs = Mutex::new(jobs.into_iter().enumerate());
+    let work = || {
+        let mut done: Vec<(usize, Vec<R>)> = Vec::new();
+        loop {
+            let some: Vec<(usize, J)> = jobs.lock().unwrap_or_else(PoisonError::into_inner).by_ref().take(AT_ONCE).collect();
+            let Some(&(first, _)) = some.first() else { return done };
+            done.push((first, some.into_iter().map(|(_, job)| f(job)).collect()));
+        }
+    };
+    let mut done: Vec<(usize, Vec<R>)> = std::thread::scope(|s| {
+        let workers: Vec<_> = (0..threads).map(|_| s.spawn(work)).collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    });
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().flat_map(|d| d.1).collect()
+}
+
 /// Divide navmesh `m`: each triangle's patch into `own`; what closes each patch.
 fn divide(g: &NavGraph, m: u32, slope: Option<f32>, own: &mut [u16]) -> Vec<u8> {
     let first = g.meshes[m as usize].first_tri;
@@ -257,5 +286,7 @@ fn links(g: &NavGraph, of: &[u16], m: u32) -> Vec<Link> {
     let sort = |k: &Link| (k.from, k.mesh, k.to, k.ledge);
     out.sort_unstable_by(|a, b| sort(a).cmp(&sort(b)).then(b.width.total_cmp(&a.width)));
     out.dedup_by(|b, a| sort(a) == sort(b));
+    // Most were edges side by side between the same two patches.
+    out.shrink_to_fit();
     out
 }

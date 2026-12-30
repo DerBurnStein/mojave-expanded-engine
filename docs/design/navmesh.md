@@ -69,6 +69,13 @@ Depends on `fnv-esm` and `fnv-world` only.
    The labels are kept for each kind and space until the ground changes (navmeshes switched,
    obstacles, runtime regions; a door's lock or presence changes none, as doors count as
    open), and later searches ask them first and expand nothing.
+   In a space of a million triangles and more, which no worldspace of the original has, the
+   same is told by **patches** [design: `crate::patches`]: each navmesh is divided once into
+   pieces alike in water, slope and closed to large creatures, joined by edges wide enough for
+   everybody, and a kind's labels are joined over these and the links between them. A switched
+   navmesh or an obstacle divides only the navmeshes it touches again; the labels are then
+   joined again. Labelling the walkable areas after such a change still goes over the whole
+   space, as before.
 3. **Across areas** (other spaces, or islands of the same space): the **door route**
    first, a Dijkstra over doors between walkable areas, costed by straight lines between
    doors plus a door cost (256 units). This is the "can it get there?" answer

@@ -231,7 +231,14 @@ impl NavGraph {
         let touched = change(self);
         if let (Some(mut patches), Some(touched)) = (kept.filter(|k| k.fit(self)), touched) {
             patches.redo(self, &touched);
-            self.by_patches.get_mut().unwrap_or_else(PoisonError::into_inner).patches = Some(patches);
+            let known = self.by_patches.get_mut().unwrap_or_else(PoisonError::into_inner);
+            if !touched.is_empty() {
+                // What was joined goes by the numbers of the patches, and `touched` may have
+                // more or fewer now. Not every change comes by `ways_changed`: a navmesh
+                // without a space is switched without it.
+                known.joined.clear();
+            }
+            known.patches = Some(patches);
         }
     }
 

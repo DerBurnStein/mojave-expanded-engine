@@ -211,6 +211,69 @@ fn patches_are_kept_over_changes_of_the_ground() {
     assert!(cut > 100, "only {cut} obstacles came or went");
 }
 
+/// A door's lock leaves the ground as it is: what the patches tell is still known, with
+/// nothing worked out anew.
+#[test]
+fn a_doors_lock_leaves_the_patches() {
+    let mut roll = Roll(0x8EBC_6AF0_9C88_C6E3);
+    let p = PathParams { water: false, max_slope_deg: Some(SLOPE), ..PathParams::default() };
+    let mut apart = 0;
+    for _ in 0..10 {
+        let mut g = row(&mut roll, 3);
+        let pairs: Vec<(u32, u32)> = (0..60).map(|_| (roll.below(g.tris.len()) as u32, roll.below(g.tris.len()) as u32)).collect();
+        let before: Vec<_> = pairs.iter().map(|&(a, b)| g.apart_by_patches(a, b, &p, true)).collect();
+        let stamp = g.ways_stamp();
+        g.set_door_lock(7, Some(crate::graph::DoorLock { level: 25, key: None }));
+        assert_ne!(g.ways_stamp(), stamp);
+        for (&(a, b), told) in pairs.iter().zip(&before) {
+            assert_eq!(g.apart_by_patches(a, b, &p, false), *told, "{a} to {b}");
+        }
+        apart += before.iter().filter(|&&told| told == Some(true)).count();
+    }
+    assert!(apart > 50, "only {apart} apart");
+}
+
+/// The answers of `g` for `pairs`, then once more with nothing kept: the same.
+fn as_afresh(g: &NavGraph, pairs: &[(u32, u32)], p: &PathParams) {
+    let kept: Vec<_> = pairs.iter().map(|&(a, b)| g.apart_by_patches(a, b, p, true)).collect();
+    *g.by_patches.lock().unwrap() = Default::default();
+    for (&(a, b), told) in pairs.iter().zip(&kept) {
+        assert_eq!(g.apart_by_patches(a, b, p, true), *told, "{a} to {b}");
+    }
+}
+
+/// A navmesh of no space is switched without the areas being worked out again. Its patches
+/// have other numbers all the same.
+#[test]
+fn a_navmesh_without_a_space_is_switched() {
+    let mut roll = Roll(0x589A_64FD_1B2C_9A27);
+    let p = PathParams { water: false, max_slope_deg: Some(SLOPE), ..PathParams::default() };
+    let mut g = row(&mut roll, 3);
+    g.meshes[2].space = None;
+    let pairs: Vec<(u32, u32)> = (0..200).map(|_| (roll.below(g.tris.len()) as u32, roll.below(g.tris.len()) as u32)).collect();
+    for on in [false, true, false, true] {
+        assert!(g.set_enabled(3, on));
+        as_afresh(&g, &pairs, &p);
+        // Known again, for the next switch to find.
+        g.apart_by_patches(0, 1, &p, true);
+    }
+}
+
+/// Searches on rayon's threads: none waits for ever for the patches another one makes.
+#[test]
+fn patches_are_made_among_searches_on_rayons_threads() {
+    use rayon::prelude::*;
+    let mut roll = Roll(0xE703_7ED1_A0B4_28DB);
+    let g = row(&mut roll, 3 * crate::patches::AT_ONCE);
+    let far = g.tris.len() as u32 - 1;
+    for _ in 0..30 {
+        *g.by_patches.lock().unwrap() = Default::default();
+        let told: Vec<_> = (0..256u32).into_par_iter().map(|k| g.apart_by_patches(k, far - k, &PathParams::default(), true)).collect();
+        assert!(told.iter().all(Option::is_some));
+    }
+    assert!(g.by_patches.lock().unwrap().patches.as_ref() == Some(&Patches::new(&g, None)));
+}
+
 /// A box of 60 by 60 units that is not there when the game starts.
 fn obstacle(reference: u32, at: [f32; 2]) -> Obstacle {
     let bounds = ([-30.0, -30.0, 0.0], [30.0, 30.0, 100.0]);
