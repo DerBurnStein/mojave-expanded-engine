@@ -276,6 +276,8 @@ pub struct NavGraph {
     /// The ground each kind of actor can cross, worked out by a long search and dropped
     /// with the areas ([`crate::ground`], #10300).
     pub(crate) grounds: crate::ground::Grounds,
+    /// The same by patches, for large worldspaces ([`crate::patches`]).
+    pub(crate) by_patches: std::sync::Mutex<crate::ground::ByPatches>,
     /// [`NavGraph::ways_stamp`].
     pub(crate) ways_stamp: u64,
     pub stats: BuildStats,
@@ -956,14 +958,17 @@ impl NavGraph {
         match self.by_form.get(&navmesh) {
             Some(&m) => {
                 if self.meshes[m as usize].enabled != enabled {
-                    let mesh = &mut self.meshes[m as usize];
-                    mesh.enabled = enabled;
-                    let space = mesh.space;
-                    if space.is_none() && self.cross_space_edges.contains(&None) {
-                        self.compute_areas();
-                    } else if let Some(space) = space {
-                        self.recompute_areas_for_spaces(&[space]);
-                    }
+                    self.keep_patches(|g| {
+                        let mesh = &mut g.meshes[m as usize];
+                        mesh.enabled = enabled;
+                        let space = mesh.space;
+                        if space.is_none() && g.cross_space_edges.contains(&None) {
+                            g.compute_areas();
+                        } else if let Some(space) = space {
+                            g.recompute_areas_for_spaces(&[space]);
+                        }
+                        Some(vec![m])
+                    });
                 }
                 true
             }
@@ -976,15 +981,26 @@ impl NavGraph {
     /// Returns whether any navmesh changed.
     pub fn apply_switches(&mut self, switches: &std::collections::BTreeMap<u32, bool>) -> bool {
         let mut changed = false;
+        self.keep_patches(|g| {
+            let switched = g.switch(switches);
+            changed = !switched.is_empty();
+            Some(switched)
+        });
+        changed
+    }
+
+    /// [`NavGraph::apply_switches`]; which navmeshes changed.
+    fn switch(&mut self, switches: &std::collections::BTreeMap<u32, bool>) -> Vec<u32> {
+        let mut switched = Vec::new();
         let mut dirty_spaces = Vec::new();
         let mut changed_without_space = false;
-        for m in &mut self.meshes {
+        for (i, m) in self.meshes.iter_mut().enumerate() {
             let want = switches.get(&m.form_id).copied().unwrap_or(m.initially_enabled);
             if m.enabled == want {
                 continue;
             }
             m.enabled = want;
-            changed = true;
+            switched.push(i as u32);
             if !(m.first_tri..m.first_tri + m.tri_count).any(|t| {
                 !self.tris[t as usize].has(tri_flags::DELETED) && self.cut.get(t as usize).is_none_or(|&c| c == 0)
             }) {
@@ -1003,7 +1019,7 @@ impl NavGraph {
             dirty_spaces.dedup();
             self.recompute_areas_for_spaces(&dirty_spaces);
         }
-        changed
+        switched
     }
 
     /// Height of triangle `t`'s plane at (x, y).

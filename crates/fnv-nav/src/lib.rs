@@ -26,6 +26,7 @@ mod ground;
 pub mod jump;
 pub mod load;
 pub mod obstacles;
+mod patches;
 pub mod path;
 mod reach;
 pub mod record;
