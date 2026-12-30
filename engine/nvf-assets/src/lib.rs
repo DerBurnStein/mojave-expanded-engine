@@ -27,6 +27,7 @@ pub mod reflection_cube;
 pub mod reflection_room;
 pub mod release;
 pub mod room_rays;
+pub mod nif_contact;
 pub mod nif_data;
 pub mod nif_material;
 pub mod nif_spawn;

@@ -308,15 +308,17 @@ pub fn detail_snorm(words: &[u32], h: usize) -> f32 { (((words[h / 2] >> (16 * (
 /// [design] How the contact weight is formed (`mesh_terrain_weight` in
 /// nif_surface_bindings.wesl, [`contact_weight`] here). `Hybrid` is hybrid v2 (round 6,
 /// an angle-dependent band width); `HybridV1` keeps round 5's hybrid for comparisons.
-/// The shader numbers stay stable; the legacy mode is appended.
+/// The shader numbers stay stable; the legacy mode is appended. `Edge` is the torn edge
+/// (nif_contact.rs): no even fade, its own shader functions, compiled only into the
+/// pipelines of materials with this shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ContactShape { Height, Penetration, Hybrid, HybridV1 }
+pub enum ContactShape { Height, Penetration, Hybrid, HybridV1, Edge }
 impl ContactShape {
     pub fn name(self) -> &'static str {
-        match self { Self::Height => "height", Self::Penetration => "penetration", Self::Hybrid => "hybrid", Self::HybridV1 => "hybrid-v1" }
+        match self { Self::Height => "height", Self::Penetration => "penetration", Self::Hybrid => "hybrid", Self::HybridV1 => "hybrid-v1", Self::Edge => "edge" }
     }
     pub fn number(self) -> f32 {
-        match self { Self::Height => 0.0, Self::Penetration => 1.0, Self::Hybrid => 2.0, Self::HybridV1 => 3.0 }
+        match self { Self::Height => 0.0, Self::Penetration => 1.0, Self::Hybrid => 2.0, Self::HybridV1 => 3.0, Self::Edge => 4.0 }
     }
     /// The weight formula's version the logs name: 2 for hybrid v2, 1 for the formulas
     /// round 5 introduced and round 6 left unchanged.
@@ -375,12 +377,13 @@ pub fn v2_band(widths: ContactWidths, cos_angle: f32) -> f32 {
 /// ([`steepness_fade`]) and the residency fade, which multiply it:
 /// `d` is the height above the ground (negative below it), `cos_angle` the cosine between
 /// the unperturbed mesh normal and the ground triangle's normal. Height, penetration and
-/// hybrid v1 use only `widths.band`; hybrid v2 also the flat and steep widths.
+/// hybrid v1 use only `widths.band`; hybrid v2 also the flat and steep widths. The torn edge
+/// has no even weight: the band's is given for it (nif_contact.wesl decides what is drawn).
 pub fn contact_weight(shape: ContactShape, widths: ContactWidths, d: f32, cos_angle: f32) -> f32 {
     let height = 1.0 - smoothstep(0.0, widths.band, d.max(0.0));
     let penetration = 1.0 - smoothstep(-micro(PENETRATION_E6), 0.0, d);
     match shape {
-        ContactShape::Height => height,
+        ContactShape::Height | ContactShape::Edge => height,
         ContactShape::Penetration => penetration,
         ContactShape::HybridV1 => {
             let turned = 1.0 - smoothstep(micro(CONTACT_COS_FULL_E6), micro(CONTACT_COS_NONE_E6), cos_angle.clamp(-1.0, 1.0));
@@ -534,9 +537,10 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendUniform {
 
 
 /// The ordinary type's key for the source's variant, and the height atlas's layout
-/// (#2149/#2661: fixed for a run, so one run specializes for one layout).
+/// (#2149/#2661: fixed for a run, so one run specializes for one layout); last, the contact
+/// shape is the torn edge ([`crate::nif_contact`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct NifSurfaceBlendKey(pub NifSurfaceKey, pub HeightLayout);
+pub struct NifSurfaceBlendKey(pub NifSurfaceKey, pub HeightLayout, pub bool);
 impl From<&NifSurfaceBlend> for NifSurfaceBlendKey {
     fn from(s: &NifSurfaceBlend) -> Self { Self::from(&s.colour) }
 }
@@ -574,7 +578,7 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendKey {
             shadow_both_sides: false,
             may_discard: crate::nif_material::may_discard(s.alpha_cut, s.holes)
                 || crate::nif_material::first_person_depth_cut_eligible(s.first_person, s.depth_write, s.refract),
-        }, s.mesh_terrain_layout)
+        }, s.mesh_terrain_layout, s.mesh_terrain.z == ContactShape::Edge.number())
     }
 }
 /// [design] Round 10a: the layer images and sampler representatives of one publication's
@@ -733,6 +737,7 @@ impl MaterialExtension for NifSurfaceBlend {
     fn specialize(pipeline: &MaterialExtensionPipeline, descriptor: &mut RenderPipelineDescriptor, layout: &MeshVertexBufferLayoutRef, key: MaterialExtensionKey<Self>) -> Result<(), SpecializedMeshPipelineError> {
         NifSurface::specialize(pipeline, descriptor, layout, MaterialExtensionKey::<NifSurface> { mesh_key: key.mesh_key, bind_group_data: key.bind_group_data.0 })?;
         blend_interface(descriptor, key.bind_group_data.1);
+        if key.bind_group_data.2 { contact_edge_opt_in(descriptor); }
         // The landscape takes no bounce light, and this surface is partly the landscape's.
         rtgi_volume_opt_out(descriptor);
         crate::nif_material::surface_weather_opt_in(descriptor);
@@ -751,6 +756,14 @@ fn blend_interface(descriptor: &mut RenderPipelineDescriptor, layout: HeightLayo
             fragment.shader_defs.push("MESH_TERRAIN_BLEND".into());
             fragment.shader_defs.extend(blend_shader_defs(layout));
         }
+    }
+}
+
+/// [design] The torn contact edge ([`crate::nif_contact`]): the blend's main pass only.
+fn contact_edge_opt_in(descriptor: &mut RenderPipelineDescriptor) {
+    let Some(fragment) = descriptor.fragment.as_mut() else { return };
+    if fragment.shader_defs.contains(&ShaderDefVal::from("MESH_TERRAIN_BLEND")) {
+        fragment.shader_defs.push(crate::nif_contact::CONTACT_EDGE_DEF.into());
     }
 }
 
