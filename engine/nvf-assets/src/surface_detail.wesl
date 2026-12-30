@@ -1,0 +1,117 @@
+// Surface detail (surface_detail.rs) [design]: a fine picture shared by all surfaces of one
+// kind (stone, wood, ...), laid out in metres over a shape's own pictures and faded out some
+// metres from the camera. Read only by nif_material.wesl's main pass with NVF_SURFACE_DETAIL.
+
+// surface_detail.rs `MAX_LAYERS`.
+const LAYERS: u32 = 15u;
+// surface_detail.rs `MAX_REGIONS`, `REGION_STEPS`.
+const REGIONS: u32 = 4u;
+const REGION_STEPS: f32 = 64.0;
+
+struct DetailLayer {
+    // x 1 / the picture's true size (game units), y strength of the colour, z of the normal,
+    // w of the smoothness.
+    strength: vec4<f32>,
+    // xy cosine and sine of the picture's turn.
+    turn: vec4<f32>,
+}
+
+struct DetailUniform {
+    // xy the camera distances between which the layer fades out, game units.
+    fade: vec4<f32>,
+    layers: array<DetailLayer, LAYERS>,
+}
+
+// The mesh view's bind group (vendored bevy_pbr mesh_view_bindings.rs
+// `NvfSurfaceDetailBindings`), in the layout only in a run with the layer.
+@group(0) @binding(62) var<uniform> detail: DetailUniform;
+@group(0) @binding(63) var detail_pictures: texture_2d_array<f32>;
+@group(0) @binding(64) var detail_sampler: sampler;
+
+// What the fragment's derivatives give, taken before anything can discard: of the texture
+// coordinates and of the position (a difference, so relative to the camera or not).
+struct DetailFootprint {
+    uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>,
+    p_dx: vec3<f32>,
+    p_dy: vec3<f32>,
+}
+
+struct DetailSurface {
+    // A factor on the linear base colour, 1 on average.
+    colour: f32,
+    normal: vec3<f32>,
+    roughness: f32,
+}
+
+// The layer (from 1, 0 none) at a texture coordinate, and in bit 4 its quarter turn
+// (surface_detail.rs `SurfaceDetail::lanes`): the whole surface's, or that of the last
+// rectangle the coordinate lies in.
+fn detail_slot(a: vec4<f32>, b: vec4<f32>, uv: vec2<f32>) -> u32 {
+    let cell = min(vec2<u32>(fract(uv) * REGION_STEPS), vec2(63u));
+    var slot = 0u;
+    for (var i = 0u; i < REGIONS; i += 1u) {
+        if b[i] >= 0.0 {
+            let r = u32(b[i]);
+            let first = vec2(r & 63u, (r >> 6u) & 63u);
+            let last = vec2((r >> 12u) & 63u, (r >> 18u) & 63u);
+            if all(cell >= first) && all(cell <= last) {
+                slot = i + 1u;
+            }
+        }
+    }
+    return ((u32(a.z) >> (4u * slot)) & 15u) | (((u32(a.w) >> slot) & 1u) << 4u);
+}
+
+// How much of the layer is left at a distance from the camera.
+fn detail_fade(distance: f32) -> f32 {
+    return 1.0 - smoothstep(detail.fade.x, detail.fade.y, distance);
+}
+
+// The surface with its layer. `a` and `b` are the surface's numbers, `scale` the scale the
+// shape is drawn at, `fade` the layer's share (above 0), `mip_scale` the view's texture bias
+// as a factor on the footprint.
+fn detail_surface(a: vec4<f32>, b: vec4<f32>, uv: vec2<f32>, footprint: DetailFootprint, scale: f32, fade: f32, mip_scale: f32, normal: vec3<f32>, roughness: f32) -> DetailSurface {
+    let slot = detail_slot(a, b, uv);
+    if (slot & 15u) == 0u {
+        return DetailSurface(1.0, normal, roughness);
+    }
+    let index = min((slot & 15u) - 1u, LAYERS - 1u);
+    let layer = detail.layers[index];
+    // A quarter turn more for a surface whose fibres run across its picture.
+    let turn = select(layer.turn.xy, vec2(-layer.turn.y, layer.turn.x), (slot & 16u) != 0u);
+    // The coordinate in repeats of the shared picture: units on the surface over its size.
+    let units = a.xy * scale * layer.strength.x;
+    let across = vec2(turn.x, -turn.y);
+    let down = vec2(turn.y, turn.x);
+    let at = uv * units;
+    let dx = footprint.uv_dx * units;
+    let dy = footprint.uv_dy * units;
+    let texel = textureSampleGrad(
+        detail_pictures,
+        detail_sampler,
+        vec2(dot(across, at), dot(down, at)),
+        index,
+        vec2(dot(across, dx), dot(down, dx)) * mip_scale,
+        vec2(dot(across, dy), dot(down, dy)) * mip_scale,
+    );
+    // -1 to 1, and 0 at the stored 128 exactly.
+    let d = (texel * 255.0 - 128.0) / 127.0;
+    // Smooth things in the surface's picture (a pane, a chrome strip) stay smooth.
+    let share = fade * smoothstep(0.2, 0.35, roughness);
+    // The surface's own two directions, along and down its picture, from how position and
+    // texture coordinate change across the screen; right on mirrored parts too, by the sign.
+    let turned = footprint.uv_dx.x * footprint.uv_dy.y - footprint.uv_dy.x * footprint.uv_dx.y;
+    let side = select(-1.0, 1.0, turned >= 0.0);
+    let along_raw = (footprint.p_dx * footprint.uv_dy.y - footprint.p_dy * footprint.uv_dx.y) * side;
+    let down_raw = (footprint.p_dy * footprint.uv_dx.x - footprint.p_dx * footprint.uv_dy.x) * side;
+    // The stored tilt (x in alpha, y in green, down the picture), turned back with the picture.
+    let tilt = (across * d.a + down * d.g) * layer.strength.z * share;
+    let along_dir = along_raw / max(length(along_raw), 1e-20);
+    let down_dir = down_raw / max(length(down_raw), 1e-20);
+    var out: DetailSurface;
+    out.colour = max(1.0 + d.r * layer.strength.y * share, 0.0);
+    out.normal = normalize(normal + along_dir * tilt.x + down_dir * tilt.y);
+    out.roughness = clamp(roughness - 0.5 * d.b * layer.strength.w * share, 0.0, 1.0);
+    return out;
+}

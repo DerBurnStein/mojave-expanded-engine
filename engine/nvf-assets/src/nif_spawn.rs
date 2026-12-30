@@ -2097,6 +2097,24 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         }
         material.extension.legacy = Some(legacy);
     }
+    // The fine picture shared by all surfaces of the shape's kind, by the resolved diffuse;
+    // asked for only in a run with the layer on (crate::surface_detail).
+    if let (Some(table), Some(t)) = (crate::surface_detail::table(), diffuse) {
+        let facts = crate::surface_detail::ShapeFacts {
+            unlit: props.unlit,
+            refracts: props.refraction.is_some(),
+            hair: props.hair,
+            skin: props.skin,
+            eye: props.eye,
+            skinned: props.skinned,
+            window: props.env.is_some_and(|e| e.window),
+            no_authored: props.no_authored,
+            alpha_mode,
+        };
+        if crate::surface_detail::takes_detail(&facts) {
+            material.extension.detail = table.for_surface(&textures.resolve(t), mesh);
+        }
+    }
     (material, missing)
 }
 

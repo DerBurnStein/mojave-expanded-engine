@@ -31,6 +31,7 @@ pub mod nif_data;
 pub mod nif_material;
 pub mod nif_spawn;
 pub mod picture_size;
+pub mod surface_detail;
 pub mod skin_curvature;
 pub mod tangents;
 pub mod terrain_macro;
