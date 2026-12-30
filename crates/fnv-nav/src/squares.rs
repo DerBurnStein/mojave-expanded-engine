@@ -16,10 +16,12 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 /// The lowest and the highest square (x, y) a triangle's bounds touch.
 pub(crate) type Bounds = [[i32; 2]; 2];
 
-/// A grid may have this many squares for each entry of its lists, and [`FEW`] more. A space
-/// with a few triangles far apart (broken data can lie millions of units out) keeps a list
-/// for each square that has any [engine choice].
-const SPARSE: u64 = 8;
+/// A grid may have this many squares for each entry of its lists, and [`FEW`] more, so its
+/// starts never take more room than the entries themselves: one piece of navmesh far outside
+/// a large worldspace would otherwise make a table of gigabytes. A space with a few triangles
+/// far apart (broken data can lie millions of units out) keeps a list for each square that
+/// has any [engine choice].
+const SPARSE: u64 = 1;
 const FEW: u64 = 4096;
 
 /// The squares of a triangle with these corners.
@@ -295,6 +297,25 @@ mod tests {
         let s = first(2, |t| Some([far[t as usize]; 2]));
         assert!(s.built.start.is_empty());
         assert_eq!((s.get(0, 0), s.get(19_000, 19_000)), (&[0][..], &[1][..]));
+    }
+
+    #[test]
+    fn a_stray_piece_far_outside_makes_no_large_table() {
+        // A full block of 100 by 100 squares with two triangles in each, and one triangle at `x`.
+        let block = 2 * 100 * 100u32;
+        let with_stray = |x: i32| {
+            let of = move |t: u32| if t < block { [[(t / 2 % 100) as i32, (t / 200) as i32]; 2] } else { [[x, 99]; 2] };
+            (first(block as usize + 1, move |t| Some(of(t))), plain(&(0..=block).map(|t| Some(of(t))).collect::<Vec<_>>()))
+        };
+        for x in [100, 150, 500, 1_000, 1_000_000] {
+            let (s, m) = with_stray(x);
+            let table = s.built.start.len();
+            assert!(table <= block as usize + 1 + FEW as usize + 1, "{table} starts with a stray piece at {x}");
+            // The whole block near by still gets its table, and the lists are right either way.
+            assert_eq!(table > 0, x <= 150, "stray piece at {x}");
+            same(&s, &m, -2..102);
+            assert_eq!(s.get(x, 99), [block]);
+        }
     }
 
     #[test]
