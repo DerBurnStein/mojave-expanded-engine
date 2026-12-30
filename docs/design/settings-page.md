@@ -243,8 +243,8 @@ table above, added rows include #1966's `quality`, the overhaul's `menu-font` (#
 `authored-materials` and `authored-reflections` (Graphics › Detail and Distance, the second
 right after the first; the second a list since #6035), #6151's `screen-space-reflections` (right after
 `authored-reflections`, experimental, off in every preset, read at the next start; its
-`screen-space-reflections-reach` right after it; then `surface-detail`, experimental, off in
-every preset, read at the next start; `water-reflections` relabelled Water reflections,
+`screen-space-reflections-reach` right after it; then `surface-detail` and
+`surface-by-place`, both experimental, off in every preset, read at the next start; `water-reflections` relabelled Water reflections,
 its key unchanged), #2701's `full-detail` and #3014's `distant-objects` (Graphics › Detail
 and Distance, after `distant-lod`), #3013's `distant-lights` (Detail and Distance, the last
 row), #3569's `difficulty-player-damage`, `difficulty-npc-damage` and `difficulty-kill-xp`

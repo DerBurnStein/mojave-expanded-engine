@@ -77,6 +77,9 @@
 //! - **Fine surface detail** (`surface-detail`, off in every preset): close to the camera a
 //!   shared fine picture by kind of surface lies over a shape's own (nvf_assets
 //!   `surface_detail.rs`; docs/design/graphics-enhanced.md §3.30).
+//! - **Seamless roads and rocks** (`surface-by-place`, off in every preset): listed surfaces
+//!   are laid by where they are in the world, not by each model's coordinates (nvf_assets
+//!   `surface_place.rs`, surface_by_place.rs; docs/design/graphics-enhanced.md §3.31).
 //! - **Distant lights** (`distant-lights`, off in both presets): at night, placed lights in
 //!   the cells beyond the loaded ones show as small glows (distant_lights.rs, #3013).
 //!
@@ -289,6 +292,10 @@ pub struct Graphics {
     /// `surface_detail`; graphics-enhanced.md §3.30; off in every preset, fixed at the start:
     /// main.rs) [design].
     pub surface_detail: bool,
+    /// Listed surfaces laid by where they are in the world (surface_by_place.rs, nvf_assets
+    /// `surface_place`; graphics-enhanced.md §3.31; off in every preset, fixed at the start:
+    /// main.rs) [design].
+    pub surface_by_place: bool,
     /// One bounce of screen-space indirect light (ssgi.rs; off in both presets; a live
     /// switch; `NVF_SSGI=1`/`0`/`debug` overrides it in a build with the developer aids)
     /// [design, #3827].
@@ -359,7 +366,7 @@ impl Reflections {
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object, cloud-level, reflection and bounce-look choices
 /// that are not vanilla's, in the order of [`Graphics::describe`].
-pub const KEYS: [&str; 45] = [
+pub const KEYS: [&str; 46] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -398,6 +405,7 @@ pub const KEYS: [&str; 45] = [
     "ssgi",
     "screen-space-reflections",
     "surface-detail",
+    "surface-by-place",
     "distant-lights",
     "authored-reflections-scene",
     "rt-bounce-light",
@@ -495,6 +503,7 @@ impl Graphics {
             face_normals: false,
             // Off in every preset: an addition of our own [design].
             surface_detail: false,
+            surface_by_place: false,
             ssgi: false,
             // Off in every preset: an experiment of our own [design, #6151; the fork owner's
             // decision, 2026-12-12].
@@ -562,6 +571,7 @@ impl Graphics {
             "subsurface-scattering" => &mut self.subsurface_scattering,
             "face-normals" => &mut self.face_normals,
             "surface-detail" => &mut self.surface_detail,
+            "surface-by-place" => &mut self.surface_by_place,
             "ssgi" => &mut self.ssgi,
             crate::surface_buffer::reflect::KEY => &mut self.screen_space_reflections,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
@@ -671,6 +681,7 @@ impl Graphics {
             (self.ssgi, "screen-space global illumination"),
             (self.screen_space_reflections, "screen-space reflections on authored materials"),
             (self.surface_detail, "fine surface detail"),
+            (self.surface_by_place, "seamless roads and rocks"),
             (self.distant_lights, "distant lights"),
             (self.rt_bounce_light, "ray-traced bounce light"),
             (self.rt_bounce_light && self.rt_bounce_outdoors, "ray-traced bounce light outdoors"),
@@ -2800,6 +2811,17 @@ mod tests {
         assert_eq!(on.describe(), "light glow, fine surface detail");
         let mut g = Graphics::preset(Preset::Vanilla);
         *g.switch("surface-detail").expect("settings key") = true;
+        assert_eq!(g, on);
+    }
+
+    #[test]
+    fn surfaces_by_place_are_off_in_both_looks_and_have_their_own_key() {
+        assert!(!Graphics::preset(Preset::Vanilla).surface_by_place && !Graphics::preset(Preset::Enhanced).surface_by_place);
+        let on = Graphics::only(&["surface-by-place".into()]).expect("surface-by-place");
+        assert!(on.surface_by_place && !on.surface_detail);
+        assert_eq!(on.describe(), "light glow, seamless roads and rocks");
+        let mut g = Graphics::preset(Preset::Vanilla);
+        *g.switch("surface-by-place").expect("settings key") = true;
         assert_eq!(g, on);
     }
 

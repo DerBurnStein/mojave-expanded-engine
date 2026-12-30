@@ -12,8 +12,9 @@
 //! - `kinds.txt`: a line for each kind (at most [`MAX_KINDS`]): its name, its colour picture,
 //!   its relief picture, the width of both in game units (one of [`SIZES`]), then `name=value`
 //!   fields: `sides=top` or `sides=three` (the default); `shift=cell,border` in units and
-//!   `mirror=1` ([`Shift`]); `patches=strength,units` ([`Kind::shade`]); `height=units`, the
-//!   depth from black to white. A name not known is noted and skipped.
+//!   `mirror=1` ([`Shift`]); `patches=strength,units` ([`Kind::shade`]); `rise=from,span`
+//!   ([`Kind::rise`]); `height=units`, the depth from black to white. A name not known is noted
+//!   and skipped.
 //! - `surfaces.txt`: a line for each surface: the diffuse texture's path, its kind, then if
 //!   wanted `tint=r,g,b` (factors on the colour, 0 to 1.99).
 //! - the pictures: DDS, all colours of one size and format, all reliefs of one, BC7 with their
@@ -110,6 +111,8 @@ pub struct Kind {
     pub shade: Option<(f32, f32)>,
     /// The height's depth from black to white, game units; 0 without one.
     pub depth: f32,
+    /// The height (0 to 1) from which corners rise, and the span to the highest. Not drawn yet.
+    pub rise: Option<(f32, f32)>,
 }
 
 /// The tag of an instance of kind `kind` (from 1), tinted by `tint`.
@@ -158,12 +161,13 @@ impl PlaceTable {
     }
 
     fn uniform(&self) -> PlaceUniform {
-        let mut out = PlaceUniform::default();
+        let mut out = PlaceUniform { height: HEIGHT, ..default() };
         for (slot, kind) in out.kinds.iter_mut().zip(&self.kinds) {
             let units = kind.units as f32;
             slot.size = Vec4::new(units, 1.0 / units, f32::from(u8::from(kind.three_sides)), kind.depth);
             slot.shift = kind.shift.map_or(Vec4::ZERO, |s| Vec4::new(s.cell, s.border, f32::from(u8::from(s.mirror)), 0.0));
-            slot.shade = kind.shade.map_or(Vec4::ZERO, |(strength, width)| Vec4::new(strength, width, 0.0, 0.0));
+            let ((strength, width), (from, per_height)) = (kind.shade.unwrap_or_default(), kind.rise.map_or((0.0, 0.0), |(from, span)| (from, 1.0 / span)));
+            slot.shade = Vec4::new(strength, width, from, per_height);
         }
         out
     }
@@ -189,7 +193,7 @@ fn parse_kind(line: &str, note: &mut impl FnMut(String)) -> Result<Kind, String>
     let relief = fields.next().ok_or("no relief picture")?.to_string();
     let size = fields.next().ok_or("no size in units")?;
     let units = size.parse().ok().filter(|u| SIZES.contains(u)).ok_or_else(|| format!("a size of `{size}` units; it must be one of {SIZES:?}"))?;
-    let mut kind = Kind { name, colour, relief, units, three_sides: true, shift: None, shade: None, depth: 0.0 };
+    let mut kind = Kind { name, colour, relief, units, three_sides: true, shift: None, shade: None, depth: 0.0, rise: None };
     let mut mirror = false;
     for field in fields {
         let (name, value) = field.split_once('=').map_or((field, ""), |(n, v)| (n.trim(), v.trim()));
@@ -218,6 +222,13 @@ fn parse_kind(line: &str, note: &mut impl FnMut(String)) -> Result<Kind, String>
                     return Err(format!("`{field}`: 0 to 1024 units"));
                 }
                 kind.depth = depth;
+            }
+            ("rise", _) => {
+                let [from, span] = numbers(field, value)?;
+                if !(0.0..1.0).contains(&from) || !(0.01..=1.0).contains(&span) {
+                    return Err(format!("`{field}`: a height of 0 to 1 and a span of 0.01 to 1"));
+                }
+                kind.rise = Some((from, span));
             }
             // Agreed on in the format and not drawn.
             ("second", _) => note(format!("`{name}` is not drawn yet")),
@@ -415,14 +426,20 @@ struct KindUniform {
     size: Vec4,
     /// x a patch's cell, y its border, z 1 where half of the patches are turned.
     shift: Vec4,
-    /// x the strength of the lighter and darker areas, y their width.
+    /// x the strength of the lighter and darker areas, y their width, z the height corners rise
+    /// from, w 1 / the span to the highest.
     shade: Vec4,
 }
+
+/// For corners moved by height, which is not built yet [design]: the distances it fades between (20
+/// and 40 m), and the most a corner moves on a steep face and on one that can be stood on, game
+/// units.
+const HEIGHT: Vec4 = Vec4::new(1400.0, 2800.0, 20.0, 4.0);
 
 /// `surface_place.wesl` `PlaceUniform`: the same fields in the same order.
 #[derive(Clone, Copy, Default, ShaderType)]
 struct PlaceUniform {
-    /// Kept for the distances a height fades between.
+    /// [`HEIGHT`].
     height: Vec4,
     kinds: [KindUniform; MAX_KINDS],
 }
@@ -501,7 +518,7 @@ fn make_bindings(mut commands: Commands, device: Res<RenderDevice>, queue: Res<R
 pub(crate) mod tests {
     use super::*;
 
-    const KINDS: &str = "# made up\nasphalt\ta_c.dds\ta_r.dds\t512\tsides=top\tpatches=0.25,2048\theight=1.5\nrock\tr_c.dds\tr_r.dds\t1024\tmirror=1\tshift=512,64\tshine=3\tsecond=2048,0.5\n";
+    const KINDS: &str = "# made up\nasphalt\ta_c.dds\ta_r.dds\t512\tsides=top\tpatches=0.25,2048\theight=1.5\nrock\tr_c.dds\tr_r.dds\t1024\tmirror=1\tshift=512,64\trise=0.32,0.55\tshine=3\tsecond=2048,0.5\n";
 
     fn rock() -> Kind {
         parse_kinds(KINDS, &mut Vec::new()).remove(1)
@@ -520,12 +537,13 @@ pub(crate) mod tests {
         assert_eq!((kinds[1].units, kinds[1].three_sides), (1024, true));
         assert_eq!((kinds[0].shift, kinds[0].shade, kinds[0].depth), (None, Some((0.25, 2048.0)), 1.5));
         assert_eq!((kinds[1].shift, kinds[1].shade, kinds[1].depth), (Some(Shift { cell: 512.0, border: 64.0, mirror: true }), None, 0.0));
+        assert_eq!((kinds[0].rise, kinds[1].rise), (None, Some((0.32, 0.55))));
         assert_eq!(notes, ["kinds.txt line 3: `shine=3` is not known", "kinds.txt line 3: `second` is not drawn yet"]);
     }
 
     #[test]
     fn a_field_that_cannot_be_drawn_refuses_the_kind() {
-        for field in ["shift=512", "shift=512.5,64", "shift=32,8", "shift=512,0", "shift=512,200", "patches=2,2048", "patches=0.2,10", "patches=x,2048", "height=-1", "height=nan", "mirror"] {
+        for field in ["shift=512", "shift=512.5,64", "shift=32,8", "shift=512,0", "shift=512,200", "patches=2,2048", "patches=0.2,10", "patches=x,2048", "height=-1", "height=nan", "rise=0.3", "rise=0.3,0", "rise=1,0.5", "mirror"] {
             let mut notes = Vec::new();
             let kinds = parse_kinds(&format!("rock\tc.dds\tr.dds\t512\t{field}\n"), &mut notes);
             assert_eq!(notes.len(), 1, "{field}: {notes:?}");

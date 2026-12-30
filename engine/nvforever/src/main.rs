@@ -364,6 +364,7 @@ mod sss;
 mod ssgi;
 // The thin surface buffer (#6151), slice S1: plumbing behind a developer aid.
 mod surface_buffer;
+mod surface_by_place;
 mod taa;
 mod fg_presenter;
 mod ffx_api;
@@ -1803,6 +1804,22 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             }
         }
         Some(Err(why)) => warn!("fine surface detail: off: {why}"),
+    });
+    // Surfaces laid by place (graphics-enhanced.md §3.31), as the row above; what never moves is
+    // marked for it as it is spawned, in a run with it on alone.
+    let surface_by_place = settings::surface_by_place_after_ini(graphics.surface_by_place, start_given.as_ref()).then(|| nvf_assets::surface_place::start(&game));
+    if matches!(surface_by_place, Some(Ok(_))) {
+        app.add_plugins(surface_by_place::SurfaceByPlacePlugin);
+    }
+    app.add_systems(Startup, move || match &surface_by_place {
+        None => info!("surfaces by place: off"),
+        Some(Ok(notes)) => {
+            info!("surfaces by place: on ({})", nvf_assets::surface_place::describe());
+            for note in notes {
+                warn!("surfaces by place: {note}");
+            }
+        }
+        Some(Err(why)) => warn!("surfaces by place: off: {why}"),
     });
     // The Texture size row (#3780), before any texture is loaded: read once at the start.
     let mip_skip = texture_size::wanted(start_given.is_some());

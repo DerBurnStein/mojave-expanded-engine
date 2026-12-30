@@ -1043,7 +1043,8 @@ A third, each part marked `NVForever surfaces by place`, for nvf-assets' `surfac
 
 - `src/render/mesh_view_bindings.rs`: as the surface detail above, the resource
   `NvfSurfacePlaceBindings` (a uniform buffer, two 2D array textures, a sampler), the switch
-  `set_nvf_surface_place` and bindings 65-68; 69 is kept free for a height array.
+  `set_nvf_surface_place` and bindings 65-68 (all but the reliefs for the vertex stage too);
+  69 is kept for the player's eye, for corners moved by height, which is not built.
 - `src/render/forward_io.wesl` and `mesh.wesl`: under the shader definition `NVF_SURFACE_PLACE`,
   which nif_material.rs gives the pipelines of such surfaces in such a run, the vertex stage hands
   over `from_eye` (location 8): the surface's place from the eye, both places subtracted before

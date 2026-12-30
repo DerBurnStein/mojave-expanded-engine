@@ -344,7 +344,7 @@ pub fn nvf_surface_detail_layout_entries(on: bool) -> Vec<(u32, BindGroupLayoutE
 /// NVForever surfaces by place (2026-12-30, engine/vendor/README.md): the shared repeating
 /// pictures of nvf-assets `surface_place.rs`, the same for every view: bindings 65 (uniform),
 /// 66 and 67 (filterable float 2D arrays: colours and reliefs) and 68 (filtering sampler); 69 is
-/// kept for a height array. As [`NvfSurfaceDetailBindings`], in every mesh view layout of a run
+/// kept for the player's eye, for corners moved by the height in the colours' alpha. As [`NvfSurfaceDetailBindings`], in every mesh view layout of a run
 /// that asked for them ([`set_nvf_surface_place`]) and in none otherwise.
 #[derive(Resource, Clone)]
 pub struct NvfSurfacePlaceBindings {
@@ -368,20 +368,19 @@ pub fn nvf_surface_place() -> bool {
 }
 
 /// NVForever surfaces by place: the mesh view layout's entries (binding, entry) with the
-/// bindings `on`: 65-68, else none. Fragment stage only.
+/// bindings `on`: 65-68, else none. The reliefs for the fragment stage only, the others for the
+/// vertex stage too, which can ask for a surface's height with them.
 pub fn nvf_surface_place_layout_entries(on: bool) -> Vec<(u32, BindGroupLayoutEntryBuilder)> {
     if !on {
         return Vec::new();
     }
-    let pictures = || {
-        texture_2d_array(TextureSampleType::Float { filterable: true })
-            .visibility(ShaderStages::FRAGMENT)
-    };
+    let pictures = || texture_2d_array(TextureSampleType::Float { filterable: true });
+    let both = ShaderStages::VERTEX_FRAGMENT;
     vec![
-        (65, uniform_buffer_sized(false, None).visibility(ShaderStages::FRAGMENT)),
-        (66, pictures()),
-        (67, pictures()),
-        (68, sampler(SamplerBindingType::Filtering).visibility(ShaderStages::FRAGMENT)),
+        (65, uniform_buffer_sized(false, None).visibility(both)),
+        (66, pictures().visibility(both)),
+        (67, pictures().visibility(ShaderStages::FRAGMENT)),
+        (68, sampler(SamplerBindingType::Filtering).visibility(both)),
     ]
 }
 

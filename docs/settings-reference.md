@@ -2510,6 +2510,23 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - More: docs/design/graphics-enhanced.md §3.30
 - Registered in `engine/nvforever/src/platform_rows.rs`
 
+### `surface-by-place`: Seamless roads and rocks (experimental)
+
+- On the page: On: roads and rocks a mod lists show one surface that runs on from piece to
+  piece, with no seams between them. Needs a mod with such surfaces. Takes effect at the next
+  start. Not in the original.
+- In full: Every road piece and rock carries its own cut of a picture, so where two meet the
+  picture jumps. On: a listed surface shows a repeating picture that is laid by where it is in the
+  world, roads from above and rocks from three sides, so it runs on through the joint however
+  each piece is turned. What a mod draws on top (lines, stains, a frayed edge) stays where the
+  model has it. A mod brings the pictures and the list of surfaces (`textures\pbr\place\`);
+  without one the row does nothing and the log says why. Only on things that never move: doors,
+  vehicles and loose things keep their own picture. Read at the start. Off by default and in
+  every preset. `NVF_SURFACE_BY_PLACE=1` or `0`, set when the game starts, goes over the row.
+- Command-line switches: `--graphics-only`
+- More: docs/design/graphics-enhanced.md §3.31
+- Registered in `engine/nvforever/src/platform_rows.rs`
+
 ### `terrain-height-blend`: Terrain height blending
 
 - On the page: On: where ground textures meet, the new one shows through its brighter stones

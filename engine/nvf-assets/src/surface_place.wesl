@@ -33,19 +33,21 @@ struct PlaceKind {
     // x the width of a patch's cell (whole units, 0 for no patches), y of the border between
     // two, z 1 where half of the patches are turned left to right.
     shift: vec4<f32>,
-    // x how strong the light and dark areas are, y their width (whole units).
+    // x how strong the light and dark areas are, y their width (whole units). zw kept for corners
+    // moved by height: the height they start to rise from, and 1 / the span to the highest.
     shade: vec4<f32>,
 }
 
 struct PlaceUniform {
-    // Kept for the distances a height fades between.
+    // Kept for corners moved by height: xy the distances it fades between, z the most a steep
+    // face's move, w a flat one's (surface_place.rs `HEIGHT`).
     height: vec4<f32>,
     kinds: array<PlaceKind, KINDS>,
 }
 
 // The mesh view's bind group (vendored bevy_pbr mesh_view_bindings.rs
-// `NvfSurfacePlaceBindings`), in the layout only in a run with the setting. 69 is kept for a
-// height picture.
+// `NvfSurfacePlaceBindings`), in the layout only in a run with the setting. 69 is kept for the
+// player's eye.
 @group(0) @binding(65) var<uniform> place: PlaceUniform;
 @group(0) @binding(66) var place_colours: texture_2d_array<f32>;
 @group(0) @binding(67) var place_reliefs: texture_2d_array<f32>;
