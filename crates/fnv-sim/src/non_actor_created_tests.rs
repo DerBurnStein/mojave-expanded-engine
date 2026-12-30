@@ -73,3 +73,61 @@ fn a_removed_created_reference_frees_its_number() {
     assert_eq!((s.base, s.count, s.pos), (other, 1, [2.0; 3]));
     assert!(!w.default_open(id), "nothing of the old one is left");
 }
+
+/// The created actors kept apart are those a walk over everything created finds, whatever
+/// is made, touched, taken, retired, removed, numbered again or restored.
+#[test]
+fn the_actors_kept_apart_are_those_among_all_created() {
+    let mut forms = FormStore::default();
+    let bases = [(FormId(0x0001_0001), *b"MISC"), (FormId(0x0001_0002), *b"NPC_"), (FormId(0x0001_0003), *b"CREA"), (FormId(0x0001_0004), *b"LVLN"), (FormId(0x0001_0005), *b"WEAP")];
+    for (id, sig) in bases {
+        forms.sigs.insert(id, sig);
+    }
+    let placed = RefTable::default();
+    let mut w = World::new(&forms, &placed, SimConfig::default());
+    let same = |w: &World, step: u32| {
+        let actor = |s: &RefState| matches!(forms.sig(s.base).as_ref(), Some(b"NPC_" | b"CREA" | b"LVLN" | b"LVLC"));
+        let walked: Vec<_> = w.created().filter(|(_, s)| actor(s)).map(|(id, s)| (id, s.base, s.deleted())).collect();
+        let kept: Vec<_> = w.actor_created().map(|(id, s)| (id, s.base, s.deleted())).collect();
+        assert_eq!(kept, walked, "step {step}");
+        assert_eq!(kept.len() + w.non_actor_created().count(), w.created().count(), "step {step}: each in one of the two");
+        walked.len()
+    };
+    let mut seed = 7u32;
+    let mut roll = |n: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as usize % n
+    };
+    let (mut ids, mut most) = (Vec::new(), 0);
+    for step in 0..2_000 {
+        let some = |roll: &mut dyn FnMut(usize) -> usize, ids: &[FormId]| (!ids.is_empty()).then(|| ids[roll(ids.len())]);
+        match roll(8) {
+            0..=2 => ids.push(w.place(bases[roll(bases.len())].0, None, [0.0; 3], [0.0; 3], 1).unwrap()),
+            3 => {
+                if let Some(s) = some(&mut roll, &ids).and_then(|id| w.get(id).ok()) {
+                    s.pos[0] += 1.0;
+                }
+            }
+            4 => {
+                if let Some(id) = some(&mut roll, &ids) {
+                    let _ = w.set_deleted(id, true);
+                }
+            }
+            5 => {
+                if let Some(id) = some(&mut roll, &ids) {
+                    w.retire_deleted(id);
+                }
+            }
+            // Its number is another's afterwards, of any kind.
+            6 => {
+                if let Some(id) = some(&mut roll, &ids).filter(|&id| w.remove_created(id)) {
+                    w.place_as(id, bases[roll(bases.len())].0, None, [1.0; 3], [0.0; 3]).unwrap();
+                }
+            }
+            _ if step % 50 == 0 => w = World::restore(&forms, &placed, &w.snapshot()).unwrap(),
+            _ => {}
+        }
+        most = most.max(same(&w, step));
+    }
+    assert!(most > 50, "{most} actors at most");
+}

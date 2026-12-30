@@ -849,6 +849,9 @@ pub struct World<'a> {
     /// currently present in `self.refs`, so `dropped::sync_drawn` iterates O(non-actor drops)
     /// instead of scanning thousands of dynamic actors [design].
     non_actor_created: std::collections::BTreeSet<FormId>,
+    /// The others: dynamic references of an actor base, so what looks for created actors
+    /// every frame does not go over every dropped item [design].
+    actor_created: std::collections::BTreeSet<FormId>,
     next_dynamic: u32,
     rng: ChaCha8Rng,
     /// Co-op replication: the references whose state was reached for writing
@@ -917,6 +920,7 @@ impl<'a> World<'a> {
             created_epoch: serial,
             non_actor_created_gen: 1,
             non_actor_created: std::collections::BTreeSet::new(),
+            actor_created: std::collections::BTreeSet::new(),
             next_dynamic: FormId::FIRST_DYNAMIC.0,
             rng: ChaCha8Rng::seed_from_u64(cfg.seed),
             touched: None,
@@ -1017,6 +1021,12 @@ impl<'a> World<'a> {
         self.non_actor_created.iter().filter_map(|&id| self.refs.get(&id).map(|s| (id, s)))
     }
 
+    /// Dynamic references of an actor base (NPC_, CREA or a leveled list of them), taken
+    /// ones included, in FormID order: [`World::created`]'s without the items.
+    pub fn actor_created(&self) -> impl Iterator<Item = (FormId, &RefState)> {
+        self.actor_created.iter().filter_map(|&id| self.refs.get(&id).map(|s| (id, s)))
+    }
+
     #[inline]
     fn is_actor_sig(&self, base: FormId) -> bool {
         self.forms.sig(base).is_some_and(|s| matches!(&s, b"NPC_" | b"CREA" | b"LVLN" | b"LVLC"))
@@ -1026,6 +1036,11 @@ impl<'a> World<'a> {
     fn note_dynamic_touch(&mut self, id: FormId, base: Option<FormId>) {
         if id >= FormId::FIRST_DYNAMIC {
             let is_actor = base.is_some_and(|b| self.is_actor_sig(b));
+            if is_actor {
+                self.actor_created.insert(id);
+            } else if base.is_some() || !self.refs.contains_key(&id) {
+                self.actor_created.remove(&id);
+            }
             if !is_actor {
                 self.non_actor_created_gen = self.non_actor_created_gen.wrapping_add(1);
                 if self.refs.contains_key(&id) || base.is_some() {
@@ -3767,7 +3782,9 @@ impl<'a> World<'a> {
         w.refs = s.refs.iter().map(|(&k, v)| (k, v.clone())).collect();
         w.sorted_refs = s.refs.keys().copied().collect();
         for (&id, r) in s.refs.range(FormId::FIRST_DYNAMIC..) {
-            if !w.is_actor_sig(r.base) {
+            if w.is_actor_sig(r.base) {
+                w.actor_created.insert(id);
+            } else {
                 w.non_actor_created.insert(id);
             }
         }
