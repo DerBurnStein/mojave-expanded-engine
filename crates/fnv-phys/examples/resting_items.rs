@@ -111,6 +111,15 @@ fn resting(n: usize, one: &[CollisionObject]) -> (PhysWorld, f64, f64) {
     (w, add, ms(t))
 }
 
+/// As [`resting`], after some steps: only a step moves the sleepers out of the awake set.
+fn settled(n: usize, one: &[CollisionObject]) -> PhysWorld {
+    let (mut w, ..) = resting(n, one);
+    for _ in 0..30 {
+        w.step();
+    }
+    w
+}
+
 fn lying_still() {
     println!("items asleep; ms, the middle of 60 tries where repeated");
     println!("{:>7} {:>9} {:>11} {:>8} {:>10} {:>12} {:>12} {:>12} {:>12} {:>7}", "items", "add all", "first query", "step", "look", "look+track", "query 1 mvd", "step 1 mvd", "KB an item", "awake");
@@ -121,6 +130,7 @@ fn lying_still() {
         for _ in 0..30 {
             w.step();
         }
+        let awake = (0..n).filter(|&i| w.ref_bodies(FIRST + i as u32).first().is_some_and(|b| !b.sleeping)).count();
         let kept = LIVE.load(Relaxed).saturating_sub(before);
         let step = median((0..60).map(|_| { let t = Instant::now(); w.step(); ms(t) }).collect());
         let ids: Vec<u32> = (0..n).map(|i| FIRST + i as u32).collect();
@@ -176,7 +186,6 @@ fn lying_still() {
         } else {
             median((0..60).map(|_| { w.lift_ref(ids[0], 0.5); let t = Instant::now(); w.step(); ms(t) }).collect())
         };
-        let awake = ids.iter().filter(|&&id| w.ref_bodies(id).first().is_some_and(|b| !b.sleeping)).count();
         println!("{n:>7} {add:>9.2} {first:>11.2} {step:>8.3} {look:>10.3} {track:>12.3} {query:>12.3} {one_awake:>12.3} {:>12.2} {awake:>7}", if n == 0 { 0.0 } else { kept as f64 / 1024.0 / n as f64 });
     }
 }
@@ -186,7 +195,7 @@ fn adding() {
     println!("{:>9} {:>7} {:>14} {:>12} {:>16}", "there", "added", "one by one", "each", "together, 1 query");
     let one = [item()];
     for (there, n) in [(0usize, 500usize), (0, 1_000), (0, 2_000), (0, 4_000), (5_000, 500), (20_000, 500)] {
-        let (mut w, ..) = resting(there, &one);
+        let mut w = settled(there, &one);
         let t = Instant::now();
         for i in there..there + n {
             let p = pose(i);
@@ -194,7 +203,7 @@ fn adding() {
             look_under(&mut w, p.form_id, p.position);
         }
         let single = ms(t);
-        let (mut w, ..) = resting(there, &one);
+        let mut w = settled(there, &one);
         let t = Instant::now();
         for i in there..there + n {
             w.add_ref(&pose(i), &one);
@@ -237,7 +246,12 @@ fn far_out() {
 }
 
 fn main() {
-    lying_still();
-    adding();
-    far_out();
+    let only = std::env::args().nth(1).unwrap_or_default();
+    if only != "far" {
+        lying_still();
+        adding();
+    }
+    if only != "items" {
+        far_out();
+    }
 }
