@@ -2117,6 +2117,47 @@ pub const HAIR_DEPTH_CUT: f32 = 0.25;
 /// above it, so a cut above 0.85 would leave those hairs no solid part at all].
 pub const HAIR_MODEL_CUT: f32 = 0.8;
 
+/// The cut of the core on a hair texture made of strands ([`hair_core_cut`]), half way between
+/// clear and opaque as [`BLENDED_CUTOUT_CUT`] [engineering choice].
+pub const HAIR_STRAND_CUT: f32 = 0.5;
+
+/// Most of a hair texture that may lie between the two cuts for it to be made of strands: that
+/// band is what the lower cut makes solid. With strands it is their edges alone; shaved sides,
+/// stubble and a combed-over scalp are whole areas of it [observed: 0.4 to 6.5 % of the game's
+/// textures of full hair, 7.7 to 20 % of `hairbalding.dds`, `hairchildmshort01.dds`,
+/// `hairraider01.dds` and `haircombover.dds`; the limit is an engineering choice between them].
+pub const HAIR_STRAND_BAND: f32 = 0.07;
+
+/// The environment variable of the wider core ([`wider_hair_core`]).
+pub const HAIR_CORE_ENV: &str = "NVF_HAIR_CORE";
+
+/// Whether hair made of strands takes the wider core (`NVF_HAIR_CORE=1`, read once; off by
+/// default until its look is settled).
+pub fn wider_hair_core() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var(HAIR_CORE_ENV).is_ok_and(|v| v.trim() == "1");
+        if on {
+            info!("hair: a solid core from alpha {HAIR_STRAND_CUT} on textures made of strands ({HAIR_CORE_ENV}=1)");
+        }
+        on
+    })
+}
+
+/// The alpha from which a hair model's shape is solid: [`HAIR_MODEL_CUT`], and with the wider
+/// core (`wider`, [`wider_hair_core`]) [`HAIR_STRAND_CUT`] on a texture made of strands
+/// (`strands`, `texture::WorkerTextures::hair_is_strands`, asked only then). A free strand a pixel
+/// or two wide is all edge: with the high cut it is in the blended layer alone, without depth or
+/// motion, where the upscaler gives up its hold on thin things (docs/spec-notes/nif.md §6). Shaved
+/// sides and stubble keep the high cut [design].
+pub fn hair_core_cut(wider: bool, strands: impl FnOnce() -> bool) -> f32 {
+    if wider && strands() {
+        HAIR_STRAND_CUT
+    } else {
+        HAIR_MODEL_CUT
+    }
+}
+
 /// Make a hair model's shape the solid core of the hair: a cut-out at [`HAIR_MODEL_CUT`]
 /// in place of the blend its NiAlphaProperty asks for (docs/spec-notes/nif.md §6). The
 /// fainter texels are drawn by a second, blended draw of the shape
@@ -2129,10 +2170,15 @@ pub const HAIR_MODEL_CUT: f32 = 0.8;
 /// thin. A cut-out draws in the opaque passes, so it hides what lies behind it whatever
 /// the order of the blended shapes, and it casts a shadow.
 pub fn hair_model_cut_out(material: &mut NifMaterial) {
+    hair_model_cut_out_at(material, HAIR_MODEL_CUT);
+}
+
+/// [`hair_model_cut_out`] with the core solid from the alpha `cut` ([`hair_core_cut`]).
+pub fn hair_model_cut_out_at(material: &mut NifMaterial, cut: f32) {
     if !matches!(material.base.alpha_mode, AlphaMode::Blend) || material.extension.refract {
         return;
     }
-    material.base.alpha_mode = AlphaMode::Mask(HAIR_MODEL_CUT);
+    material.base.alpha_mode = AlphaMode::Mask(cut);
     material.extension.alpha_cut = 0.0;
     material.extension.depth_write = false;
 }
@@ -3342,6 +3388,22 @@ mod tests {
         hair_model_cut_out(&mut masked);
         assert_eq!(masked.base.alpha_mode, AlphaMode::Mask(0.7));
         assert!(hair_model_layer(&masked).is_none());
+    }
+
+    /// The core begins lower only when it is asked to and only on strands, whose texture is not
+    /// read otherwise; a cut-out's own cut stays.
+    #[test]
+    fn hair_made_of_strands_can_have_a_wider_core() {
+        assert_eq!(hair_core_cut(false, || panic!("the texture is not asked")), HAIR_MODEL_CUT);
+        assert_eq!(hair_core_cut(true, || false), HAIR_MODEL_CUT, "shaved sides, stubble");
+        assert_eq!(hair_core_cut(true, || true), HAIR_STRAND_CUT);
+        let hair = Props { hair: true, alpha: Some((4333, 0)), ..Default::default() };
+        let (mut m, _) = shape_material_with(&hair, &mut triangle(), &mut NoTextures, Tangents::Generate);
+        hair_model_cut_out_at(&mut m, HAIR_STRAND_CUT);
+        assert_eq!(m.base.alpha_mode, AlphaMode::Mask(HAIR_STRAND_CUT));
+        assert!(!crate::nif_material::see_through(&m), "it casts a shadow");
+        hair_model_cut_out(&mut m);
+        assert_eq!(m.base.alpha_mode, AlphaMode::Mask(HAIR_STRAND_CUT), "a cut-out already");
     }
 
     /// Texture-set lists for the environment-map tests.

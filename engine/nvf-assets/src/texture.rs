@@ -242,6 +242,9 @@ pub struct WorkerTextures {
     /// Whether a texture's alpha is a cut-out mask, by resolved path
     /// ([`Self::alpha_is_mask`]).
     masks: Mutex<HashMap<String, bool>>,
+    /// Whether a hair texture is made of strands, by resolved path
+    /// ([`Self::hair_is_strands`]).
+    strands: Mutex<HashMap<String, bool>>,
     /// Whether every texel of a texture is opaque, by resolved path
     /// ([`Self::alpha_is_opaque`]).
     opaques: Mutex<HashMap<String, bool>>,
@@ -2392,12 +2395,30 @@ pub const MASK_MAX_PARTIAL: f32 = 0.13;
 /// texels' blocks spread over it. `None` for files that do not parse and for layouts
 /// without alpha.
 pub fn alpha_shares(bytes: &[u8]) -> Option<AlphaShares> {
+    let mut counts = [0usize; 3];
+    each_alpha(bytes, |a| counts[if a <= 8 { 0 } else if a >= 247 { 1 } else { 2 }] += 1)?;
+    let n = counts.iter().sum::<usize>().max(1) as f32;
+    Some(AlphaShares { clear: counts[0] as f32 / n, opaque: counts[1] as f32 / n, partial: counts[2] as f32 / n })
+}
+
+/// The share of a texture's texels whose alpha is from `from` up to `to` (0 to 1), counted as
+/// [`alpha_shares`] counts; `None` as there.
+pub fn alpha_between(bytes: &[u8], from: f32, to: f32) -> Option<f32> {
+    let (mut n, mut between) = (0usize, 0usize);
+    each_alpha(bytes, |a| {
+        n += 1;
+        between += usize::from((from..to).contains(&(f32::from(a) / 255.0)));
+    })?;
+    Some(between as f32 / n.max(1) as f32)
+}
+
+/// Call `add` with the alpha of a texture's top mip, texel by texel, evenly thinned out in a
+/// large one; `None` where the format holds no alpha or cannot be told on the CPU.
+fn each_alpha(bytes: &[u8], mut add: impl FnMut(u8)) -> Option<()> {
     let bytes = fnv_dds::normalize_dds(bytes).ok()?;
     let dds = Dds::parse(&bytes).ok()?;
     let top = *dds.levels.first()?.first()?;
     let (w, h) = (dds.header.width as usize, dds.header.height as usize);
-    let mut counts = [0usize; 3];
-    let mut add = |a: u8| counts[if a <= 8 { 0 } else if a >= 247 { 1 } else { 2 }] += 1;
     match dds.format {
         Format::Dxt1 | Format::Dxt3 | Format::Dxt5 => {
             let size = dds.format.block_bytes()?;
@@ -2421,8 +2442,7 @@ pub fn alpha_shares(bytes: &[u8]) -> Option<AlphaShares> {
         Format::R8G8B8 | Format::X8R8G8B8 | Format::X8B8G8R8 | Format::R5G6B5 | Format::X1R5G5B5 | Format::L8
         | Format::Bc5U | Format::Bc5S | Format::Bc4U | Format::Bc4S | Format::Bc7 => return None,
     }
-    let n = counts.iter().sum::<usize>().max(1) as f32;
-    Some(AlphaShares { clear: counts[0] as f32 / n, opaque: counts[1] as f32 / n, partial: counts[2] as f32 / n })
+    Some(())
 }
 
 /// The depth of a height read from a diffuse's alpha, in texture-coordinate units: one value
@@ -2677,6 +2697,16 @@ impl WorkerTextures {
         remembered(&self.masks, path, |path| data.read(path).and_then(|bytes| alpha_shares(&bytes)).is_some_and(|s| s.is_mask()))
     }
 
+    /// Whether the hair texture at a NIF texture path is made of strands: next to nothing of it
+    /// lies between the two cuts of a hair model's core (`nif_spawn::HAIR_STRAND_BAND`). False for
+    /// a file that is missing or cannot be told. Read once per file and remembered, as
+    /// [`Self::alpha_is_mask`].
+    pub fn hair_is_strands(&self, raw_path: &str, data: &GameData) -> bool {
+        use crate::nif_spawn::{HAIR_MODEL_CUT, HAIR_STRAND_BAND, HAIR_STRAND_CUT};
+        let path = resolved_path(raw_path, |p| data.vfs.exists(p));
+        remembered(&self.strands, path, |path| data.read(path).and_then(|bytes| alpha_between(&bytes, HAIR_STRAND_CUT, HAIR_MODEL_CUT)).is_some_and(|s| s <= HAIR_STRAND_BAND))
+    }
+
     /// Whether every texel of the texture at a NIF texture path is opaque
     /// ([`alpha_all_opaque`]); false for a file that is missing or cannot be told. Read
     /// once per file and remembered, as [`Self::alpha_is_mask`].
@@ -2709,7 +2739,7 @@ fn remembered<T: Copy>(known: &Mutex<HashMap<String, T>>, key: String, compute: 
 #[cfg(test)]
 mod tests {
     use super::first_person_texture;
-    use super::{alpha_shares, dds_image, remembered, AlphaShares, TextureFormat};
+    use super::{alpha_between, alpha_shares, dds_image, remembered, AlphaShares, TextureFormat};
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -3024,6 +3054,19 @@ mod tests {
         let img = dds_image(&dds(b"DXT5", 8, 8, &long), false, true).unwrap();
         assert_eq!(img.texture_descriptor.format, TextureFormat::Bc3RgbaUnorm);
         assert_eq!(img.data.as_ref().unwrap().len(), 64);
+    }
+
+    /// The alpha between two values is counted in the same texels as the shares, the upper end
+    /// left out; a format without alpha has none.
+    #[test]
+    fn the_share_between_two_alphas_is_counted() {
+        let half = [dxt5_block(255), dxt5_block(150), dxt5_block(204), dxt5_block(0)].concat();
+        let bytes = dds(b"DXT5", 8, 8, &half);
+        assert_eq!(alpha_between(&bytes, 0.5, 0.8), Some(0.25), "150 alone: 204 is 0.8");
+        assert_eq!(alpha_between(&bytes, 0.5, 0.81), Some(0.5));
+        assert_eq!(alpha_between(&bytes, 0.0, 2.0), Some(1.0));
+        assert_eq!(alpha_between(&bytes, 0.6, 0.7), Some(0.0));
+        assert_eq!(alpha_between(b"no picture", 0.0, 1.0), None);
     }
 
     #[test]
