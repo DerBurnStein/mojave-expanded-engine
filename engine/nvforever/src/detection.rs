@@ -1431,12 +1431,14 @@ fn measure(
         }
         let evs: Vec<DetectionEvent> = g.take_detection_events().into_iter().filter(|ev| !((unseen() || g.toggles.detection_off) && ev.owner == FormId::PLAYER_REF)).collect();
         // Actors hear events; the player (first) does not take part, nor actors with
-        // their AI off (SetActorsAI 0: no detection [documented: GECK wiki SetActorsAI]).
+        // their AI off (SetActorsAI 0: no detection [documented: GECK wiki SetActorsAI]),
+        // nor those the event would not alarm (`Game::ignores_events_of`): in a fight that
+        // is nearly everyone, and each would cast a line to every shot.
         let mut hearers: Vec<(usize, usize, f32)> = Vec::new();
         for (e, ev) in evs.iter().enumerate() {
             for (i, d) in people.iter().enumerate().skip(1) {
                 let dist = distance(d.feet, ev.at);
-                if !ai_off[i] && FormId(d.id) != ev.owner && dist <= reach {
+                if !ai_off[i] && FormId(d.id) != ev.owner && dist <= reach && !g.ignores_events_of(FormId(d.id), ev.owner) {
                     hearers.push((e, i, dist));
                 }
             }

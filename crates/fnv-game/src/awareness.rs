@@ -2038,19 +2038,21 @@ impl Game<'_> {
         det
     }
 
+    /// Whether `detector` takes no notice of any event of `owner`, however loud and near:
+    /// what [`Game::hear_event`] asks that does not hang on the measurement. The engine asks
+    /// before it measures, since each measurement casts a line to the event.
+    pub fn ignores_events_of(&mut self, detector: FormId, owner: FormId) -> bool {
+        // [design] A noise by itself does not interrupt a waiting Ambush.
+        // SetActorsAI 0: it processes no detection [documented: GECK wiki SetActorsAI].
+        self.ai_off(detector) || self.awareness.state(detector) == State::Combat || self.waiting_to_ambush(detector) || !self.would_attack(detector, owner)
+    }
+
     /// `detector` measured `ev` at `det`: one that would attack the event's owner, is not
     /// in Combat and detects it (above −20) is alarmed [documented: Category:Detection,
     /// "Actors ignore the event if they would not act aggressively toward its owner, or if
     /// they are already in Combat"]. Returns whether it was.
     pub fn hear_event(&mut self, detector: FormId, ev: &DetectionEvent, det: &Detection) -> bool {
-        // [design] A noise by itself does not interrupt a waiting Ambush.
-        // SetActorsAI 0: it processes no detection [documented: GECK wiki SetActorsAI].
-        if det.band == Band::Hidden
-            || self.ai_off(detector)
-            || self.awareness.state(detector) == State::Combat
-            || self.waiting_to_ambush(detector)
-            || !self.would_attack(detector, ev.owner)
-        {
+        if det.band == Band::Hidden || self.ignores_events_of(detector, ev.owner) {
             return false;
         }
         if self.neutral_out_of_reach(detector, ev.owner, ev.at) {
