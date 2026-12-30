@@ -68,7 +68,9 @@ pub const DEFAULT_SHAPE: ContactShape = ContactShape::Height;
 pub const DEFAULT_SHADING: Shading = Shading::Full;
 
 /// `flat` and `steep` are hybrid v2's widths (resolved: `band / 16` and `6 band` unless
-/// the value gives them); the other shapes do not read them.
+/// the value gives them). The torn edge (`ContactShape::Edge`, nvf_assets nif_contact.rs)
+/// keeps its two strengths in their place, 0 to 1 each and 1 unless the value gives them:
+/// the drifts on flat tops and the dirt on steep faces. The other shapes do not read them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlendConfig { pub band: f32, pub variant: Variant, pub shape: ContactShape, pub resolution: u32, pub shading: Shading, pub flat: f32, pub steep: f32 }
 
@@ -78,7 +80,8 @@ impl BlendConfig {
     pub fn controls(&self) -> Vec4 {
         Vec4::new(self.band, self.variant.number(), self.shape.number(), self.shading.number())
     }
-    /// The enabled material's `mesh_terrain_widths`: flat and steep widths, z and w unused.
+    /// The enabled material's `mesh_terrain_widths`: flat and steep widths; z is 1 on the torn
+    /// edge's clones for models that people keep clean ([`kept_clean`]), w unused.
     pub fn width_controls(&self) -> Vec4 {
         Vec4::new(self.flat, self.steep, 0.0, 0.0)
     }
@@ -88,7 +91,8 @@ impl BlendConfig {
     }
 }
 
-const SYNTAX: &str = "expected [positive band:]surface|weight|normal|selection|status[:height|penetration|hybrid|hybrid-v1[:512|1024|2048[:albedo|full[:flat,steep]]]]";
+const SYNTAX: &str = "expected [positive band:]surface|weight|normal|selection|status[:height|penetration|hybrid|hybrid-v1|edge[:512|1024|2048[:albedo|full[:flat,steep]]]]";
+const STRENGTHS: &str = "the edge shape's drifts,dirt are two numbers from 0 to 1";
 const WIDTHS: &str = "widths must be flat,steep: finite positive numbers with flat <= band <= steep, for the hybrid shape only";
 
 /// [design] `[band:]view[:shape[:resolution[:shading[:flat,steep]]]]`. The first part is
@@ -107,7 +111,7 @@ pub fn parse(value: &str) -> Result<BlendConfig, &'static str> {
     let variant = parts.next().and_then(Variant::parse).ok_or(SYNTAX)?;
     let shape = match parts.next().unwrap_or("") {
         "" => DEFAULT_SHAPE, "height" => ContactShape::Height, "penetration" => ContactShape::Penetration,
-        "hybrid" => ContactShape::Hybrid, "hybrid-v1" => ContactShape::HybridV1, _ => return Err(SYNTAX),
+        "hybrid" => ContactShape::Hybrid, "hybrid-v1" => ContactShape::HybridV1, "edge" => ContactShape::Edge, _ => return Err(SYNTAX),
     };
     let resolution = match parts.next().unwrap_or("") {
         "" => DEFAULT_RESOLUTION,
@@ -117,7 +121,13 @@ pub fn parse(value: &str) -> Result<BlendConfig, &'static str> {
         "" => DEFAULT_SHADING, "albedo" => Shading::Albedo, "full" => Shading::Full, _ => return Err(SYNTAX),
     };
     let widths = match parts.next() {
+        None if shape == ContactShape::Edge => ContactWidths { flat: 1.0, band, steep: 1.0 },
         None => ContactWidths::from_band(band),
+        Some(pair) if shape == ContactShape::Edge => {
+            let strength = |s: &str| s.parse::<f32>().ok().filter(|s| (0.0..=1.0).contains(s)).ok_or(STRENGTHS);
+            let (drifts, dirt) = pair.split_once(',').ok_or(STRENGTHS)?;
+            ContactWidths { flat: strength(drifts)?, band, steep: strength(dirt)? }
+        }
         Some(pair) => {
             if shape != ContactShape::Hybrid { return Err(WIDTHS); }
             let (flat, steep) = pair.split_once(',').ok_or(WIDTHS)?;
@@ -146,9 +156,43 @@ pub fn aid() -> Option<BlendConfig> {
 
 /// [design] What the settings row draws: the aid's defaults, `8:surface:height:512:full`
 /// (round 10b: 512 colour texels per cell, the colour cache being the fallback beyond the
-/// landscape's own layers).
+/// landscape's own layers); with [`EDGE_ENV`] the torn edge in the band's place.
 pub fn setting_config() -> BlendConfig {
-    parse("surface").expect("the default value parses")
+    row_config(torn_edge())
+}
+fn row_config(edge: bool) -> BlendConfig {
+    parse(if edge { "surface:edge" } else { "surface" }).expect("the default value parses")
+}
+
+/// The environment variable of the torn edge ([`torn_edge`]).
+pub const EDGE_ENV: &str = "NVF_MESH_BLEND_EDGE";
+
+/// [design] Whether the settings row draws the torn edge (`NVF_MESH_BLEND_EDGE=1`, read once at
+/// the start; off by default until its look and cost are settled): the landscape's material
+/// lies unevenly against models instead of fading over an even band (nvf_assets
+/// nif_contact.rs). The test aid names its shape itself.
+fn torn_edge() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var(EDGE_ENV).is_ok_and(|v| v.trim() == "1");
+        if on { info!("mesh terrain blend: the torn edge ({EDGE_ENV}=1; seen with Blend meshes into ground on)"); }
+        on
+    })
+}
+
+/// [design] Whether a model is one that people keep clean, so that its flat tops hold about a
+/// third of the torn edge's sand (floors, pavements, kerbs, platforms). The landscape's own
+/// models are not: every model in the folder `landscape`, where the game keeps its roads, rocks and
+/// cliffs, and every other one whose file name says so, as the static collections made of them do.
+/// Height cannot tell them apart (a road's top lies as high over the ground as a house's
+/// floor) and neither can the shape. This is the only place where the blend reads a model's
+/// path, and it decides the amount of sand alone, never whether a shape blends.
+fn kept_clean(model: &str) -> bool {
+    let has = |text: &str, word: &str| text.as_bytes().windows(word.len()).any(|w| w.eq_ignore_ascii_case(word.as_bytes()));
+    let mut folders = model.split(['\\', '/']).filter(|f| !f.eq_ignore_ascii_case("meshes"));
+    if folders.next().is_some_and(|f| f.eq_ignore_ascii_case("landscape")) { return false; }
+    let file = model.rsplit(['\\', '/']).next().unwrap_or(model);
+    !["road", "rock", "cliff", "boulder"].iter().any(|word| has(file, word))
 }
 
 /// [design] The blend wanted now: the aid's value when given (comparison runs), else the
@@ -211,6 +255,8 @@ pub struct BlendGate(pub MaterialGate);
 fn weight_fields(c: &BlendConfig) -> String {
     if c.shape == ContactShape::Hybrid {
         format!(" flat={} steep={} weight-version={}", c.flat, c.steep, c.shape.weight_version())
+    } else if c.shape == ContactShape::Edge {
+        format!(" drifts={} dirt={} weight-version={}", c.flat, c.steep, c.shape.weight_version())
     } else {
         format!(" weight-version={}", c.shape.weight_version())
     }
@@ -421,7 +467,8 @@ pub use nvf_assets::nif_surface_blend::BlendShape;
 /// (world.rs::spawn_model, or blend_backfill for what was drawn while it was off),
 /// recorded before any filtering: its reference, base, base type and model, the shape's
 /// index in the model (in a rigged model, its index among the drawn shapes), and its
-/// reference and shape reasons. Diagnostics only: conversion follows [`BlendShape`] alone.
+/// reference and shape reasons. Conversion follows [`BlendShape`]; of this it reads the model's
+/// path for the torn edge's amount of sand ([`kept_clean`]), the rest is diagnostics.
 #[derive(Component, Clone, Debug)]
 pub struct BlendCensus {
     pub reference: u32,
@@ -654,7 +701,10 @@ struct Variants {
     readiness: Option<BlendReadiness>,
     publications: HashMap<AssetId<NifBlendMaterial>, crate::terrain_surface::PublishedSurface>,
     ordinary_seen: HashMap<Entity, u32>,
-    materials: HashMap<AssetId<NifMaterial>, (Handle<NifBlendMaterial>, SourceStamp)>,
+    materials: Clones,
+    /// The torn edge's clones for shapes of models that people keep clean ([`kept_clean`]): a
+    /// source that a road and a floor share has one in each. Empty with the other shapes.
+    clean: Clones,
     /// Monotonic revision bumped when `materials` or `publications` keys change or when
     /// `follow_coverage` / `restrict_clone` edits an existing clone in place, so
     /// `extract_readiness` and `acknowledge_materials` re-check readiness while changed
@@ -681,6 +731,17 @@ struct Variants {
     /// line; the verify aid's passes in skipped frames are `verify.skipped`).
     passes: u64,
     verify: Verify,
+}
+
+/// The enabled clone of each source material, with what it was made from.
+type Clones = HashMap<AssetId<NifMaterial>, (Handle<NifBlendMaterial>, SourceStamp)>;
+impl Variants {
+    fn clones(&mut self, clean: bool) -> &mut Clones {
+        if clean { &mut self.clean } else { &mut self.materials }
+    }
+    fn all_clones(&self) -> impl Iterator<Item = &(Handle<NifBlendMaterial>, SourceStamp)> {
+        self.materials.values().chain(self.clean.values())
+    }
 }
 
 /// A publication's identity: its revision and colour atlas (the revision alone already
@@ -867,7 +928,7 @@ fn sync_readiness_input(
     if rev_changed {
         *last_rev = Some(variants.id_rev);
         input.ids.clear();
-        input.ids.extend(variants.materials.values().map(|(h, _)| h.id()).chain(variants.publications.keys().copied()));
+        input.ids.extend(variants.all_clones().map(|(h, _)| h.id()).chain(variants.publications.keys().copied()));
     }
     input.ids_rev = input.ids_rev.wrapping_add(1);
 }
@@ -1430,9 +1491,11 @@ fn full_pass(
     let mut swapped = 0usize;
     if variants.generation != revision {
         variants.generation = revision;
-        o.evicted += variants.materials.len();
-        if !variants.materials.is_empty() {
+        let clones = variants.all_clones().count();
+        o.evicted += clones;
+        if clones > 0 {
             variants.materials.clear();
+            variants.clean.clear();
             variants.id_rev = variants.id_rev.wrapping_add(1);
         }
     }
@@ -1451,8 +1514,9 @@ fn full_pass(
             let tick = drawn.last_changed().get();
             if variants.ordinary_seen.insert(entity, tick) != Some(tick) {
                 previous.remove(&drawn.0.id());
-                if variants.materials.remove(&drawn.0.id()).is_none() { continue; }
-                o.evicted += 1;
+                let gone = [false, true].into_iter().filter(|&clean| variants.clones(clean).remove(&drawn.0.id()).is_some()).count();
+                if gone == 0 { continue; }
+                o.evicted += gone;
                 variants.id_rev = variants.id_rev.wrapping_add(1);
             }
         }
@@ -1507,8 +1571,10 @@ fn full_pass(
         };
         o.census.admit(source);
         let stamp = variants.watched[&id].and_then(|(_, stamp)| stamp).expect("allowed source stamped");
-        let handle = match variants.materials.get(&id) {
-            Some((handle, made)) if *made == stamp => Some(handle.clone()),
+        let clean = c.shape == ContactShape::Edge && tracked.is_some_and(|t| kept_clean(&t.model));
+        let made = variants.clones(clean).get(&id).filter(|(_, made)| *made == stamp).map(|(handle, _)| handle.clone());
+        let handle = match made {
+            Some(handle) => Some(handle),
             // [design] #2956: every new clone is prepared by the renderer in the frame
             // after; a publication replaces the clone of every blended source at once (a
             // thousand or more around Primm: 50-120 ms frames at each cell crossing).
@@ -1516,11 +1582,13 @@ fn full_pass(
             // pending, so the rest are made in the frames after.
             _ if o.created >= create_budget => None,
             _ => {
-                let handle = blends.add(enabled_material(source, c, surface));
+                let mut clone = enabled_material(source, c, surface);
+                if clean { clone.extension.mesh_terrain_widths.z = 1.0; }
+                let handle = blends.add(clone);
                 variants.publications.insert(handle.id(), surface.clone());
                 // A new clone of this publication: its coverage is checked next frame.
                 variants.surfaces.entry(publication_key(surface)).or_insert_with(|| (surface.clone(), None)).1 = None;
-                variants.materials.insert(id, (handle.clone(), stamp));
+                variants.clones(clean).insert(id, (handle.clone(), stamp));
                 variants.id_rev = variants.id_rev.wrapping_add(1);
                 o.created += 1;
                 Some(handle)
@@ -1569,14 +1637,14 @@ fn full_pass(
         }
     }
     let sources: HashSet<_> = shapes.iter().filter_map(|(_, s, _, _, _, _)| s.map(|s| s.original.id())).collect();
-    let before = variants.materials.len();
-    variants.materials.retain(|id, _| sources.contains(id));
-    let evicted = before - variants.materials.len();
+    let before = variants.all_clones().count();
+    for clean in [false, true] { variants.clones(clean).retain(|id, _| sources.contains(id)); }
+    let evicted = before - variants.all_clones().count();
     if evicted > 0 {
         variants.id_rev = variants.id_rev.wrapping_add(1);
     }
     o.evicted += evicted;
-    let live: HashSet<_> = shapes.iter().filter_map(|(_, s, _, _, _, _)| s.and_then(|s| s.enabled.as_ref().map(Handle::id))).chain(variants.materials.values().map(|(h, _)| h.id())).collect();
+    let live: HashSet<_> = shapes.iter().filter_map(|(_, s, _, _, _, _)| s.and_then(|s| s.enabled.as_ref().map(Handle::id))).chain(variants.all_clones().map(|(h, _)| h.id())).collect();
     let before = variants.publications.len();
     variants.publications.retain(|id, _| live.contains(id));
     let dropped = before - variants.publications.len();
@@ -1859,6 +1927,31 @@ mod tests {
         }
         // Hybrid v1 keeps round 5's hybrid; its widths are the unused defaults.
         assert_eq!(parse("8:surface:hybrid-v1:1024:full").unwrap(), config(8.0, Variant::Surface, HybridV1, 1024, Shading::Full));
+    }
+
+    #[test]
+    fn floors_are_kept_clean_and_the_landscape_is_not() {
+        for model in ["landscape\\roads\\road01.nif", "Meshes/Landscape/Rocks/big.nif", "scol\\scolRoadStraight02.nif", "nvdlc\\canyon\\redcliff.nif", "clutter\\boulder_a.nif"] {
+            assert!(!kept_clean(model), "{model}");
+        }
+        for model in ["architecture\\town\\house01.nif", "architecture\\sidewalk\\straight.nif", "scol\\scolparkinglot.nif", "platform.nif", "crossroads\\bench.nif", "nv\\landscape\\bench.nif", ""] {
+            assert!(kept_clean(model), "{model}");
+        }
+    }
+
+    #[test]
+    fn the_torn_edge_is_a_shape_of_its_own_with_two_strengths() {
+        let edge = parse("surface:edge").unwrap();
+        assert_eq!((edge.shape, edge.band, edge.shading, edge.resolution), (ContactShape::Edge, 8.0, Shading::Full, 512));
+        assert_eq!(edge.controls(), Vec4::new(8.0, 0.0, 4.0, 1.0));
+        assert_eq!(edge.width_controls(), Vec4::new(1.0, 1.0, 0.0, 0.0), "both strengths whole");
+        assert_eq!(parse("12:weight:edge:512:full:0,0.5").unwrap().width_controls(), Vec4::new(0.0, 0.5, 0.0, 0.0));
+        for value in ["surface:edge:512:full:", "surface:edge:512:full:1", "surface:edge:512:full:1,2", "surface:edge:512:full:-0.1,1", "surface:edge:512:full:NaN,1", "surface:edge:512:full:1,1,1", "surface:edge:512:full:1,1:extra"] {
+            assert!(parse(value).is_err(), "{value}");
+        }
+        assert_eq!(row_config(true), edge);
+        assert_eq!(row_config(false), parse("8:surface:height:512:full").unwrap(), "the row without the switch is as it was");
+        assert!(start_line(&edge, DetailMode::Layers).ends_with(" shape=edge shading=full drifts=1 dirt=1 weight-version=1 detail=layers"));
     }
 
     #[test]

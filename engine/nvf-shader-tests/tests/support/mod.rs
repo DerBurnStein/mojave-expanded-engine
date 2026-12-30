@@ -301,6 +301,12 @@ impl Compiler {
     }
 
     pub fn compile_with_uvs(&mut self, name: &str, extra: &[&'static str], uvs: bool) -> Arc<Compiled> {
+        self.compile_with_values(name, extra, uvs, &[])
+    }
+
+    /// As [`Self::compile_with_uvs`], with definitions that have a number (`values`), as the
+    /// mesh-terrain blend's.
+    pub fn compile_with_values(&mut self, name: &str, extra: &[&'static str], uvs: bool, values: &[(&'static str, u32)]) -> Arc<Compiled> {
         // Representative storage-buffer mesh view; constants are the renderer's
         // specialization inputs, not substitute shader declarations.
         let prepass =
@@ -351,6 +357,7 @@ impl Compiler {
             ShaderDefVal::UInt("MAX_DIRECTIONAL_LIGHTS".into(), 10),
             ShaderDefVal::UInt("MAX_RECT_LIGHTS".into(), 1),
         ]);
+        definitions.extend(values.iter().map(|&(name, value)| ShaderDefVal::UInt(name.into(), value)));
         self.cache
             .get(0, *self.shaders.get(name).unwrap_or_else(|| panic!("{name}: no such shader registered")), &definitions)
             .unwrap_or_else(|error| panic!("{name}, {extra:?}: {error}"))

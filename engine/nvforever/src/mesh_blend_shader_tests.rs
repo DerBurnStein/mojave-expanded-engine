@@ -538,6 +538,14 @@ fn complete_nif_forward_and_prepass_compose_with_both_interfaces() {
     reflect_defs.push("NVF_PBR_REFLECT".into());
     reflect_defs.push("ENVIRONMENT_MAP".into());
     compose(&modules, "embedded://nvf_assets/nif_material.wesl", &reflect_defs);
+    // [design] The torn edge (nvf_assets nif_contact.rs) with the layouts' own definitions; no
+    // line of it without its own.
+    for bindless in [false, true] { for layout in [HeightLayout::STORED, HeightLayout::new(4)] {
+        let mut defs = nif_defs(bindless, true, false, false, layout);
+        assert!(!compose(&modules, "embedded://nvf_assets/nif_material.wesl", &defs).contains("contact_levels"));
+        defs.push(nvf_assets::nif_contact::CONTACT_EDGE_DEF.into());
+        assert!(compose(&modules, "embedded://nvf_assets/nif_material.wesl", &defs).contains("contact_levels"), "bindless={bindless} {layout:?}");
+    }}
 }
 
 /// `nif_material.wesl` without the authored materials' debug code (#2981, nvf-assets
