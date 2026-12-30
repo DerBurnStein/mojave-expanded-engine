@@ -2278,7 +2278,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(PreUpdate, (world::take_cell_work, world::respecialize_late_meshes).chain())
     .add_systems(Last, world::report)
     .add_systems(Update, (locomotion::walk_test, locomotion::script_turns, locomotion::turn_to, locomotion::drive, weapons::reparent).chain())
-    // Fewer new poses for people far away (off unless NVF_ACTOR_POSE_RATE=1).
+    // Fewer new poses for people far away, hardly any for those nobody sees (off unless
+    // NVF_ACTOR_POSE_RATE=1, NVF_ACTOR_UNSEEN_POSES=1).
     .add_plugins(pose_pace::PosePacePlugin)
     .add_plugins(actor_materials::plugin)
     .add_systems(Update, timelapse.after(sky::update_sky))
@@ -2836,7 +2837,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                     c.tracks as f64 / c.actor_frames as f64
                     );
                     if c.paced_frames > 0 {
-                        info!("pose rate: {:.1}% of {} actor frames blended between two poses, nothing sampled", 100.0 * c.between_frames as f64 / c.paced_frames as f64, c.paced_frames);
+                        let share = |n: u64| 100.0 * n as f64 / c.paced_frames as f64;
+                        info!("pose rate: of {} actor frames {:.1}% blended between two poses and {:.1}% left alone, unseen", c.paced_frames, share(c.between_frames), share(c.unseen_frames));
                     }
                     info!("actor turns: {} actor frames playing a turn-on-the-spot clip", c.turn_frames);
                     info!("actor idle under movement: {} actor frames with the idle laid under another clip", c.under_frames);

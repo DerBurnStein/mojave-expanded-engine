@@ -1169,6 +1169,8 @@ pub struct ActorAnimCost {
     /// and the part of them on which nothing was sampled: their bones were blended.
     pub paced_frames: u64,
     pub between_frames: u64,
+    /// The part of `paced_frames` on which nobody saw the actor and its bones were left alone.
+    pub unseen_frames: u64,
     pub peak: usize,
 }
 
@@ -1411,18 +1413,22 @@ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32,
 }
 
 /// Sample the layers laid on `player` into `out`: on every frame, or for an actor with a rate
-/// of its own (`pose_pace.rs`) on its turns, with its bones blended in between.
+/// of its own (`pose_pace.rs`) on its turns, with its bones blended in between, or left alone
+/// while nobody sees it.
 fn sample(player: &mut BlendPlayer, paced: Option<&mut crate::pose_pace::Paced>, weapon: Option<&crate::weapons::WeaponHold>, scratch: &mut Vec<(usize, Transform)>, out: &mut Vec<(Entity, Transform)>, cost: &mut ActorAnimCost) {
-    let tracks = match paced {
-        None => Some(player.sample_into(scratch, out)),
+    use crate::pose_pace::Posed;
+    let posed = match paced {
+        None => Posed::Sampled(player.sample_into(scratch, out)),
         Some(p) => {
             cost.paced_frames += 1;
-            let sampled = p.sample_into(player, weapon.and_then(|w| w.parent_node()), scratch, out);
-            cost.between_frames += u64::from(sampled.is_none());
-            sampled
+            p.sample_into(player, weapon.and_then(|w| w.parent_node()), scratch, out)
         }
     };
-    cost.tracks += tracks.unwrap_or(0) as u64;
+    match posed {
+        Posed::Sampled(tracks) => cost.tracks += tracks as u64,
+        Posed::Between => cost.between_frames += 1,
+        Posed::Unseen => cost.unseen_frames += 1,
+    }
 }
 
 impl ActorAnimCost {
@@ -1445,6 +1451,7 @@ impl ActorAnimCost {
         self.head_blow_frames += o.head_blow_frames;
         self.paced_frames += o.paced_frames;
         self.between_frames += o.between_frames;
+        self.unseen_frames += o.unseen_frames;
     }
 }
 

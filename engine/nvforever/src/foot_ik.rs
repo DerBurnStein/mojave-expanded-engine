@@ -321,7 +321,7 @@ impl LandCache {
 }
 
 /// Who an actor is, for the checks before its feet are placed.
-type Actor = (Entity, &'static ActorRig, &'static ChildOf, &'static InheritedVisibility, Has<Dying>, Has<Corpse>, Has<OnFurniture>);
+type Actor = (Entity, &'static ActorRig, &'static ChildOf, &'static InheritedVisibility, Has<Dying>, Has<Corpse>, Has<OnFurniture>, Option<&'static crate::pose_pace::Paced>);
 
 /// One body whose feet [`place`] sees to this frame: (root, rig, may stand, the
 /// character's key).
@@ -364,7 +364,11 @@ pub(crate) fn place(
         let stands = alive && ch.is_none_or(|c| c.grounded && !c.swimming) && !player_use.as_deref().is_some_and(PlayerUse::in_use);
         todo.push((root, rig, stands, ch.map(|c| c.key())));
     }
-    for (e, rig, _, vis, dying, corpse, seated) in &actors {
+    for (e, rig, _, vis, dying, corpse, seated, paced) in &actors {
+        // Nobody sees it and its bones are left alone (`pose_pace.rs`): so are its feet.
+        if paced.is_some_and(crate::pose_pace::Paced::unseen) {
+            continue;
+        }
         let ch = phys.as_deref().and_then(|p| p.npcs.get(&rig.reference)).map(|b| &b.ch);
         let alive = vis.get() && !dying && !corpse && !is_dead(script.as_deref(), rig.reference);
         let grounded = ch.is_none_or(|c| c.grounded && !c.swimming);
