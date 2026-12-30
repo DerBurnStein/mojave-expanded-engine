@@ -24,6 +24,11 @@ added (`engine/nvforever/src/profile.rs`):
   its own target folder; it rebuilds Bevy). The `cpu` figure is the process's processor
   time over all threads (`GetProcessTimes`), which other programs on a busy machine do not
   inflate as they do wall times; it is there in a normal build too.
+- The same windows log `profile own <threads>: <sum> ms a frame; <span> <ms> (<entries a
+  frame>), …` for the main thread, the render thread, the compute pool and the other threads:
+  each span's own time on them, without the spans inside it, up to 120 spans. So nothing counts
+  twice, and the sum against the frame says how much of a thread has a name. The own time of a
+  schedule or its executor is mostly waiting for systems on other threads.
 - The same windows log `profile scene: <n> mesh entities (<v> visible, <c> moved this
   frame), <m> distinct meshes, <u> distinct materials in use (<a> material assets)`: what
   the renderer batches by.

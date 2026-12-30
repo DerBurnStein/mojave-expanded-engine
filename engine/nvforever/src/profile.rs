@@ -15,6 +15,12 @@
 //! when the variable is set. rapier's own inner spans are filtered out of that build
 //! ([`SOLVER_SPAN_DIRECTIVES`], #2871); `NVF_PLAY_TEST_PROFILE_SOLVER_SPANS=1` keeps them.
 //!
+//! The same windows log for the main thread, the render thread, the compute pool and the other
+//! threads `profile own <threads>: <sum> ms a frame; <span> <ms> (<entries a frame>), …; <n> more
+//! <ms>`: each span's own time there, without the spans inside it. Nothing counts twice, so the
+//! sum against the frame says how much of a thread has a name. The own time of a schedule or of
+//! its executor is mostly waiting for systems on other threads.
+//!
 //! A frame of 100 ms or more ([`HITCH_MS`], real time from one frame's report to the
 //! next; `NVF_PLAY_TEST_PROFILE_HITCH_MS=<ms>` sets another threshold, to see what the
 //! occasional 20 ms frames hold) also logs `profile hitch: <ms> ms; spans ms: <span> <ms> (<entries>), …`: the
@@ -73,6 +79,7 @@ use bevy::core_pipeline::core_3d::{AlphaMask3d, Opaque3d};
 use bevy::core_pipeline::prepass::{AlphaMask3dPrepass, Opaque3dPrepass};
 use bevy::prelude::*;
 use bevy::render::render_phase::ViewBinnedRenderPhases;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
@@ -168,24 +175,83 @@ pub fn ai_lock_serial(serial: u64) {
     }
 }
 
-/// Time per span key: (seconds, entries), in the current window (`totals`) and since the
-/// last frame's report (`frame`). One lock for both, taken once per span exit (#2871).
+/// Time per span key, in the current window (`totals`) and since the last frame's report
+/// (`frame`: seconds, entries). One lock for both, taken once per span exit (#2871).
 struct Sums {
-    totals: Option<HashMap<String, (f64, u64)>>,
+    totals: Option<HashMap<String, SpanSum>>,
     frame: Option<HashMap<String, (f64, u64)>>,
+}
+
+/// What a window sums up of one span key.
+#[derive(Clone, Copy, Default)]
+struct SpanSum {
+    /// (seconds, entries) over every thread, the spans inside it included.
+    all: (f64, u64),
+    /// (seconds, entries) in each of [`OWN_GROUPS`], without the spans inside it.
+    own: [(f64, u64); OWN_GROUPS.len()],
+}
+
+/// The threads the own times are told apart by, as `profile own <threads>:` names them:
+/// groups of [`THREAD_GROUPS`], then every other thread.
+const OWN_GROUPS: [&str; 4] = ["main", "render", "compute", "others"];
+
+/// The place in [`OWN_GROUPS`] of a thread with this name (Rust names a process's first
+/// thread `main`).
+fn own_group(name: Option<&str>) -> usize {
+    let name = name.unwrap_or("");
+    let group = thread_group(name, name == "main");
+    OWN_GROUPS.iter().position(|g| *g == group).unwrap_or(OWN_GROUPS.len() - 1)
+}
+
+/// A span entered on this thread and not left yet.
+struct Open {
+    id: u64,
+    at: Instant,
+    /// Seconds the spans inside it took so far.
+    inner: f64,
+}
+
+thread_local! {
+    /// The open spans of this thread, the innermost last.
+    static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
+    /// This thread's place in [`OWN_GROUPS`].
+    static GROUP: usize = own_group(std::thread::current().name());
+}
+
+/// Leave span `id` at `now`: its own seconds, without the spans inside it. Spans above it that
+/// were never left are dropped; `None` when it was not entered on this thread.
+fn leave(open: &mut Vec<Open>, id: u64, now: Instant) -> Option<f64> {
+    let at = open.iter().rposition(|o| o.id == id)?;
+    let secs = now.duration_since(open[at].at).as_secs_f64();
+    let own = (secs - open[at].inner).max(0.0);
+    open.truncate(at);
+    if let Some(around) = open.last_mut() {
+        around.inner += secs;
+    }
+    Some(own)
 }
 
 static SUMS: Mutex<Sums> = Mutex::new(Sums { totals: None, frame: None });
 
-/// Adds one exit of `key` to a map, allocating the key only the first time it is seen.
+/// Adds one exit of `key` to a map.
 fn add_exit(map: &mut Option<HashMap<String, (f64, u64)>>, key: &str, secs: f64) {
+    add_to(map, key, |sum| add_secs(sum, secs));
+}
+
+/// Adds to what a map holds for `key`, allocating the key only the first time it is seen.
+fn add_to<T: Default>(map: &mut Option<HashMap<String, T>>, key: &str, add: impl FnOnce(&mut T)) {
     let map = map.get_or_insert_with(HashMap::new);
     let e = match map.get_mut(key) {
         Some(e) => e,
         None => map.entry(key.to_string()).or_default(),
     };
-    e.0 += secs;
-    e.1 += 1;
+    add(e);
+}
+
+/// One more entry of `secs` in a sum of (seconds, entries).
+fn add_secs(sum: &mut (f64, u64), secs: f64) {
+    sum.0 += secs;
+    sum.1 += 1;
 }
 
 /// The filter directives the `profile` build adds to the log filter: rapier's own spans
@@ -325,7 +391,10 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SpanTimes {
     fn on_enter(&self, id: &Id, ctx: Context<'_, S>) {
         if let Some(span) = ctx.span(id) {
             if let Some(t) = span.extensions_mut().get_mut::<Timing>() {
-                t.entered = Some(Instant::now());
+                let now = Instant::now();
+                t.entered = Some(now);
+                // Not there any more while the thread ends.
+                let _ = OPEN.try_with(|o| o.borrow_mut().push(Open { id: id.into_u64(), at: now, inner: 0.0 }));
             }
         }
     }
@@ -334,10 +403,17 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SpanTimes {
         let Some(span) = ctx.span(id) else { return };
         let mut ext = span.extensions_mut();
         let Some(t) = ext.get_mut::<Timing>() else { return };
+        let now = Instant::now();
+        let own = OPEN.try_with(|o| leave(&mut o.borrow_mut(), id.into_u64(), now)).ok().flatten();
         let Some(at) = t.entered.take() else { return };
-        let secs = at.elapsed().as_secs_f64();
+        let secs = now.duration_since(at).as_secs_f64();
         let mut sums = SUMS.lock().unwrap_or_else(|e| e.into_inner());
-        add_exit(&mut sums.totals, &t.key, secs);
+        add_to(&mut sums.totals, &t.key, |s: &mut SpanSum| {
+            add_secs(&mut s.all, secs);
+            if let Some(own) = own {
+                add_secs(&mut s.own[GROUP.with(|g| *g)], own);
+            }
+        });
         add_exit(&mut sums.frame, &t.key, secs);
     }
 }
@@ -1280,7 +1356,8 @@ fn report(
     if w.since < w.every {
         return;
     }
-    let totals = SUMS.lock().unwrap_or_else(|e| e.into_inner()).totals.take().unwrap_or_default();
+    let sums = SUMS.lock().unwrap_or_else(|e| e.into_inner()).totals.take().unwrap_or_default();
+    let totals: HashMap<String, (f64, u64)> = sums.iter().map(|(k, s)| (k.clone(), s.all)).collect();
     let frames = w.frames.max(1) as f64;
     let cpu = process_cpu_secs();
     let cpu_ms = cpu.zip(w.cpu_at).map(|(now, at)| (now - at) * 1000.0 / frames);
@@ -1289,6 +1366,11 @@ fn report(
         Some(c) => text.replacen(" ms; ", &format!(" ms, cpu {c:.1} ms a frame; "), 1),
         None => text,
     });
+    for (i, threads) in OWN_GROUPS.iter().enumerate() {
+        if let Some(own) = own_line(threads, sums.iter().map(|(k, s)| (k.as_str(), s.own[i])), frames) {
+            info!("{own}");
+        }
+    }
     let (mut visible, mut ids, mut mats) = (0usize, std::collections::HashSet::new(), std::collections::HashSet::new());
     for (mesh, material, vis) in &meshes {
         visible += usize::from(vis.get());
@@ -1494,6 +1576,28 @@ fn line(secs: f32, frames: u32, frame_secs: f32, totals: &HashMap<String, (f64, 
     } else {
         format!("profile: {secs:.1} s, {frames} frames, frame mean {mean:.1} ms; per frame ms: {}", listed.join(", "))
     }
+}
+
+/// Spans listed in a `profile own` line, the most costly first.
+const LISTED_OWN: usize = 120;
+
+/// The `profile own <threads>:` line of a window of `frames` frames; `None` when no span was
+/// left on these threads. The spans that are not listed are summed up at its end.
+fn own_line<'a>(threads: &str, spans: impl Iterator<Item = (&'a str, (f64, u64))>, frames: f64) -> Option<String> {
+    let mut spans: Vec<(&str, (f64, u64))> = spans.filter(|(_, (_, n))| *n > 0).collect();
+    if spans.is_empty() {
+        return None;
+    }
+    spans.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0).then_with(|| a.0.cmp(b.0)));
+    let ms = |secs: f64| secs * 1000.0 / frames;
+    let sum: f64 = spans.iter().map(|s| s.1 .0).sum();
+    let (listed, more) = spans.split_at(spans.len().min(LISTED_OWN));
+    let listed: Vec<String> = listed.iter().map(|(k, (s, n))| format!("{k} {:.3} ({:.1})", ms(*s), *n as f64 / frames)).collect();
+    let mut line = format!("profile own {threads}: {:.2} ms a frame; {}", ms(sum), listed.join(", "));
+    if !more.is_empty() {
+        line.push_str(&format!("; {} more {:.3}", more.len(), ms(more.iter().map(|s| s.1 .0).sum())));
+    }
+    Some(line)
 }
 
 /// The line for one slow frame: `profile hitch: <ms> ms; spans ms: <span> <ms> (<n>), …`,
@@ -1982,6 +2086,52 @@ mod tests {
         let l = line(1.0, 10, 1.0, &t, 10.0);
         assert!(l.contains("per frame ms: b 10.00, a 1.00"), "{l}");
         assert!(line(1.0, 0, 0.0, &HashMap::new(), 1.0).contains("no spans seen"));
+    }
+
+    #[test]
+    fn own_time_leaves_out_the_spans_inside() {
+        let start = Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut open = Vec::new();
+        let enter = |open: &mut Vec<Open>, id: u64, ms: u64| open.push(Open { id, at: at(ms), inner: 0.0 });
+        let near = |a: Option<f64>, ms: f64| assert!(a.is_some_and(|a| (a * 1000.0 - ms).abs() < 1e-6), "{a:?}, not {ms}");
+        // 1 from 0 to 100, inside it 2 from 10 to 40 (with 3 from 15 to 20 inside) and 4 from 50 to 60.
+        enter(&mut open, 1, 0);
+        enter(&mut open, 2, 10);
+        enter(&mut open, 3, 15);
+        near(leave(&mut open, 3, at(20)), 5.0);
+        near(leave(&mut open, 2, at(40)), 25.0);
+        enter(&mut open, 4, 50);
+        near(leave(&mut open, 4, at(60)), 10.0);
+        near(leave(&mut open, 1, at(100)), 60.0);
+        assert!(open.is_empty());
+        // One that was never left goes with the one around it; one from another thread is not known.
+        enter(&mut open, 5, 200);
+        enter(&mut open, 6, 210);
+        assert_eq!(leave(&mut open, 7, at(220)), None);
+        near(leave(&mut open, 5, at(230)), 30.0);
+        assert!(open.is_empty());
+    }
+
+    #[test]
+    fn own_times_are_told_apart_by_thread() {
+        let group = |name| OWN_GROUPS[own_group(name)];
+        assert_eq!(group(Some("main")), "main");
+        assert_eq!(group(Some("Render thread")), "render");
+        assert_eq!(group(Some("Compute Task Pool (3)")), "compute");
+        assert_eq!(group(Some("Async Compute Task Pool (0)")), "others");
+        assert_eq!(group(None), "others");
+    }
+
+    #[test]
+    fn an_own_line_adds_up_to_its_sum() {
+        let spans = [("b", (0.010, 20)), ("a", (0.030, 10)), ("not here", (0.0, 0))];
+        assert_eq!(own_line("main", spans.into_iter(), 10.0).unwrap(), "profile own main: 4.00 ms a frame; a 3.000 (1.0), b 1.000 (2.0)");
+        assert_eq!(own_line("main", spans.into_iter().skip(2), 10.0), None);
+        let names: Vec<String> = (0..LISTED_OWN + 5).map(|i| format!("s{i:03}")).collect();
+        let l = own_line("others", names.iter().map(|n| (n.as_str(), (0.001, 1))), 1.0).unwrap();
+        assert!(l.starts_with("profile own others: 125.00 ms a frame; s000 1.000 (1.0), "), "{l}");
+        assert!(l.ends_with("s119 1.000 (1.0); 5 more 5.000"), "{l}");
     }
 
     #[test]
