@@ -2222,6 +2222,7 @@ impl Plugin for NifMaterialPlugin {
         load_internal_asset!(app, crate::terrain_sampling::SAMPLING_SHADER, "terrain_sampling.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_sampling.wesl"));
         load_internal_asset!(app, crate::terrain_sampling::PBR_SHADER, "terrain_pbr.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_pbr.wesl"));
         load_internal_asset!(app, crate::terrain_macro::MACRO_SHADER, "terrain_macro.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_macro.wesl"));
+        load_internal_asset!(app, crate::nif_contact::CONTACT_SHADER, "nif_contact.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/nif_contact.wesl"));
         // Every 3D camera gets the view transmission texture, as each one had before Bevy
         // 0.20 made `ScreenSpaceTransmission` opt-in: the refraction here and the water
         // (nvforever water.rs) read it, and their shaders bind it unconditionally.

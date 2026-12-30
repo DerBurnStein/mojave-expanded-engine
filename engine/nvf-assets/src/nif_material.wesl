@@ -137,6 +137,7 @@ import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_mate
 @if((NVF_SKIN_SSS || NVF_OUTFIT || NVF_PHYSICAL_PBR) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT;
 @if(NVF_PBR_PARALLAX_MASK && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types as parallax_mask_types;
 @if(MESH_TERRAIN_BLEND) import nvf_assets::nif_surface_bindings::{mesh_terrain_lookup, mesh_terrain_view, mesh_terrain_shading, mesh_terrain_unlit_view, mesh_terrain_diagnostic, mesh_terrain_blend_normal, mesh_terrain_target_colour, mesh_terrain_target_normal, mesh_terrain_face_up, MeshTerrainInputs, LOOKUP_SUCCESS, LAND_ROUGHNESS, LAND_REFLECTANCE};
+@if(MESH_TERRAIN_BLEND && NVF_CONTACT_EDGE) import nvf_assets::nif_surface_bindings::{mesh_contact_edge, mesh_contact_face};
 @if(!NIF_SURFACE_BLEND) import nvf_assets::nif_surface_bindings::{env_cube_texel, env_mask_texel, env_mask_alpha};
 // NVF_PBR_VIEW=reflection (nvf-assets authored.rs `PbrView::Reflection`): the view's cube,
 // read here only by this opted-in fragment (NVF_PBR_REFLECT) in a view that has one. The
@@ -1688,7 +1689,14 @@ fn nif_fragment(
     @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT) var reflect_share = 1.0;
     @if(!PREPASS_PIPELINE && NVF_PBR_REFLECT && ENVIRONMENT_MAP) let reflect_occ = pbr_input.diffuse_occlusion.x;
     @if(MESH_TERRAIN_BLEND && !PREPASS_PIPELINE) {
-        let terrain = mesh_terrain_lookup(in.instance_index, in.world_position.xyz, pbr_input.world_normal, terrain_inputs);
+        @if(!NVF_CONTACT_EDGE) let terrain = mesh_terrain_lookup(in.instance_index, in.world_position.xyz, pbr_input.world_normal, terrain_inputs);
+        // [design] The torn edge (nif_contact.rs): how much of the landscape shows depends on
+        // both surfaces' heights, the model's as it is drawn, so after everything above.
+        @if(NVF_CONTACT_EDGE && NVF_SURFACE_PLACE && VERTEX_UVS_A) let contact_model = surface_height;
+        @if(NVF_CONTACT_EDGE && (!NVF_SURFACE_PLACE || !VERTEX_UVS_A)) let contact_model = -1.0;
+        @if(NVF_CONTACT_EDGE && VERTEX_UVS_A) let contact_uv = in.uv;
+        @if(NVF_CONTACT_EDGE && !VERTEX_UVS_A) let contact_uv = vec2(0.0);
+        @if(NVF_CONTACT_EDGE) let terrain = mesh_contact_edge(in.instance_index, mesh_terrain_lookup(in.instance_index, in.world_position.xyz, pbr_input.world_normal, terrain_inputs, mesh_contact_face(terrain_wdx, terrain_wdy, pbr_input.world_normal)), in.world_position.xyz, view.world_position.xyz, contact_model, pbr_input.material.base_color.rgb, contact_uv, pbr_input.N);
         let terrain_view = mesh_terrain_view(in.instance_index);
         if terrain_unlit {
             pbr_input.material.base_color = vec4(mesh_terrain_diagnostic(terrain_view, terrain, pbr_input.material.base_color.rgb), pbr_input.material.base_color.a);
