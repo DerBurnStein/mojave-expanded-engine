@@ -30,6 +30,8 @@
 //!   again, or not ask again until something has changed
 //! - [`head_look`]: head tracking: whom an actor looks at, the limits of the turn and its
 //!   easing (an NVForever design feature)
+//! - [`pose_rate`]: how often far actors get a new pose and what is drawn in between (an
+//!   NVForever design feature, off by default)
 //!
 //! Facts and rules with confidence tags: docs/spec-notes/actors.md and (animation data)
 //! docs/spec-notes/animation.md.
@@ -50,6 +52,7 @@ pub mod jump;
 pub mod locomotion;
 pub mod mesh;
 pub mod player_clips;
+pub mod pose_rate;
 pub mod records;
 pub mod resolve;
 pub mod tri;
