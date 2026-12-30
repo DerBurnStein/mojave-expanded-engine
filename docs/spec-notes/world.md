@@ -2521,6 +2521,8 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
   same driven material (2026-10-23): the Strip's 32 street lamp beams
   (`StripLightBeamAct`, enable parents 0x0013BAE1-3, switched on at night) name the light
   `stripStreetLight` (0x0012762B, colour (150, 198, 102), fade 4) and had drawn white.
+  They take it in the frame they are drawn, before a clip or a fade copies the shape's
+  material (`nvf_play::fade::DressDrawn`), so both copies carry the source's colour [design].
 
   **On an unlit alpha-blended shape the source's colour takes the place of the shape's own**
   (#10626, 2026-12-29) [hypothesis, fitted to the frames below]. The shape's emissive colour
@@ -2558,6 +2560,10 @@ Textures2.bsa`, `Fallout - Misc.bsa`, DLC archives]:
   additive shapes keep the older rule. Which property of the shape decides is not known: the
   two also differ in other shader flags (bits 6, 19, 26, 27; observer check
   [10626-outdoor-emittance](../handoff/observer-checks/10626-outdoor-emittance.md)).
+
+  The Hidden Valley storm is not reached: the 18 dust sheets of `nvsandstormnight.nif` and of
+  `nvsandstorm.nif` do not set bit 29 (shader flags 0x82080048) [observed: `fnvtool nif
+  decode`], so the black sunlight of HVDustStorm leaves them as they are.
 
   Left as they were [design]: opaque and lit shapes, not measured either way (a named source
   is still multiplied into their colour); a reference indoors without a source, one made at
