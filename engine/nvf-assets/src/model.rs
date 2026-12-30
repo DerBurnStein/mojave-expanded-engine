@@ -1922,10 +1922,11 @@ impl ModelCtx<'_> {
     /// there can read it again): the caller keeps the model it gets.
     pub fn model_from_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<PreparedModel, String> {
         let mut share = SharedGeometry::default();
+        let cache = &mut *self.cache;
         let mut stores = Stores {
             textures: StoreTextures { textures: &mut self.textures, data: &self.data, images: &mut self.images, formats: self.formats.as_deref() },
             meshes: &mut self.meshes, materials: &mut self.materials,
-            bindposes: &mut self.bindposes, morphs: &mut self.cache.morphs, levels: &mut self.cache.levels,
+            bindposes: &mut self.bindposes, morphs: &mut cache.morphs, levels: &mut cache.levels,
         };
         let asked = Asked { bytes: Some(bytes), ..default() };
         crate::guard::guarded(|| prepare_unguarded(&mut stores, name, asked, &mut share))
@@ -1939,10 +1940,11 @@ impl ModelCtx<'_> {
         let key = format!("{}|attachment", model_key(&path, false, false, &[]));
         if let Some(model) = self.cache.map.get(&key) { return model.clone(); }
         let mut share = self.cache.shared_geometry(&path);
+        let cache = &mut *self.cache;
         let mut stores = Stores {
             textures: StoreTextures { textures: &mut self.textures, data: &self.data, images: &mut self.images, formats: self.formats.as_deref() },
             meshes: &mut self.meshes, materials: &mut self.materials,
-            bindposes: &mut self.bindposes, morphs: &mut self.cache.morphs, levels: &mut self.cache.levels,
+            bindposes: &mut self.bindposes, morphs: &mut cache.morphs, levels: &mut cache.levels,
         };
         let asked = Asked { attachments: true, ..default() };
         let model = match crate::guard::guarded(|| prepare_unguarded(&mut stores, &path, asked, &mut share)) {
@@ -2190,10 +2192,11 @@ impl ModelCtx<'_> {
 
     /// The main thread's stores as a sink (an actor part prepared here).
     pub(crate) fn stores(&mut self) -> Stores<'_> {
+        let cache = &mut *self.cache;
         Stores {
             textures: StoreTextures { textures: &mut self.textures, data: &self.data, images: &mut self.images, formats: self.formats.as_deref() },
             meshes: &mut self.meshes, materials: &mut self.materials,
-            bindposes: &mut self.bindposes, morphs: &mut self.cache.morphs, levels: &mut self.cache.levels,
+            bindposes: &mut self.bindposes, morphs: &mut cache.morphs, levels: &mut cache.levels,
         }
     }
 
@@ -2306,10 +2309,11 @@ impl ModelCtx<'_> {
             return model.clone();
         }
         let mut share = self.cache.shared_geometry(&path);
+        let cache = &mut *self.cache;
         let mut stores = Stores {
             textures: StoreTextures { textures: &mut self.textures, data: &self.data, images: &mut self.images, formats: self.formats.as_deref() },
             meshes: &mut self.meshes, materials: &mut self.materials,
-            bindposes: &mut self.bindposes, morphs: &mut self.cache.morphs, levels: &mut self.cache.levels,
+            bindposes: &mut self.bindposes, morphs: &mut cache.morphs, levels: &mut cache.levels,
         };
         let asked = Asked { external: Some(clip), ..default() };
         let model = crate::guard::guarded(|| prepare_unguarded(&mut stores, &path, asked, &mut share))
@@ -2319,13 +2323,14 @@ impl ModelCtx<'_> {
     }
 
     fn prepare(&mut self, path: &str, asked: Asked<'_>, share: &mut SharedGeometry) -> Result<PreparedModel, String> {
+        let cache = &mut *self.cache;
         let mut stores = Stores {
             textures: StoreTextures { textures: &mut self.textures, data: &self.data, images: &mut self.images, formats: self.formats.as_deref() },
             meshes: &mut self.meshes,
             materials: &mut self.materials,
             bindposes: &mut self.bindposes,
-            morphs: &mut self.cache.morphs,
-            levels: &mut self.cache.levels,
+            morphs: &mut cache.morphs,
+            levels: &mut cache.levels,
         };
         prepare_into(&mut stores, path, asked, share)
     }
