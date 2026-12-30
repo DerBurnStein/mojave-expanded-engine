@@ -643,6 +643,7 @@ fn knocks(
     time: Res<Time<Real>>,
     mut out: MessageWriter<PlaySound>,
     mut seen: Local<HashSet<u32>>,
+    mut heard: Local<(u64, (u64, u64, usize, usize))>,
 ) {
     let (Some(sfx), Some(phys)) = (sfx, phys) else { return };
     let ws = &mut *ws;
@@ -660,11 +661,21 @@ fn knocks(
     let steps = phys.world.steps();
     let stepped = steps != ws.steps;
     ws.steps = steps;
-    let bodies = phys.placed_dynamic.keys().copied().chain(phys.created.iter().filter(|(_, c)| c.dynamic).map(|(&id, _)| id));
+    // Only those that may have moved, when they are listed (`crate::phys::stirred`), no list
+    // was missed since, and the same bodies are there: one at rest is still, as it was.
+    let ((number, listed), key) = (phys.walks.for_knocks(), phys.loose_key());
+    let listed = listed.filter(|_| key == heard.1 && number <= heard.0 + 1);
+    let again = number == heard.0;
+    *heard = (number, key);
+    let bodies: Box<dyn Iterator<Item = u32> + '_> = match listed {
+        Some(_) if again => Box::new(std::iter::empty()),
+        Some(ids) => Box::new(ids.iter().copied().filter(|&id| phys.is_loose(id))),
+        None => Box::new(phys.placed_dynamic.keys().copied().chain(phys.created.iter().filter(|(_, c)| c.dynamic).map(|(&id, _)| id))),
+    };
     // Kept across frames for its memory; this frame's bodies only.
     seen.clear();
     for id in bodies {
-        let Some(b) = phys.world.ref_bodies(id).first().copied() else { continue };
+        let Some(b) = phys.world.first_body(id) else { continue };
         seen.insert(id);
         let vel = if b.sleeping { [0.0; 3] } else { b.linvel };
         let Some(t) = ws.tracked.get_mut(&id) else {
@@ -705,7 +716,9 @@ fn knocks(
             if se_override.is_some() { " [sound extender]" } else { "" },
         );
     }
-    ws.tracked.retain(|id, _| seen.contains(id));
+    if listed.is_none() {
+        ws.tracked.retain(|id, _| seen.contains(id));
+    }
 }
 
 /// Pick-ups, drops, containers, activators and the sounds scripts ask for.
@@ -2754,6 +2767,94 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same knocks at the same frames whether all loose bodies are listened to or those
+    /// that may have moved (`crate::phys::stirred`), with bodies thrown, taken away and
+    /// brought in between.
+    #[test]
+    fn knocks_among_the_stirred_are_those_among_all() {
+        use crate::phys::stirred::Mode;
+        use crate::phys::{PhysState, PlacedDynamic};
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+        use fnv_combat::fx::{FxForms, Sound};
+        use fnv_phys::RefPose;
+        use std::time::Duration;
+
+        const FIRST: u32 = 0x0000_5001;
+        let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let object = move |half: [f32; 3], motion: Motion| CollisionObject {
+            node: None,
+            node_block: 0,
+            node_transform: Iso::IDENTITY,
+            body_transform: Iso::IDENTITY,
+            motion,
+            layer: 4,
+            mass: 1.0,
+            friction: 0.5,
+            restitution: 0.0,
+            shape: Shape::Box { half_extents: half }.into(),
+            shell: 0.0,
+            material: Some(24),
+            wind: false,
+        };
+        let bring = move |phys: &mut PhysState, i: u32, z: f32| {
+            let at = [60.0 * i as f32 - 300.0, 0.0, z];
+            phys.world.add_ref(&RefPose { form_id: FIRST + i, position: at, rotation: identity, scale: 1.0 }, &[object([8.0; 3], Motion::Dynamic)]);
+            phys.placed_dynamic.insert(FIRST + i, PlacedDynamic { local: Iso::IDENTITY, scale: 1.0, added: (at, identity), moved: false, rested: false });
+        };
+        let run = |mode: Mode| {
+            let mut phys = PhysState::default();
+            phys.walks.mode = mode;
+            phys.world.add_ref(&RefPose { form_id: 0x5000, position: [0.0, 0.0, -10.0], rotation: identity, scale: 1.0 }, &[object([900.0, 900.0, 10.0], Motion::Static)]);
+            for i in 0..10 {
+                bring(&mut phys, i, 9.0);
+            }
+            let mut fx_forms = FxForms::default();
+            for (id, edid) in [(FormId(0xE1), "PHYBottleH"), (FormId(0xE2), "PHYBottleL")] {
+                fx_forms.sounds.insert(id, Sound { edid: Some(edid.into()), ..Sound::default() });
+            }
+            let frame = move |mut n: Local<u32>, mut phys: ResMut<PhysState>, mut sim: ResMut<SimState>| {
+                match *n {
+                    150 => assert!(phys.world.push_dynamic([-60.0, 20.0, 0.0], 130.0, 600.0) > 1),
+                    // Taken away, and later another under its number, falling.
+                    220 => {
+                        phys.world.remove_ref(FIRST + 9);
+                        phys.placed_dynamic.remove(&(FIRST + 9));
+                    }
+                    260 => bring(&mut phys, 9, 700.0),
+                    420 => assert!(phys.world.push_dynamic([240.0, 20.0, 0.0], 130.0, 600.0) > 0),
+                    _ => {}
+                }
+                // Some frames without a step, some with two.
+                for _ in 0..[1, 1, 0, 2][*n as usize % 4] {
+                    phys.world.step();
+                }
+                *n += 1;
+                phys.settle_placed(&mut sim.world);
+                phys.list_for_knocks();
+            };
+            let mut app = App::new();
+            app.insert_resource(SimState::over_placed((0..10).map(|i| crate::sim::placed_ref(FIRST + i))))
+                .insert_resource(phys)
+                .insert_resource(Sfx::new(fx_forms))
+                .init_resource::<WorldSounds>()
+                .insert_resource(Time::<Real>::default())
+                .add_message::<PlaySound>()
+                .add_systems(Update, (frame, knocks).chain());
+            let mut heard = Vec::new();
+            for f in 0..700 {
+                app.world_mut().resource_mut::<Time<Real>>().advance_by(Duration::from_millis(16));
+                app.update();
+                let mut played = app.world_mut().resource_mut::<bevy::ecs::message::Messages<PlaySound>>();
+                heard.extend(played.drain().map(|m| (f, m.sound, m.at)));
+            }
+            let s = app.world().resource::<WorldSounds>();
+            (heard, s.stats.knocks, s.stats.knocks_hard, s.tracked.len())
+        };
+        let all = run(Mode::All);
+        assert!(all.0.iter().any(|k| (150..220).contains(&k.0)) && all.0.iter().any(|k| k.0 > 420), "{all:?}");
+        assert_eq!(all, run(Mode::Stirred));
     }
 
     /// A map's entries in order, by their Debug form (the sound types have no `PartialEq`).

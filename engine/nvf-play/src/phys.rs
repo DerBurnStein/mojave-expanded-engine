@@ -44,6 +44,7 @@ mod loader;
 pub mod prepare;
 pub mod sinking;
 pub mod step_lift;
+pub mod stirred;
 #[cfg(test)]
 mod tests;
 mod trace;
@@ -157,6 +158,8 @@ pub struct PhysState {
     /// Poses of `follow_only` references put in place without building their collision
     /// again ([`PhysState::repose_ref`]), for the counts.
     pub followed: u64,
+    /// Which loose items the settle write-backs and the knocks look at ([`stirred`]).
+    pub walks: stirred::Walks,
     /// Placed clutter and dropped items drawn between physics steps this frame
     /// ([`PhysState::drawn_ref_pose`]).
     pub between: DrawnBetween,
@@ -328,6 +331,7 @@ impl PhysState {
             moved_now: Vec::new(),
             follow_only: BTreeSet::new(),
             followed: 0,
+            walks: stirred::Walks::default(),
             between: DrawnBetween::default(),
             doors: BTreeMap::new(),
             animated: BTreeMap::new(),
@@ -2205,6 +2209,8 @@ impl PhysState {
     /// [engineering choice: not met yet].
     pub fn repose_ref(&mut self, ctx: &LoadCtx, id: u32, now: f64) {
         let Some(s) = ctx.sim.world.peek(FormId(id)) else { return };
+        // The simulation's pose changed, not the body's: the settle write-back compares them.
+        self.walks.touch(id);
         let single = match self.created.get(&id) {
             Some(cb) => cb.local.filter(|_| cb.dynamic).map(|l| (l, 1.0)),
             None => self.placed_dynamic.get(&id).map(|p| (p.local, p.scale)),
@@ -2673,84 +2679,35 @@ impl PhysState {
     /// finds them where physics put them. Logs each one coming to rest (its body asleep).
     /// Returns the references whose pose changed.
     pub fn settle_created(&mut self, index: &WorldIndex, world_id: u32, sim: &mut World) -> Vec<u32> {
-        let mut moved = Vec::new();
-        let mut lost = Vec::new();
-        // Moving bodies to check against the terrain, and those that woke after resting
-        // (`sinking`, #2753).
-        let mut awake = Vec::new();
-        let mut woke = Vec::new();
-        let now = self.world.stepped_secs();
-        // Game seconds stepped since: under a slowed clock the steps are shorter, so the steps
-        // times the step now would count the ones before at the wrong length.
-        let elapsed = |since: f64| (self.world.stepped_secs() - since) as f32;
-        for (&id, cb) in self.created.iter_mut() {
-            let Some(local) = cb.local.filter(|_| cb.dynamic) else { continue };
-            let Some(b) = self.world.ref_bodies(id).first().copied() else { continue };
-            let (pos, rot) = dropped::ref_pose_from_body(&b, &local, 1.0);
-            if !b.sleeping && !cb.sank {
-                awake.push((id, b.linvel));
+        let mut out = CreatedSettled::default();
+        let look = self.look_created();
+        let world: &PhysWorld = &self.world;
+        match look {
+            None => {
+                for (&id, cb) in self.created.iter_mut() {
+                    settle_created_one(world, index, id, cb, sim, &mut out);
+                    self.walks.keep_created(id, cb);
+                }
             }
-            let t = elapsed(cb.added_at);
-            if CREATED_MARKS.get(cb.marks).is_some_and(|&m| t >= m) {
-                cb.marks += 1;
-                info!(
-                    "dropped 0x{id:08X} {t:.1} s after its collision was added: at ({:.1}, {:.1}, {:.1}), {:.1} below the start, speed {:.0} units/s{}",
-                    pos[0],
-                    pos[1],
-                    pos[2],
-                    cb.start[2] - pos[2],
-                    b.linvel.iter().map(|v| v * v).sum::<f32>().sqrt(),
-                    if b.sleeping { ", at rest" } else { "" }
-                );
-            }
-            if pos[2] < cb.start[2] - CREATED_FELL_THROUGH {
-                lost.push(id);
-                continue;
-            }
-            // Compared through `peek` first, and taken for writing only when the pose
-            // differs: `World::get` counts as a change of a created item
-            // (`World::non_actor_created_gen`), and taking it for every body on every
-            // frame, resting ones too, had `dropped::sync_drawn` build its plan again on
-            // every frame (0.48 ms a frame in a loaded save, 250 plugins [observed: Tracy,
-            // `dropped::full` on 3,187 of 3,194 frames, each for that count alone]).
-            let differs = |s: &fnv_sim::world::RefState| {
-                let dist = (0..3).map(|i| (pos[i] - s.pos[i]).powi(2)).sum::<f32>().sqrt();
-                dist > 0.01 || max_diff(&ref_rotation(s.rot), &rot) > 1e-4
-            };
-            if sim.peek(FormId(id)).is_none_or(differs) {
-                let Ok(s) = sim.get(FormId(id)) else { continue };
-                if differs(s) {
-                    s.pos = pos;
-                    s.rot = ref_angles(&rot);
-                    // Moved from where the drop put it: its way from the holder was checked.
-                    s.dropped_from = None;
-                    // Outdoors the reference is in the grid cell containing it (as an actor
-                    // is after a teleport into a worldspace [observed, simulation.md §5]).
-                    let world = s.cell.and_then(|c| index.cells.get(&c.0)).and_then(|c| c.world);
-                    if let Some(&cell) = world.and_then(|w| index.worldspaces.get(&w)).and_then(|w| w.grid.get(&cell_of(pos[0], pos[1]))) {
-                        s.cell = Some(FormId(cell));
+            Some(look) => {
+                for id in look.named {
+                    let Some(cb) = self.created.get_mut(&id) else { continue };
+                    settle_created_one(world, index, id, cb, sim, &mut out);
+                    self.walks.keep_created(id, cb);
+                }
+                for id in look.others {
+                    let Some(cb) = self.created.get_mut(&id) else { continue };
+                    let was = (cb.settled, cb.marks, out.len());
+                    settle_created_one(world, index, id, cb, sim, &mut out);
+                    if was != (cb.settled, cb.marks, out.len()) {
+                        self.walks.note_missed("dropped", id);
+                        self.walks.keep_created(id, cb);
                     }
-                    moved.push(id);
                 }
-            }
-            if b.sleeping && !cb.settled {
-                cb.settled = true;
-                cb.rested_at = Some(now);
-                info!(
-                    "dropped 0x{id:08X} came to rest at ({:.1}, {:.1}, {:.2}), {:.1} below where its collision was added, {:.2} s after",
-                    pos[0],
-                    pos[1],
-                    pos[2],
-                    cb.start[2] - pos[2],
-                    elapsed(cb.added_at)
-                );
-            } else if !b.sleeping {
-                if cb.settled {
-                    woke.push((id, cb.rested_at.map_or(0.0, |r| (now - r) as f32), pos));
-                }
-                cb.settled = false;
+                out.moved.sort_unstable();
             }
         }
+        let CreatedSettled { moved, lost, awake, woke } = out;
         self.note_created_sinking(woke, awake);
         for id in lost {
             let start = self.created.remove(&id).map(|c| c.start);
@@ -2781,38 +2738,38 @@ impl PhysState {
     /// references whose pose changed.
     pub fn settle_placed(&mut self, sim: &mut World) -> Vec<u32> {
         let mut changed = Vec::new();
-        for (&id, p) in self.placed_dynamic.iter_mut() {
+        let look = self.look_placed();
+        let world: &PhysWorld = &self.world;
+        let Some(look) = look else {
+            for (&id, p) in self.placed_dynamic.iter_mut() {
+                if self.follow_only.contains(&id) {
+                    self.walks.keep_placed(id);
+                } else if settle_placed_one(world, id, p, sim) {
+                    changed.push(id);
+                }
+            }
+            return changed;
+        };
+        for id in look.named {
+            let Some(p) = self.placed_dynamic.get_mut(&id) else { continue };
             if self.follow_only.contains(&id) {
-                continue;
-            }
-            let Some(b) = self.world.ref_bodies(id).first().copied() else { continue };
-            if b.sleeping && !p.moved {
-                continue;
-            }
-            let (pos, rot) = dropped::ref_pose_from_body(&b, &p.local, p.scale);
-            if !p.moved {
-                let dist = (0..3).map(|i| (pos[i] - p.added.0[i]).powi(2)).sum::<f32>().sqrt();
-                if dist < MOVED_DISTANCE && max_diff(&rot, &p.added.1) < MOVED_ROTATION {
-                    continue;
-                }
-                p.moved = true;
-                debug!("placed {id:08X} moved by physics: at ({:.1}, {:.1}, {:.1}), {dist:.1} from where it was added", pos[0], pos[1], pos[2]);
-            }
-            if b.sleeping != p.rested {
-                p.rested = b.sleeping;
-                if b.sleeping {
-                    let from = (0..3).map(|i| (pos[i] - p.added.0[i]).powi(2)).sum::<f32>().sqrt();
-                    debug!("placed {id:08X} came to rest at ({:.1}, {:.1}, {:.1}), {from:.1} from where it was added", pos[0], pos[1], pos[2]);
-                }
-            }
-            let Ok(s) = sim.get(FormId(id)) else { continue };
-            let dist = (0..3).map(|i| (pos[i] - s.pos[i]).powi(2)).sum::<f32>().sqrt();
-            if dist > 0.01 || max_diff(&ref_rotation(s.rot), &rot) > 1e-4 {
-                s.pos = pos;
-                s.rot = ref_angles(&rot);
+                self.walks.keep_placed(id);
+            } else if settle_placed_one(world, id, p, sim) {
                 changed.push(id);
             }
         }
+        for id in look.others {
+            let Some(p) = self.placed_dynamic.get_mut(&id).filter(|_| !self.follow_only.contains(&id)) else { continue };
+            let was = (p.moved, p.rested);
+            let wrote = settle_placed_one(world, id, p, sim);
+            if wrote || was != (p.moved, p.rested) {
+                self.walks.note_missed("placed", id);
+            }
+            if wrote {
+                changed.push(id);
+            }
+        }
+        changed.sort_unstable();
         changed
     }
 
@@ -3478,6 +3435,7 @@ impl PhysState {
     /// [design, #5771].
     pub fn swap_place(&mut self, staged: &mut PhysState, a: SwapArrival) -> [f32; 3] {
         std::mem::swap(self, staged);
+        self.walk_all_again();
         std::mem::swap(&mut self.stepper, &mut staged.stepper);
         std::mem::swap(&mut self.player_sink, &mut staged.player_sink);
         std::mem::swap(&mut self.sinks_owed, &mut staged.sinks_owed);
@@ -4001,7 +3959,7 @@ fn destruction_models(
 pub(crate) fn piles_pass_their_corpses(mut phys: ResMut<PhysState>, script: Option<Res<crate::script::ScriptState>>) {
     let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else { return };
     let phys = &mut *phys;
-    for &id in phys.created.keys() {
+    for id in phys.maybe_piles() {
         if phys.world.ref_passes_ragdoll(id).is_some() {
             continue;
         }
@@ -4010,6 +3968,131 @@ pub(crate) fn piles_pass_their_corpses(mut phys: ResMut<PhysState>, script: Opti
             info!("ash pile 0x{id:08X} passes through the body of {source}");
         }
     }
+}
+
+/// What [`PhysState::settle_created`] found of the dropped items it looked at.
+#[derive(Default)]
+struct CreatedSettled {
+    /// Their pose was written to the simulation.
+    moved: Vec<u32>,
+    /// Fallen through the world.
+    lost: Vec<u32>,
+    /// Moving bodies to check against the terrain, and those that woke after resting
+    /// (`sinking`, #2753).
+    awake: Vec<(u32, [f32; 3])>,
+    woke: Vec<(u32, f32, [f32; 3])>,
+}
+
+impl CreatedSettled {
+    fn len(&self) -> usize {
+        self.moved.len() + self.lost.len() + self.awake.len() + self.woke.len()
+    }
+}
+
+/// One dropped item of [`PhysState::settle_created`].
+fn settle_created_one(world: &PhysWorld, index: &WorldIndex, id: u32, cb: &mut CreatedBody, sim: &mut World, out: &mut CreatedSettled) {
+    let now = world.stepped_secs();
+    // Game seconds stepped since: under a slowed clock the steps are shorter, so the steps
+    // times the step now would count the ones before at the wrong length.
+    let elapsed = |since: f64| (now - since) as f32;
+    let Some(local) = cb.local.filter(|_| cb.dynamic) else { return };
+    let Some(b) = world.first_body(id) else { return };
+    let (pos, rot) = dropped::ref_pose_from_body(&b, &local, 1.0);
+    if !b.sleeping && !cb.sank {
+        out.awake.push((id, b.linvel));
+    }
+    let t = elapsed(cb.added_at);
+    if CREATED_MARKS.get(cb.marks).is_some_and(|&m| t >= m) {
+        cb.marks += 1;
+        info!(
+            "dropped 0x{id:08X} {t:.1} s after its collision was added: at ({:.1}, {:.1}, {:.1}), {:.1} below the start, speed {:.0} units/s{}",
+            pos[0],
+            pos[1],
+            pos[2],
+            cb.start[2] - pos[2],
+            b.linvel.iter().map(|v| v * v).sum::<f32>().sqrt(),
+            if b.sleeping { ", at rest" } else { "" }
+        );
+    }
+    if pos[2] < cb.start[2] - CREATED_FELL_THROUGH {
+        out.lost.push(id);
+        return;
+    }
+    // Compared through `peek` first, and taken for writing only when the pose
+    // differs: `World::get` counts as a change of a created item
+    // (`World::non_actor_created_gen`), and taking it for every body on every
+    // frame, resting ones too, had `dropped::sync_drawn` build its plan again on
+    // every frame (0.48 ms a frame in a loaded save, 250 plugins [observed: Tracy,
+    // `dropped::full` on 3,187 of 3,194 frames, each for that count alone]).
+    let differs = |s: &fnv_sim::world::RefState| {
+        let dist = (0..3).map(|i| (pos[i] - s.pos[i]).powi(2)).sum::<f32>().sqrt();
+        dist > 0.01 || max_diff(&ref_rotation(s.rot), &rot) > 1e-4
+    };
+    if sim.peek(FormId(id)).is_none_or(differs) {
+        let Ok(s) = sim.get(FormId(id)) else { return };
+        if differs(s) {
+            s.pos = pos;
+            s.rot = ref_angles(&rot);
+            // Moved from where the drop put it: its way from the holder was checked.
+            s.dropped_from = None;
+            // Outdoors the reference is in the grid cell containing it (as an actor
+            // is after a teleport into a worldspace [observed, simulation.md §5]).
+            let world = s.cell.and_then(|c| index.cells.get(&c.0)).and_then(|c| c.world);
+            if let Some(&cell) = world.and_then(|w| index.worldspaces.get(&w)).and_then(|w| w.grid.get(&cell_of(pos[0], pos[1]))) {
+                s.cell = Some(FormId(cell));
+            }
+            out.moved.push(id);
+        }
+    }
+    if b.sleeping && !cb.settled {
+        cb.settled = true;
+        cb.rested_at = Some(now);
+        info!(
+            "dropped 0x{id:08X} came to rest at ({:.1}, {:.1}, {:.2}), {:.1} below where its collision was added, {:.2} s after",
+            pos[0],
+            pos[1],
+            pos[2],
+            cb.start[2] - pos[2],
+            elapsed(cb.added_at)
+        );
+    } else if !b.sleeping {
+        if cb.settled {
+            out.woke.push((id, cb.rested_at.map_or(0.0, |r| (now - r) as f32), pos));
+        }
+        cb.settled = false;
+    }
+}
+
+/// One placed reference of [`PhysState::settle_placed`]: whether its pose was written.
+fn settle_placed_one(world: &PhysWorld, id: u32, p: &mut PlacedDynamic, sim: &mut World) -> bool {
+    let Some(b) = world.first_body(id) else { return false };
+    if b.sleeping && !p.moved {
+        return false;
+    }
+    let (pos, rot) = dropped::ref_pose_from_body(&b, &p.local, p.scale);
+    if !p.moved {
+        let dist = (0..3).map(|i| (pos[i] - p.added.0[i]).powi(2)).sum::<f32>().sqrt();
+        if dist < MOVED_DISTANCE && max_diff(&rot, &p.added.1) < MOVED_ROTATION {
+            return false;
+        }
+        p.moved = true;
+        debug!("placed {id:08X} moved by physics: at ({:.1}, {:.1}, {:.1}), {dist:.1} from where it was added", pos[0], pos[1], pos[2]);
+    }
+    if b.sleeping != p.rested {
+        p.rested = b.sleeping;
+        if b.sleeping {
+            let from = (0..3).map(|i| (pos[i] - p.added.0[i]).powi(2)).sum::<f32>().sqrt();
+            debug!("placed {id:08X} came to rest at ({:.1}, {:.1}, {:.1}), {from:.1} from where it was added", pos[0], pos[1], pos[2]);
+        }
+    }
+    let Ok(s) = sim.get(FormId(id)) else { return false };
+    let dist = (0..3).map(|i| (pos[i] - s.pos[i]).powi(2)).sum::<f32>().sqrt();
+    let differs = dist > 0.01 || max_diff(&ref_rotation(s.rot), &rot) > 1e-4;
+    if differs {
+        s.pos = pos;
+        s.rot = ref_angles(&rot);
+    }
+    differs
 }
 
 /// The settle write-back for dropped items ([`PhysState::settle_created`]) after the
@@ -4027,6 +4110,7 @@ pub(crate) fn settle_created(d: Res<PlayWorld>, mut sim: ResMut<SimState>, mut p
         r.frame_secs = Some(r.frame_secs.unwrap_or(0.0) + secs);
     }
     phys.moved_now = if phys.placed_dynamic.is_empty() { Vec::new() } else { phys.settle_placed(&mut sim.world) };
+    phys.list_for_knocks();
     // What is drawn between the steps this frame (after `settle_placed`, which marks
     // clutter moved).
     phys.update_between();
@@ -4265,6 +4349,7 @@ fn report(mut exit: MessageReader<AppExit>, phys: Res<PhysState>, f: Res<FrameTi
     // Bodies a query's refresh had to put back into rapier's islands (`fnv_phys::islands`):
     // without it they froze, and could crash rapier later.
     info!("physics: island repairs after query refreshes: {} bodies", phys.world.refresh_stats().repair_islands);
+    phys.report_walks();
     // Placed bodies physics has moved (pushed, shot, knocked over), as they are now.
     for (&id, p) in phys.placed_dynamic.iter().filter(|(_, p)| p.moved) {
         if let Some(b) = phys.world.ref_bodies(id).first() {
