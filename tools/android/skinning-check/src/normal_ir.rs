@@ -30,13 +30,14 @@ pub struct Buffers {
 }
 impl Buffers {
     fn load(&self, binding: u32, path: &[usize]) -> Result<Value> {
-        let joints = match (binding, path) {
+        // The joints are a bare array in the shader before, and the field of a struct since.
+        let (joints, joint) = match (binding, path) {
             (0, [_, 0]) => return Ok(Value::U(self.skin_index)),
-            (1, [0, _]) => &self.joints,
-            (6, [0, _]) => &self.previous_joints,
+            (1, [joint] | [0, joint]) => (&self.joints, *joint),
+            (6, [joint] | [0, joint]) => (&self.previous_joints, *joint),
             other => return Err(format!("unsupported buffer read: {other:?}")),
         };
-        let joint = joints.get(path[1]).ok_or("read past the joints")?;
+        let joint = joints.get(joint).ok_or("read past the joints")?;
         Ok(Value::M(joint.map(Vec::from).into()))
     }
 }
