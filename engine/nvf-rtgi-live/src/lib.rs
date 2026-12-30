@@ -25,7 +25,8 @@
 //! caller's order, and [`Config::window`] makes `solve_texture` write each point's sky moments (m S0, m S_up) into
 //! the alphas of slabs 2 and 3 and judge its validity itself ([`inside_of`]).
 //! [`Kernel::fed`] and [`Live::fed`] ([design]) read the volume of the round before at every lit hit, one more bounce a
-//! round (fed.rs; nvf-rtgi's `fed_gathered` is the reference). Nothing in the engine makes one yet.
+//! round (fed.rs; nvf-rtgi's `fed_gathered` is the reference). An entry that is asked for further bounces
+//! ([`EntryConfig::further`], [`WgpuWaves::with_further`]) takes its moments waves so; by default none does.
 //! The pipelines never go through Bevy's cache: they are in no list of pipelines that a later start makes ahead.
 //! `examples/rtgi-live-check` holds the kernel against the CPU on scenes made in code.
 
@@ -40,7 +41,7 @@ mod tables;
 
 pub use accel::{allowance, fits, live_writes, measure_with, room_charge, scoped, sized, sizes, supported, Asked, BuildSizes, Charge, Measure, Sizer, INSTANCE_BYTES, ROUND, TOP_BYTES, TRIANGLE_BYTES};
 pub use budget::{default_ceiling, set_default_ceiling, Budget, Reservation, Usage, DEFAULT_CEILING};
-pub use entry::{enter, enter_and_fit, Cause, CpuWaves, Entered, EntryConfig, EntryRoom, Kept, Rate, Refusal, Timings, Waves, WgpuWaves};
+pub use entry::{enter, enter_and_fit, Cause, CpuWaves, Entered, EntryConfig, EntryRoom, Further, Kept, Rate, Refusal, Timings, Waves, WgpuWaves};
 pub use fed::Placed;
 pub use live::{Last, Poll, Until};
 pub use live::{answers_of, inside_of, meetings_of, probes_of, reach_of, read_back, skipped_of, Answer, Config, Kernel, Live, Meeting, Relight, Room, RoomView, Target, WindowEmission, MOST_RAYS_A_DISPATCH, WGSL};

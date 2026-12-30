@@ -2,7 +2,7 @@
 //! nvf-rtgi's [`nvf_rtgi::fed_gathered`] has it. One round is one more bounce.
 //!
 //! It is a shader of its own, made of kernel.wgsl's text and fed.wgsl's: a kernel that is not fed is made of the same
-//! text as ever, so nothing it computes can change. Off everywhere; nothing in the engine makes a fed one yet.
+//! text as ever, so nothing it computes can change. Off unless the engine is asked for further bounces.
 
 use crate::live::WGSL;
 use nvf_rtgi::V3;
@@ -50,6 +50,11 @@ pub struct Placed {
 }
 
 impl Placed {
+    /// Of a volume as it was solved.
+    pub fn of(v: &nvf_rtgi::SolvedVolume) -> Placed {
+        Placed { origin: V3(v.origin), spacing: v.spacing, dimensions: v.dimensions, offset: v.offset }
+    }
+
     /// Of a texture of this size, or why not.
     pub(crate) fn words(&self, size: [u32; 3]) -> Result<[u32; LAST / 4], String> {
         let [x, y, z] = self.dimensions.map(|d| u64::from(d) + 2);

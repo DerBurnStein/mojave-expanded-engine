@@ -136,6 +136,11 @@ impl Kernel {
         })
     }
 
+    /// Whether it reads the volume of the round before ([`Kernel::fed`]).
+    pub fn is_fed(&self) -> bool {
+        self.fed
+    }
+
     pub fn target(&self) -> Target {
         self.target
     }
@@ -429,6 +434,27 @@ impl Last {
         let place = scoped(device, "a last volume", || held(device, "rtgi_live_last", &words, wgpu::BufferUsages::UNIFORM))??;
         Ok(Last { view: view.clone(), place })
     }
+
+    /// Without light yet, in a texture of its own of `size`, for [`Live::hand_down`]: 8 bytes a texel.
+    pub fn dark(device: &wgpu::Device, size: wgpu::Extent3d, placed: &Placed) -> Result<Last, String> {
+        let view = scoped(device, "a last volume", || {
+            let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+            let texture = device.create_texture(&wgpu::TextureDescriptor { label: Some("rtgi_live_last"), size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D3, format: wgpu::TextureFormat::Rgba16Float, usage, view_formats: &[] });
+            texture.create_view(&Default::default())
+        })?;
+        Last::new(device, &view, placed)
+    }
+
+    /// `volume` as it was solved, in a texture of its own that the queue's next submit fills: its bytes once in the
+    /// texture and once staged until that submit is done.
+    pub fn of(device: &wgpu::Device, queue: &wgpu::Queue, volume: &nvf_rtgi::SolvedVolume) -> Result<Last, String> {
+        let [width, height, depth_or_array_layers] = volume.atlas;
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers };
+        let last = Last::dark(device, size, &Placed::of(volume))?;
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8 * width), rows_per_image: Some(height) };
+        scoped(device, "a last volume", || queue.write_texture(last.view.texture().as_image_copy(), &volume.rgba16f_le, layout, size))?;
+        Ok(last)
+    }
 }
 
 /// The points of a room, the light, and where the light around them goes.
@@ -487,6 +513,12 @@ impl Live {
     #[allow(clippy::too_many_arguments)]
     pub fn texture_gated<G>(device: &wgpu::Device, kernel: Arc<Kernel>, room: Arc<Room>, points: &Points, light: &PackedLight, config: &Config, atlas: &wgpu::TextureView, gate: &impl Fn() -> G) -> Result<Live, String> {
         Self::packed_gated(device, kernel, room, points, light, config, Some(atlas), None, gate)
+    }
+
+    /// [`Live::texture_gated`] of a fed kernel ([`Live::fed`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn fed_gated<G>(device: &wgpu::Device, kernel: Arc<Kernel>, room: Arc<Room>, points: &Points, light: &PackedLight, config: &Config, atlas: &wgpu::TextureView, last: &Last, gate: &impl Fn() -> G) -> Result<Live, String> {
+        Self::packed_gated(device, kernel, room, points, light, config, Some(atlas), Some(last), gate)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -649,6 +681,24 @@ impl Live {
 
     pub fn points(&self) -> u32 {
         self.count
+    }
+
+    /// Whether its surfaces send on the light of the round before ([`Live::fed`]).
+    pub fn is_fed(&self) -> bool {
+        self.kernel.fed
+    }
+
+    /// The volume as its texture has it, copied to where the batches encoded from now on read the round before's: call
+    /// it between rounds, of a volume that a whole round wrote. The texture needs `COPY_SRC` and the last volume's
+    /// `COPY_DST`; false, with nothing encoded, where one does not have it or nothing is fed.
+    pub fn hand_down(&self, encoder: &mut wgpu::CommandEncoder) -> bool {
+        let Some((atlas, last)) = self.atlas.as_ref().zip(self.last.as_ref()) else { return false };
+        let (from, to) = (atlas.texture(), last.view.texture());
+        if !from.usage().contains(wgpu::TextureUsages::COPY_SRC) || !to.usage().contains(wgpu::TextureUsages::COPY_DST) || from.size() != to.size() {
+            return false;
+        }
+        encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), from.size());
+        true
     }
 
     /// Batches of a whole round, and the points of each but the last.

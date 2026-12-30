@@ -3,7 +3,7 @@
 use crate::budget::{Budget, Reservation};
 use crate::live::{Poll, Until};
 use crate::{PackedLight, Points, Room};
-use nvf_rtgi::{classified, directions, fit, gathered, reach_by, Cancel, Failed, FitConfig, FitOutcome, GatherConfig, LightState, Moments, Place, PreparedScene, ReachedBy, Reason, Seeds, SolveConfig, SolvedVolume, V3};
+use nvf_rtgi::{classified, directions, fed_gathered, fit, gathered, reach_by, Cancel, Failed, FitConfig, FitOutcome, GatherConfig, LightState, Moments, Place, PreparedScene, Reader, ReachedBy, Reason, Seeds, SolveConfig, SolvedVolume, V3};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -63,13 +63,16 @@ pub struct EntryConfig {
     pub deadline: Instant,
     /// A complete fit configuration. By default the fit uses the volume's emission, offset and gather thread count.
     pub fit: Option<FitConfig>,
+    /// Bounces after the first ([design]), at the most: so many moments waves more, each fed the volume of the one
+    /// before ([`Waves::again`]). 0 by default: the one bounce, by the waves and to the bits it always had.
+    pub further: u32,
 }
 
 impl EntryConfig {
     pub fn new(deadline: Instant) -> Self {
         let mut gather = GatherConfig::default();
         gather.limits.points = POINTS;
-        Self { gather, offset: SolveConfig::default().offset, deadline, fit: None }
+        Self { gather, offset: SolveConfig::default().offset, deadline, fit: None, further: 0 }
     }
 
     /// The live flood counts all distinct candidates, including rejected ones.
@@ -123,6 +126,11 @@ pub trait Waves {
     fn prepare(&mut self, _room: &EntryRoom<'_>) -> Result<(), Refusal> { Ok(()) }
     fn reach(&mut self, room: &mut EntryRoom<'_>, places: &[Place], points: &[V3]) -> Result<Vec<[u32; 2]>, Failed>;
     fn moments(&mut self, room: &mut EntryRoom<'_>, points: &[V3]) -> Result<Vec<Moments>, Failed>;
+    /// [`Waves::moments`] at the same points once more, where every lit surface also sends on what `last`, the volume
+    /// of the wave before, says of the light around it: one more bounce. Refused, the entry keeps `last`.
+    fn again(&mut self, _room: &mut EntryRoom<'_>, _points: &[V3], _last: &SolvedVolume) -> Result<Vec<Moments>, Failed> {
+        Err(Failed::Unavailable(Reason::Input("further bounces")))
+    }
     /// Release the room on refusal, and on success what [`Waves::keep`] does not hand on. Submitted work owns its
     /// reservations until retirement.
     fn release(&mut self) {}
@@ -244,6 +252,12 @@ impl Waves for CpuWaves {
     fn moments(&mut self, room: &mut EntryRoom<'_>, points: &[V3]) -> Result<Vec<Moments>, Failed> {
         gathered(room.scene, room.light, points, &self.rays, &room.config.gather, room.stop)
     }
+
+    fn again(&mut self, room: &mut EntryRoom<'_>, points: &[V3], last: &SolvedVolume) -> Result<Vec<Moments>, Failed> {
+        let last = Reader::new(last).map_err(|_| Failed::Internal)?;
+        let probes = fed_gathered(room.scene, room.light, &last, points, &self.rays, &room.config.gather, false, room.stop)?;
+        Ok(probes.into_iter().map(|p| p.moments).collect())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -254,7 +268,16 @@ pub struct Timings {
     pub reach: Duration,
     pub moments: Duration,
     pub pack: Duration,
+    /// The waves of the bounces after the first, with their packing ([`EntryConfig::further`]).
+    pub further: Duration,
     pub fit: Duration,
+}
+
+/// The bounces after the first that an entry's volume has ([`EntryConfig::further`]), and why not all that were asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Further {
+    pub bounces: u32,
+    pub stopped: Option<String>,
 }
 
 #[derive(Debug)]
@@ -264,6 +287,7 @@ pub struct Entered {
     pub timings: Timings,
     /// GPU moments rows whose counters classify an already reached place as invalid.
     pub invalid_moment_points: usize,
+    pub further: Further,
     /// Estimated peak admitted during this visit, including work still retiring from an earlier visit.
     pub peak_bytes: u64,
     /// The atlas's allowance. Keep it with the volume when handing it to the uploader.
@@ -272,7 +296,50 @@ pub struct Entered {
     pub kept: Result<Kept, String>,
 }
 
-fn run(room: &mut EntryRoom<'_>, seeds: &Seeds, waves: &mut impl Waves, timings: &mut Timings) -> Result<(ReachedBy, SolvedVolume, Reservation), Refusal> {
+/// Whether one more bounce is begun with `left` until the deadline, the wave before having taken `wave`: it takes about
+/// as long, the fit comes after it, and a visit is not to be lost for a bounce more.
+fn time_for(left: Duration, wave: Duration) -> bool {
+    left >= wave.saturating_mul(4)
+}
+
+/// The bounces after the first, each from the volume of the one before. Only a cancelled or an expired visit is refused
+/// here: whatever else stops them leaves the volume there is, whole.
+fn bounce_on(room: &mut EntryRoom<'_>, waves: &mut impl Waves, points: &[V3], reached: &ReachedBy, volume: &mut SolvedVolume, most: u32, wave: Duration) -> Result<Further, Refusal> {
+    let mut done = Further::default();
+    if most > 0 {
+        room.budget.set_stage("further");
+    }
+    while done.bounces < most {
+        room.until.check("further")?;
+        if !time_for(room.until.deadline.saturating_duration_since(Instant::now()), wave) {
+            done.stopped = Some("too little time left".into());
+            break;
+        }
+        let answer = waves.again(room, points, volume);
+        let next = room.result("further", answer).and_then(|moments| {
+            if moments.len() != points.len() {
+                return Err(Refusal::solver("further", Failed::Internal));
+            }
+            let lit = reached.reached.iter().copied().zip(moments).collect();
+            room.result("further", SolvedVolume::of_points(&lit, reached.coverage, room.config))
+        });
+        match next {
+            Ok(next) => *volume = next,
+            Err(why) if matches!(why.reason, Cause::Deadline | Cause::Solver(Failed::Cancelled)) => return Err(why),
+            Err(why) => {
+                done.stopped = Some(why.to_string());
+                break;
+            }
+        }
+        done.bounces += 1;
+    }
+    Ok(done)
+}
+
+/// What [`run`] leaves: the places, their light, the atlas's allowance and the bounces after the first.
+type Solved = (ReachedBy, SolvedVolume, Reservation, Further);
+
+fn run(room: &mut EntryRoom<'_>, seeds: &Seeds, waves: &mut impl Waves, further: u32, timings: &mut Timings) -> Result<Solved, Refusal> {
     let start = Instant::now();
     let (scene, config, stop) = (room.scene, room.config, room.stop);
     room.budget.set_stage("reach");
@@ -302,9 +369,13 @@ fn run(room: &mut EntryRoom<'_>, seeds: &Seeds, waves: &mut impl Waves, timings:
     room.budget.set_stage("pack");
     room.until.check("pack")?;
     let lit = reached.reached.iter().copied().zip(moments).collect();
-    let volume = room.result("pack", SolvedVolume::of_points(&lit, reached.coverage, config))?;
+    let mut volume = room.result("pack", SolvedVolume::of_points(&lit, reached.coverage, config))?;
     timings.pack += start.elapsed();
-    Ok((reached, volume, atlas))
+
+    let (start, wave) = (Instant::now(), timings.moments + start.elapsed());
+    let further = bounce_on(room, waves, &points, &reached, &mut volume, further, wave)?;
+    timings.further = start.elapsed();
+    Ok((reached, volume, atlas, further))
 }
 
 /// Classify the flood, gather its reached places and pack their light in the solver's atlas order.
@@ -324,16 +395,16 @@ pub fn enter(scene: &PreparedScene, light: &LightState, seeds: &Seeds, cfg: &Ent
     let answer = waves.prepare(&room).and_then(|()| {
         room.until.check("prepare")?;
         timings.prepare = start.elapsed();
-        run(&mut room, seeds, waves, &mut timings)
+        run(&mut room, seeds, waves, cfg.further, &mut timings)
     }).and_then(|done| until.check("pack").map(|()| done));
     let kept = match &answer {
-        Ok((reached, volume, _)) => waves.keep(reached, volume),
+        Ok((reached, volume, ..)) => waves.keep(reached, volume),
         Err(_) => {
             waves.release();
             Err("the entry was refused".into())
         }
     };
-    let (reached, volume, atlas_reservation) = answer?;
+    let (reached, volume, atlas_reservation, further) = answer?;
     // Keeping may wait for the device's gate.
     if let Err(why) = until.check("pack") {
         if let Ok(kept) = kept {
@@ -341,7 +412,7 @@ pub fn enter(scene: &PreparedScene, light: &LightState, seeds: &Seeds, cfg: &Ent
         }
         return Err(why);
     }
-    Ok(Entered { reached, volume, timings, invalid_moment_points: room.invalid_moment_points, peak_bytes: room.budget.peak(), atlas_reservation, kept })
+    Ok(Entered { reached, volume, timings, invalid_moment_points: room.invalid_moment_points, further, peak_bytes: room.budget.peak(), atlas_reservation, kept })
 }
 
 /// Fit once over the full sphere, using the emission and offset of the gathered volume.

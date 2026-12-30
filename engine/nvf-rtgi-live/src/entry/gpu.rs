@@ -5,8 +5,8 @@ use crate::accel::{room_charge, Charge};
 use crate::budget::{Budget, Reservation};
 use crate::live::{probe_row, read_batch, Gated, SLOT, SPARE_CORNER};
 use crate::tables::{MOST_NEAR, NEAR_WORDS, PLACE};
-use crate::{reach_of, scoped, Config, Kernel, Live, PackedLight, Points, Poll, Room, Tables, Target, Until};
-use nvf_rtgi::{directions, Failed, LightState, Moments, Place, ReachedBy, SolvedVolume, V3};
+use crate::{reach_of, scoped, Config, Kernel, Last, Live, PackedLight, Points, Poll, Room, Tables, Target, Until};
+use nvf_rtgi::{directions, Failed, LightState, Moments, Place, ReachedBy, Reason, SolvedVolume, V3};
 use std::cell::OnceCell;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -27,11 +27,14 @@ pub struct WgpuWaves<F = fn()> {
     queue: wgpu::Queue,
     reach: Arc<Kernel>,
     solve: Arc<Kernel>,
+    /// The fed moments kernel, for the bounces after the first ([`WgpuWaves::with_further`]).
+    fed: Option<Arc<Kernel>>,
     poll: Poll,
     gate: F,
     packed: Option<Packed>,
     submitted: Option<Box<dyn Fn(Target, u32) + Send + Sync>>,
-    /// Whether a successful entry hands its room on ([`WgpuWaves::keeping`]), and the moments wave's points.
+    /// Whether a successful entry hands its room on ([`WgpuWaves::keeping`]), and the moments wave's points (for the
+    /// bounces after the first too).
     hand_off: bool,
     points: Option<Result<(Points, Reservation), String>>,
     /// The moments wave's measured speed, handed on with the room.
@@ -43,13 +46,13 @@ impl WgpuWaves {
         if reach.target() != Target::Reach || solve.target() != Target::Moments {
             return Err(Refusal::device("prepare", "expected the reach and moments kernels".into()));
         }
-        Ok(Self { device, queue, reach, solve, poll, gate: || (), packed: None, submitted: None, hand_off: false, points: None, rate: None })
+        Ok(Self { device, queue, reach, solve, fed: None, poll, gate: || (), packed: None, submitted: None, hand_off: false, points: None, rate: None })
     }
 }
 
 impl<F> WgpuWaves<F> {
     pub fn with_gate<G, H: Fn() -> G>(self, gate: H) -> WgpuWaves<H> {
-        WgpuWaves { device: self.device, queue: self.queue, reach: self.reach, solve: self.solve, poll: self.poll, gate, packed: self.packed, submitted: self.submitted, hand_off: self.hand_off, points: self.points, rate: self.rate }
+        WgpuWaves { device: self.device, queue: self.queue, reach: self.reach, solve: self.solve, fed: self.fed, poll: self.poll, gate, packed: self.packed, submitted: self.submitted, hand_off: self.hand_off, points: self.points, rate: self.rate }
     }
 
     /// A successful entry hands its room and points on ([`Entered::kept`](super::Entered::kept)) instead of
@@ -58,6 +61,16 @@ impl<F> WgpuWaves<F> {
     pub fn keeping(mut self) -> Self {
         self.hand_off = true;
         self
+    }
+
+    /// With the kernel of the bounces after the first ([design], [`EntryConfig::further`](super::EntryConfig::further)):
+    /// [`Kernel::fed`] of [`Target::Moments`]. Without it an entry has the one bounce, whatever it asks for.
+    pub fn with_further(mut self, fed: Arc<Kernel>) -> Result<Self, Refusal> {
+        if fed.target() != Target::Moments || !fed.is_fed() {
+            return Err(Refusal::device("prepare", "expected the fed moments kernel".into()));
+        }
+        self.fed = Some(fed);
+        Ok(self)
     }
 
     /// Observe the target and dispatch count after a wave's final copy is submitted and its map requested.
@@ -185,6 +198,13 @@ fn built_line(triangles: u32, took: Duration, waited: bool) -> String {
 /// upload (`build`): the structures and the tables throughout, then the tables' upload or the build's scratch.
 fn prepare_peak(charge: Charge, tables: u64) -> u64 {
     charge.kept + tables + tables.max(charge.scratch)
+}
+
+/// What a further bounce's wave has beside a first one's: the volume it is fed, and the first wave's points where they
+/// were kept.
+struct Again<'a> {
+    last: &'a SolvedVolume,
+    points: Option<&'a Points>,
 }
 
 impl<G, F: Fn() -> G> WgpuWaves<F> {
@@ -348,9 +368,13 @@ impl<G, F: Fn() -> G> WgpuWaves<F> {
         Ok(Packed { room: Arc::new(room), rays: tables.rays(), primitive, light, dark, held })
     }
 
-    /// The answer, the points it was gathered at, and of the moments wave its measured speed.
-    fn round(&self, job: &EntryRoom<'_>, kernel: &Arc<Kernel>, points: &[V3]) -> Result<(Vec<u8>, Points, Option<Rate>), Refusal> {
-        let (stage, stride) = if kernel.target() == Target::Reach { ("reach", 8) } else { ("moments", 64) };
+    /// The answer, the points it was gathered at where they were made here, and of the moments wave its measured speed.
+    fn round(&self, job: &EntryRoom<'_>, kernel: &Arc<Kernel>, points: &[V3], again: Option<Again<'_>>) -> Result<(Vec<u8>, Option<Points>, Option<Rate>), Refusal> {
+        let (stage, stride) = match (kernel.target(), &again) {
+            (Target::Reach, _) => ("reach", 8),
+            (_, None) => ("moments", 64),
+            (_, Some(_)) => ("further", 64),
+        };
         let until = job.until(self.poll);
         until.check(stage)?;
         let api = |why| until.check(stage).err().unwrap_or_else(|| Refusal::device(stage, why));
@@ -370,11 +394,20 @@ impl<G, F: Fn() -> G> WgpuWaves<F> {
         let near = reserve("near lists", n * (MOST_NEAR * NEAR_WORDS * 4) as u64)?;
         let buffers = reserve("wave buffers", n * ((PLACE + 1) * 4) as u64 + params + output)?;
         let lamps = reserve("lights", light.bytes())?;
-        let positions = Points::with_primitives(points.to_vec(), job.scene, &packed.primitive, job.stop)
-            .map_err(|why| until.check(stage).err().unwrap_or(Refusal { stage, reason: Cause::Input(why) }))?;
+        let made = match again.as_ref().and_then(|a| a.points) {
+            Some(_) => None,
+            None => Some(Points::with_primitives(points.to_vec(), job.scene, &packed.primitive, job.stop)
+                .map_err(|why| until.check(stage).err().unwrap_or(Refusal { stage, reason: Cause::Input(why) }))?),
+        };
+        let positions = made.as_ref().or(again.as_ref().and_then(|a| a.points)).expect("made or kept");
         let upload = reserve("wave upload", positions.bytes() + params + light.bytes())?;
+        // The volume a further bounce is fed, and its staging.
+        let fed = match &again {
+            Some(a) => Some([reserve("last volume", a.last.rgba16f_le.len() as u64)?, reserve("last volume upload", a.last.rgba16f_le.len() as u64)?]),
+            None => None,
+        };
         until.check(stage)?;
-        let held = Arc::new((packed.held.clone(), near, buffers, lamps, upload));
+        let held = Arc::new((packed.held.clone(), near, buffers, lamps, upload, fed));
         // These local owners outlive the GPU handles. A submit holds its own shares through retirement.
         let staging = Arc::new(reserve("staging", output)?);
         // The moments wave's passes timed (8L's batch sizing), their bytes admitted first: refused,
@@ -382,7 +415,17 @@ impl<G, F: Fn() -> G> WgpuWaves<F> {
         let passes = u32::try_from(n.div_ceil(u64::from(batch))).unwrap_or(u32::MAX);
         let timing = (kernel.target() == Target::Moments).then(|| reserve("entry timestamps", Timer::bytes(passes)).ok()).flatten();
         let upload_and_read = || {
-            let live = Live::packed_gated(&self.device, kernel.clone(), packed.room.clone(), &positions, light, &config, None, None, &self.gate).map_err(api)?;
+            let last = match &again {
+                Some(a) => {
+                    let _guard = (self.gate)();
+                    until.check(stage)?;
+                    Some(Last::of(&self.device, &self.queue, a.last).map_err(api)?)
+                }
+                None => None,
+            };
+            // The wave holds it too; whichever goes last goes under the gate.
+            let last = Gated::new(last, &self.gate);
+            let live = Live::packed_gated(&self.device, kernel.clone(), packed.room.clone(), positions, light, &config, None, (*last).as_ref(), &self.gate).map_err(api)?;
             // The timer lives with the wave's own driver objects: made under the gate the first
             // submit takes anyway, dropped with them under the gate their drop takes; an untimed
             // wave (reach, or bytes refused) makes none.
@@ -430,7 +473,7 @@ impl<G, F: Fn() -> G> WgpuWaves<F> {
         if bytes.len() as u64 != output {
             return Err(Refusal::solver(stage, Failed::Internal));
         }
-        Ok((bytes, positions, rate))
+        Ok((bytes, made, rate))
     }
 }
 
@@ -471,19 +514,28 @@ impl<G, F: Fn() -> G> Waves for WgpuWaves<F> {
     }
 
     fn reach(&mut self, room: &mut EntryRoom<'_>, _: &[Place], points: &[V3]) -> Result<Vec<[u32; 2]>, Failed> {
-        self.round(room, &self.reach, points).map(|(b, ..)| reach_of(&b)).map_err(|why| room.refuse(why))
+        self.round(room, &self.reach, points, None).map(|(b, ..)| reach_of(&b)).map_err(|why| room.refuse(why))
     }
 
     fn moments(&mut self, room: &mut EntryRoom<'_>, points: &[V3]) -> Result<Vec<Moments>, Failed> {
-        let (bytes, points, rate) = self.round(room, &self.solve, points).map_err(|why| room.refuse(why))?;
+        let (bytes, points, rate) = self.round(room, &self.solve, points, None).map_err(|why| room.refuse(why))?;
         self.rate = rate;
         let (out, invalid) = moment_rows(&bytes, room.config.gather.rays)?;
         room.invalid_moment_points += invalid;
         // A room that cannot be kept leaves the entry as it is.
-        if self.hand_off {
+        if let Some(points) = points.filter(|_| self.hand_off || self.fed.is_some()) {
             self.points = Some(room.budget.reserve("kept points", points.bytes()).map(|held| (points, held)).map_err(|why| why.to_string()));
         }
         Ok(out)
+    }
+
+    fn again(&mut self, room: &mut EntryRoom<'_>, points: &[V3], last: &SolvedVolume) -> Result<Vec<Moments>, Failed> {
+        let Some(fed) = &self.fed else { return Err(Failed::Unavailable(Reason::Input("further bounces"))) };
+        let kept = self.points.as_ref().and_then(|p| p.as_ref().ok()).map(|p| &p.0);
+        let (bytes, _, rate) = self.round(room, fed, points, Some(Again { last, points: kept })).map_err(|why| room.refuse(why))?;
+        // Live updates run the fed kernel after such an entry: its speed is the nearer one.
+        self.rate = rate.or(self.rate);
+        moment_rows(&bytes, room.config.gather.rays).map(|(out, _)| out)
     }
 }
 

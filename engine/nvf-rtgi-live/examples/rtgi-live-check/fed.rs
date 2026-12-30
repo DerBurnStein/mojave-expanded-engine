@@ -4,19 +4,24 @@
 //! - A volume without light: the bits of the kernel that is not fed.
 //! - A furnace (a closed box that sends out 1 and reflects `a`) fed by the GPU's own rounds: within 3 % of 1 / (1 - a)
 //!   after 24 of them, no point above it by more than 0.5 %.
+//! - A room's entry of [`FURTHER`] bounces after the first against the CPU's own: the same places, and of the volumes'
+//!   numbers 95 % within 1 % and all within 5 % of the mean light. One of none has the bits of waves without the kernel.
 
 use crate::fixtures::{room, rooms, v, Fixture, Parts};
 use crate::gpu::Gpu;
-use crate::texture::atlas;
-use nvf_rtgi::{directions, fed_gathered, gathered, prepare, Coverage, GatherConfig, LightState, Material, Moments, Place, PreparedScene, Reader, SceneLimits, SolveConfig, SolvedVolume, Source, V3};
-use nvf_rtgi_live::{probes_of, read_back, Config, Kernel, Last, Live, PackedLight, Placed, Points, Room, Tables, Target};
+use crate::texture::{atlas, half, halves, TEXEL};
+use nvf_rtgi::{directions, fed_gathered, gathered, prepare, Coverage, GatherConfig, LightState, Material, Moments, Place, PreparedScene, Reader, SceneLimits, Seeds, SolveConfig, SolvedVolume, Source, V3};
+use nvf_rtgi_live::{enter, probes_of, read_back, Budget, Config, CpuWaves, Entered, EntryConfig, Kernel, Last, Live, PackedLight, Placed, Points, Poll, Room, Tables, Target, WgpuWaves};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, String>;
 
 /// Of a moment of the GPU's from the CPU's: that of the fixtures' light, and as much again for the fed part.
 const APART: f32 = 1e-3;
 const SPACING: f32 = 64.0;
+/// Of a room's entry.
+const FURTHER: u32 = 3;
 
 fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -87,6 +92,51 @@ fn apart(a: &[Moments], b: &[Moments]) -> f32 {
     a.iter().zip(b).flat_map(|(a, b)| a.c.iter().zip(b.c).map(|(a, b)| (*a - b).max_abs())).fold(0.0, f32::max)
 }
 
+/// The 95th in a hundred and the largest difference of two volumes' numbers, of the mean light of `a`'s points.
+fn volumes_apart(a: &SolvedVolume, b: &SolvedVolume) -> Result<(f32, f32)> {
+    let numbers = |v: &SolvedVolume| (0..v.rgba16f_le.len() / TEXEL).flat_map(|i| halves(&v.rgba16f_le, i).map(half)).collect::<Vec<_>>();
+    if (a.low, a.atlas) != (b.low, b.atlas) {
+        return Err("two boxes".into());
+    }
+    let (a, b, reached) = (numbers(a), numbers(b), a.counts.reached);
+    let mean = a.chunks_exact(4).take(a.len() / 16).map(|t| t[1]).sum::<f32>() / reached.max(1) as f32;
+    // Of the texels with a light in either.
+    let mut off: Vec<_> = a.iter().zip(&b).filter(|(a, b)| **a != 0.0 || **b != 0.0).map(|(a, b)| (a - b).abs() / mean).collect();
+    off.sort_unstable_by(f32::total_cmp);
+    let last = off.len().checked_sub(1).ok_or("no light")?;
+    Ok((off[last - off.len() / 20], off[last]))
+}
+
+/// The room's entry on the CPU, and on the GPU with and without the fed kernel.
+fn entries(gpu: &Gpu, fed: &Arc<Kernel>, f: &Fixture, say: &mut impl FnMut(bool, String)) -> Result<()> {
+    let scene = prepare(f.scene(&f.parts), &SceneLimits::default(), 1, &|| false).map_err(text)?;
+    let (seeds, budget) = (Seeds::at(f.from.clone()), Budget::default());
+    let config = |further| {
+        let mut c = EntryConfig::new(Instant::now() + Duration::from_secs(120));
+        (c.further, c.gather.threads) = (further, 4);
+        c
+    };
+    let waves = || WgpuWaves::new(gpu.device.clone(), gpu.queue.clone(), gpu.kernel(Target::Reach).map_err(text)?, gpu.kernel(Target::Moments).map_err(text)?, Poll::Wait).map_err(text);
+    let on_gpu = |further, with: bool| -> Result<Entered> {
+        let mut waves = if with { waves()?.with_further(fed.clone()).map_err(text)? } else { waves()? };
+        let entry = enter(&scene, &f.light, &seeds, &config(further), &mut waves, &budget, &|| false).map_err(text)?;
+        gpu.sound()?;
+        Ok(entry)
+    };
+    let (plain, none, all) = (on_gpu(0, false)?, on_gpu(0, true)?, on_gpu(FURTHER, true)?);
+    say(plain.volume.rgba16f_le == none.volume.rgba16f_le, format!("{}: an entry of one bounce has the bits it had", f.name));
+    let cpu = enter(&scene, &f.light, &seeds, &config(FURTHER), &mut CpuWaves::default(), &Budget::default(), &|| false).map_err(text)?;
+    let (p95, most) = volumes_apart(&cpu.volume, &all.volume)?;
+    let (_, adds) = volumes_apart(&all.volume, &plain.volume)?;
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    let ok = all.further == cpu.further && all.further.bounces == FURTHER && p95 <= 0.01 && most <= 0.05;
+    say(ok, format!("{}: an entry of {FURTHER} bounces after the first ({:?}): p95 {:.3} %, most {:.3} % from the CPU's; they add up to {:.1} %; {} points, the first wave {:.1} ms, the others {:.1} ms", f.name, all.further, 100.0 * p95, 100.0 * most, 100.0 * adds, all.volume.counts.reached, ms(all.timings.moments), ms(all.timings.further)));
+    drop((plain, none, all));
+    gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(30)) }).map_err(text)?;
+    say(budget.usage().held == 0, format!("{}: nothing is held after the entries", f.name));
+    Ok(())
+}
+
 /// Whether all that has to agree does.
 pub fn run(gpu: &Gpu) -> Result<bool> {
     let fed = Arc::new(Kernel::fed(&gpu.device, Target::Moments, None)?);
@@ -113,6 +163,9 @@ pub fn run(gpu: &Gpu) -> Result<bool> {
                 say(off <= APART, format!("{} ({source:?}), round {round}: {off:.2e} from the CPU, the round adds {adds:.2e}", f.name));
             }
         }
+    }
+    for f in &all {
+        entries(gpu, &fed, f, &mut say)?;
     }
     let config = GatherConfig { emission_gain: 1.0, ..config };
     for a in [0.2f32, 0.5, 0.8] {
