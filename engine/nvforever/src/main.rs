@@ -3800,7 +3800,7 @@ fn advance_animations(
 /// exit.
 #[allow(clippy::too_many_arguments)]
 fn screenshot_and_exit(
-    mut frames: Local<u32>,
+    mut taken: Local<bool>,
     mut elapsed: Local<f32>,
     mut ready_at: Local<Option<f32>>,
     time: Res<Time>,
@@ -3812,7 +3812,6 @@ fn screenshot_and_exit(
     lod: Res<lod::LodState>,
     mut commands: Commands,
 ) {
-    *frames += 1;
     *elapsed += time.delta_secs();
     let side = (2 * streamer.radius + 1) as usize;
     let want = if streamer.interior.is_some() { 1 } else { side * side };
@@ -3826,7 +3825,7 @@ fn screenshot_and_exit(
     }
     let Some(r) = *ready_at else { return };
     // Pipelines compile during the first seconds; give them time after the last load.
-    if *frames < 10_000 && *elapsed >= r + args.screenshot_delay.max(0.0) {
+    if !*taken && *elapsed >= r + args.screenshot_delay.max(0.0) {
         if let Some(path) = &args.screenshot {
             for f in models.failures.iter().take(20) {
                 warn!("model: {f}");
@@ -3835,7 +3834,7 @@ fn screenshot_and_exit(
                 warn!("texture: {f}");
             }
             info!("models failed {}, textures failed {}", models.failures.len(), textures.failures.len());
-            info!("distant LOD at the picture: {}", lod.describe());
+            info!("distant LOD at the picture: {}; {}", lod.describe(), lod.describe_ground());
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path.clone()));
             if let Some(fj) = &args.frame_json {
                 if let Err(e) = write_frame_json(fj, path, &args, &sky) {
@@ -3843,9 +3842,9 @@ fn screenshot_and_exit(
                 }
             }
         }
-        *frames = 10_000;
+        *taken = true;
         *ready_at = Some(*elapsed);
-    } else if *frames >= 10_000 && *elapsed >= r + 3.0 {
+    } else if *taken && *elapsed >= r + 3.0 {
         commands.write_message(AppExit::Success);
     }
 }

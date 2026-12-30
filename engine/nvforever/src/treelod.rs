@@ -99,6 +99,11 @@ impl DistantTrees {
         self.count = 0;
     }
 
+    /// Whether trees are drawn in cell `c`.
+    pub(crate) fn stand_in(&self, c: Grid) -> bool {
+        self.drawn.get(&c).is_some_and(|d| d.trees > 0)
+    }
+
     /// Take the reach now wanted: when it differs from the one the cells were chosen for,
     /// the choice is made again at the next update (even in the same camera cell). Returns
     /// the earlier reach when it changed.
@@ -277,7 +282,6 @@ pub fn update_distant_trees(
 ) {
     let (flag, far) = (lod.settings.trees, lod.settings.far);
     let dist = reach(flag, far, distances.map_or_else(|| start_part(flag, far), |d| d.trees));
-    let awaited = lod.awaited_ground();
     let lod = &mut *lod;
     let trees = &mut lod.trees;
     if !lod.enabled || dist <= 0.0 || drawn.streamer.interior.is_some() {
@@ -344,7 +348,7 @@ pub fn update_distant_trees(
         }
         if trees.cells.contains_key(&g) {
             // Without its ground a tree would hang in the air (lod.rs `AwaitedGround`).
-            if missing.len() < per_frame && !awaited.under(g) {
+            if missing.len() < per_frame && !lod.awaited.under(g) {
                 missing.push(g);
             }
         } else if on_read_threads {

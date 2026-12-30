@@ -409,6 +409,9 @@ pub struct LodState {
     put_off_runs: HashMap<Grid, usize>,
     /// Generated terrain near the camera (docs/design/generated-lod.md); `None`: off.
     pub gen: Option<GenState>,
+    /// The ground still to come this frame ([`LodState::awaited_ground`]).
+    pub(crate) awaited: AwaitedGround,
+    ground: GroundStats,
     /// Distant tree billboards (treelod.rs).
     pub trees: crate::treelod::DistantTrees,
     /// Game terrain chunks drawn (and per level, finest first), generated terrain
@@ -427,6 +430,16 @@ pub struct LodState {
     /// diffuse was still on its way.
     warned: HashSet<Chunk>,
     unguarded: HashSet<Chunk>,
+}
+
+/// How a mod's distant ground came about over a run ([`LodState::describe_ground`]).
+#[derive(Default)]
+struct GroundStats {
+    /// Chunks of the game's own ground drawn.
+    game_drawn: usize,
+    /// Object blocks and cells of trees that stood on nothing when their ground came.
+    early_blocks: usize,
+    early_tree_cells: usize,
 }
 
 /// Object-block work over a run, for the exit log (stress runs and smoke read it).
@@ -688,9 +701,11 @@ pub(crate) struct AwaitedGround {
 }
 
 impl AwaitedGround {
-    /// The chunks of `pending` bakes that have no coarser ground `ready` to show meanwhile.
-    fn new(pending: &HashSet<Bake>, ready: impl Fn(&Grid) -> bool, origin: Grid) -> AwaitedGround {
-        AwaitedGround { chunks: pending.iter().map(|b| b.0).filter(|ch| !ready(ch)).collect(), origin }
+    /// The `chosen` chunks whose ground is `due` (its bake is under way, or done and not drawn
+    /// yet) and of which nothing is `drawn`, also no coarser ground.
+    fn new(chosen: &[Chunk], due: impl Fn(&Grid) -> bool, drawn: impl Fn(&Grid) -> bool, origin: Grid) -> AwaitedGround {
+        let finest = chosen.iter().filter(|c| c.0 == LEVEL).map(|c| (c.1, c.2));
+        AwaitedGround { chunks: finest.filter(|ch| !drawn(ch) && due(ch)).collect(), origin }
     }
 
     /// Whether cell `c`'s ground is awaited.
@@ -735,6 +750,8 @@ impl LodState {
             pieces: HashMap::new(),
             put_off_runs: HashMap::new(),
             gen,
+            awaited: AwaitedGround::default(),
+            ground: GroundStats::default(),
             trees: Default::default(),
             chunks: 0,
             levels: [0; 4],
@@ -766,13 +783,40 @@ impl LodState {
         self.gen.as_ref().map_or(0, GenState::pending)
     }
 
-    /// The ground still being made where the game's own is not drawn meanwhile
-    /// ([`LodState::with_game_ground`]); none anywhere else.
-    pub(crate) fn awaited_ground(&self) -> AwaitedGround {
-        match &self.gen {
-            Some(g) if !self.game_ground => AwaitedGround::new(&g.pending, |ch| g.ready.contains_key(ch), self.origin),
-            _ => AwaitedGround::default(),
-        }
+    /// The ground still to come where the game's own is not drawn meanwhile
+    /// ([`LodState::with_game_ground`]); none anywhere else. A bake that failed, or a chunk left
+    /// to a mod's own ground, is not due: nothing waits for it.
+    fn awaited_ground(&self) -> AwaitedGround {
+        let Some(g) = self.gen.as_ref().filter(|_| !self.game_ground) else { return AwaitedGround::default() };
+        let due = |&ch: &Grid| {
+            squares_between(ch, g.centre, self.origin) <= g.radius
+                && (g.ready.contains_key(&ch) || [Detail::Fine, Detail::Far].iter().any(|&d| g.pending.contains(&(ch, d))))
+        };
+        let drawn = |ch: &Grid| self.terrain.get(&(LEVEL, ch.0, ch.1)).is_some_and(|t| t.drawn.is_some());
+        AwaitedGround::new(&self.chosen, due, drawn, self.origin)
+    }
+
+    /// Ground was drawn in the level-4 `chunk` where nothing was: count what stood there
+    /// already (none, while blocks and trees wait for it).
+    fn count_early(&mut self, chunk: Grid) {
+        let cells = (0..CELLS).map(|i| chunk_cell(chunk, i));
+        let squares: HashSet<Grid> = cells.clone().map(|c| chunk_bit(c, self.block_origin).0).collect();
+        self.ground.early_blocks += squares.iter().filter(|&sq| self.block_entities.get(sq).is_some_and(|b| b.drawn)).count();
+        self.ground.early_tree_cells += cells.filter(|&c| self.trees.stand_in(c)).count();
+    }
+
+    /// How the distant ground came about, for logs and the smoke scenario of a mod's.
+    pub fn describe_ground(&self) -> String {
+        let made = |detail: Detail| {
+            let Some(g) = &self.gen else { return "none made".to_string() };
+            let drawn = |ch: &Grid| self.terrain.get(&(LEVEL, ch.0, ch.1)).is_some_and(|t| t.key.generated == Some(detail));
+            format!("{} at {}", g.ready.keys().filter(|ch| drawn(ch)).count(), g.job.at(detail).0.res)
+        };
+        let s = &self.ground;
+        format!(
+            "ground made: near {}, far {}; the game's own drawn {} times; standing there before it: {} blocks, {} cells of trees",
+            made(Detail::Fine), made(Detail::Far), s.game_drawn, s.early_blocks, s.early_tree_cells
+        )
     }
 
     /// Turn distant LOD on or off (off: its entities are removed now).
@@ -1197,11 +1241,17 @@ pub fn update_lod(
             break;
         }
         rebuilt += 1;
+        let was_bare = lod.terrain.get(&chunk).is_none_or(|t| t.drawn.is_none());
         if let Some(old) = lod.terrain.remove(&chunk) {
             despawn_all(&mut commands, old.entities);
         }
         let spawned = spawn_terrain(&mut commands, root, &mut lod, &mut models, chunk, key, &full);
+        let drawn = spawned.drawn;
         lod.terrain.insert(chunk, spawned);
+        lod.ground.game_drawn += usize::from(drawn == Some(false));
+        if was_bare && drawn.is_some() && !lod.game_ground {
+            lod.count_early((chunk.1, chunk.2));
+        }
         lod.terrain_rebuilds += 1;
         changed = true;
     }
@@ -1225,7 +1275,7 @@ pub fn update_lod(
     let blocks_started = std::time::Instant::now();
     let mut blocks_this_frame = 0usize;
     let mut waiting = 0usize;
-    let awaited = lod.awaited_ground();
+    lod.awaited = lod.awaited_ground();
     for &sq in &squares {
         let (full_mask, present) = masks.get(&sq).copied().unwrap_or_default();
         let key = BlockKey { full: full_mask, present };
@@ -1249,7 +1299,7 @@ pub fn update_lod(
             b => {
                 let had = b.is_some();
                 // Without its ground a new block would hang in the air.
-                if !had && awaited.under_square(sq) {
+                if !had && lod.awaited.under_square(sq) {
                     waiting += 1;
                     continue;
                 }
@@ -1771,19 +1821,21 @@ mod tests {
 
     #[test]
     fn what_stands_on_ground_still_being_made_waits_for_it() {
-        // (0, 0) is being made; (4, 0) shows its coarser ground until the finer is done.
-        let pending = HashSet::from([((0, 0), Detail::Fine), ((4, 0), Detail::Fine)]);
-        let a = AwaitedGround::new(&pending, |ch| *ch == (4, 0), (0, 0));
+        // (0, 0) is being made; (4, 0) shows its coarser ground until the finer is done; the
+        // bake of (8, 0) failed, and of (16, 0) nothing so fine is ever made.
+        let chosen = [(4, 0, 0), (4, 4, 0), (4, 8, 0), (8, 16, 0)];
+        let a = AwaitedGround::new(&chosen, |ch| *ch != (8, 0), |ch| *ch == (4, 0), (0, 0));
         assert!(a.under((0, 0)) && a.under((3, 3)));
         assert!(!a.under((4, 0)) && !a.under((-1, 0)) && !a.under((0, 4)));
         assert!(a.under_square((0, 0)) && !a.under_square((4, 0)));
         // Blocks on a grid of their own wait for every chunk below them.
         assert!(a.under_square((-2, -2)) && a.under_square((2, 2)) && !a.under_square((4, 2)));
-        // A bake that is done, failed or was left out is pending no more: nothing waits on.
-        let done = AwaitedGround::new(&HashSet::new(), |_| false, (0, 0));
+        assert!(!a.under((8, 0)) && !a.under((16, 0)), "nothing waits for what never comes");
+        // All of it drawn.
+        let done = AwaitedGround::new(&chosen, |_| true, |_| true, (0, 0));
         assert!(!done.under((0, 0)) && !done.under_square((0, 0)));
         // The chunks' own grid.
-        let shifted = AwaitedGround::new(&HashSet::from([((-2, 1), Detail::Far)]), |_| false, (-2, 1));
+        let shifted = AwaitedGround::new(&[(4, -2, 1)], |_| true, |_| false, (-2, 1));
         assert!(shifted.under((1, 4)) && !shifted.under((2, 4)) && !shifted.under((1, 0)));
     }
 
