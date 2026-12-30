@@ -207,6 +207,10 @@ struct Again<'a> {
     points: Option<&'a Points>,
 }
 
+/// A wave's answer, the points it was gathered at where they were made for it, and of the moments wave its measured
+/// speed.
+type Answer = (Vec<u8>, Option<Points>, Option<Rate>);
+
 impl<G, F: Fn() -> G> WgpuWaves<F> {
     /// Unmapping a freshly initialized buffer can queue an upload even if the first dispatch
     /// never submits. On that error path, let the queue retire those writes with their allowance.
@@ -368,8 +372,7 @@ impl<G, F: Fn() -> G> WgpuWaves<F> {
         Ok(Packed { room: Arc::new(room), rays: tables.rays(), primitive, light, dark, held })
     }
 
-    /// The answer, the points it was gathered at where they were made here, and of the moments wave its measured speed.
-    fn round(&self, job: &EntryRoom<'_>, kernel: &Arc<Kernel>, points: &[V3], again: Option<Again<'_>>) -> Result<(Vec<u8>, Option<Points>, Option<Rate>), Refusal> {
+    fn round(&self, job: &EntryRoom<'_>, kernel: &Arc<Kernel>, points: &[V3], again: Option<Again<'_>>) -> Result<Answer, Refusal> {
         let (stage, stride) = match (kernel.target(), &again) {
             (Target::Reach, _) => ("reach", 8),
             (_, None) => ("moments", 64),
