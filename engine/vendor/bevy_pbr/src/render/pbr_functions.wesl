@@ -45,6 +45,7 @@ import bevy_render::maths::{E, powsafe};
 @if(NVF_LIGHTS_SSS && NVF_HAIR) import nvforever::sss::{nvf_sss_point_hair, nvf_sss_spot_hair, nvf_sss_directional_hair};
 @if(NVF_LIGHTS_SSS && NVF_OUTFIT) import nvforever::sss::{nvf_sss_point_outfit, nvf_sss_spot_outfit, nvf_sss_directional_outfit};
 @if(NVF_LIGHTS_SSS && NVF_OUTFIT && ENVIRONMENT_MAP) import nvforever::sss::nvf_outfit_sheen_sky;
+@if(NVF_LIGHTS_PHYSICAL && NVF_LIGHTS_SSS && NVF_EYE_GLINT && ENVIRONMENT_MAP) import nvforever::sss::{nvf_eye_glint, nvf_eye_glint_sky, nvf_eye_glint_towards};
 // NVForever ambient occlusion (nvforever ssao_lighting.rs).
 @if(NVF_LIGHTS_DISPLAY && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::{nvf_ambient_visibility, nvf_ao_debug, nvf_ao_multibounce_display, nvf_ao_multibounce_linear, nvf_lamp_visibility, nvf_shadowed_lamp_visibility, nvf_specular_visibility};
 @if(NVF_LIGHTS_DISPLAY && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::nvf_cube_spec_ao;
@@ -1517,6 +1518,26 @@ fn nvf_apply_pbr_lighting(
     nvf_cube_spec_ao = nvf_specular_ao(NdotV, nvf_ao_ambient * nvf_ibl_sky_factor, roughness);
     @if(NVF_LIGHTS_PHYSICAL && NVF_AMBIENT_OCCLUSION)
     let nvf_ibl_spec_ao = specular_occlusion * nvf_cube_spec_ao;
+    // NVForever subsurface scattering (nvforever sss.rs): the catchlight of an eye (sss.wesl
+    // `nvf_eye_glint`), by the sky's light and the volume's bounce that come from its opening,
+    // weaker on the white, whose clear coat is (nif_material.wesl, 0.65 on the iris). Before the
+    // diffuse light, which leaves the bounce light's own views (F8) as they are without it.
+    @if(NVF_LIGHTS_PHYSICAL && NVF_LIGHTS_SSS && NVF_EYE_GLINT) {
+    let nvf_glint_towards = nvf_eye_glint_towards(in.V);
+    let nvf_glint_pixel = 2.0 * abs(view_z) / (view_bindings::view.clip_from_view[1][1] * view_bindings::view.main_pass_viewport.w);
+    let nvf_glint = nvf_eye_glint(in.world_normal, in.V, nvf_glint_towards, nvf_glint_pixel) * saturate(in.material.clearcoat / 0.65);
+    if nvf_glint > 0.0 {
+        let nvf_glint_sky = nvf_eye_glint_sky(environment_map_lighting_input, &clusterable_object_index_ranges, nvf_glint_towards);
+        @if(NVF_AMBIENT_OCCLUSION)
+        let nvf_glint_open = vec3(nvf_ao_ambient * nvf_ibl_sky_factor);
+        @if(!NVF_AMBIENT_OCCLUSION)
+        let nvf_glint_open = vec3(1.0);
+        @if(!NVF_RTGI_VOLUME)
+        indirect_light += nvf_glint * nvf_glint_sky * nvf_glint_open;
+        @if(NVF_RTGI_VOLUME)
+        indirect_light += nvf_glint * nvf_rtgi_physical(nvf_glint_sky, vec3(1.0), nvf_glint_open, view_bindings::view.exposure, in.world_position.xyz, nvf_glint_towards, in.V);
+    }
+    }
     // NVForever RTGI volume (nvforever rtgi_volume.rs), Physical lighting: the cube's diffuse
     // light with the volume's bounce; skin's (subsurface scattering) is its own below.
     @if(!NVF_LIGHTS_SSS) {

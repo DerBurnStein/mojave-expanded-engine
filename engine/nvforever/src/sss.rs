@@ -409,6 +409,9 @@ mod tests {
                     for sun_on in [false, true] {
                         let resolve = |src: &str, defs: &[(&str, bool)]| {
                             let inner = resolve_known(src, defs);
+                            // The eyes' catchlight is one of these defs too: off but where a
+                            // case names it.
+                            let inner = resolve_known(&inner, &[("NVF_EYE_GLINT", false)]);
                             resolve_known(&inner, &[("ENVIRONMENT_MAP", env_map)])
                         };
                         // Identity when neither SSS def is enabled.
@@ -587,6 +590,25 @@ mod tests {
                         } else {
                             assert!(!lighting.contains("nvf_sss_point_outfit("), "no outfit sheen in display lighting");
                         }
+
+                        // The eyes' catchlight enabled alone: the sky's light and the bounce
+                        // light mirrored, under physical PBR only, where there is a sky.
+                        let glint = resolve(
+                            &hooked,
+                            &[
+                                ("NVF_SKIN_SSS", false),
+                                ("NVF_FOLIAGE_SSS", false),
+                                ("NVF_HAIR", false),
+                                ("NVF_OUTFIT", false),
+                                ("NVF_EYE_GLINT", true),
+                                ("NVF_AMBIENT_OCCLUSION", ao_on),
+                                ("NVF_SUN_VISIBILITY", sun_on),
+                            ],
+                        );
+                        assert!(balanced(&glint), "catchlight physical={physical} env={env_map} ao={ao_on} sun={sun_on}");
+                        let lighting = block_after(&glint, "fn nvf_apply_pbr_lighting(");
+                        let used = lighting.matches("nvf_eye_glint(").count();
+                        assert_eq!(used, usize::from(physical && env_map), "catchlight physical={physical} env={env_map}");
                     }
                 }
             }

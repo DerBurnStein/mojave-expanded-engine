@@ -8,6 +8,7 @@
 //   (`nvf_skin_last_diffuse`) for the pass after the opaque draws, which blurs it.
 // - NVF_FOLIAGE_SSS: energy-conserving two-sided leaf BSDF with cuticle Fresnel entry/exit,
 //   Beer-Lambert chlorophyll spectral absorption, and normalized Henyey-Greenstein phase.
+// - NVF_EYE_GLINT: the catchlight of an eye in light that has no lamp of its own.
 
 import bevy_pbr::render::{
     mesh_view_bindings as view_bindings,
@@ -1014,4 +1015,63 @@ fn nvf_outfit_sheen_sky(NdotV: f32, diffuse_color: vec3<f32>, sheen_strength: f3
     let sheen_col = nvf_cloth_sheen_color(diffuse_color);
     let sky_irrad = min(env_diffuse / max(diffuse_color, vec3(0.06)), vec3(3.0));
     return sheen_col * sky_irrad * (sheen_strength * grazing * 0.35);
+}
+
+// The catchlight of an eye (NVF_EYE_GLINT, on an eye under NVF_EYE; Physical lighting) [design].
+// What makes an eye look alive is the small bright image of a window, a lamp or the open sky on
+// its cornea. The sun and the lamps have theirs, the highlight of the clear coat. The light
+// without a lamp of its own (the sky's, the bounce light) is one even wash here, so in a room or
+// in the shade the eye mirrored nothing that can be seen. In truth such light comes in through
+// openings: NVF_GLINT_SHARE of what reaches the eye from the viewer's side is taken to come
+// through one, of half-widths NVF_GLINT_HALF (tangents), above and beside the viewer
+// (NVF_GLINT_UP, NVF_GLINT_SIDE, tangents too), and the cornea shows its mirror image. The image
+// is on the upper half of the iris of a person who looks at the viewer; it stays with the viewer
+// and not with the gaze, as a mirror image on a ball does. Its colour and strength are the
+// light's own, so an eye in the dark has none.
+const NVF_GLINT_UP: f32 = 0.40;
+const NVF_GLINT_SIDE: f32 = 0.26;
+const NVF_GLINT_HALF: vec2<f32> = vec2(0.14, 0.19);
+// The width over which its edge fades, in the same tangents: the opening is no sharp slide.
+const NVF_GLINT_SOFT: f32 = 0.14;
+const NVF_GLINT_SHARE: f32 = 0.22;
+// A cornea's reflectance seen straight on [hypothesis: IOR 1.376, the common textbook figure].
+const NVF_GLINT_F0: f32 = 0.025;
+// The eyeball's radius, game units: 12 mm [hypothesis: the common textbook figure; 14.3 mm per
+// unit, skin_curvature.rs]. It says how far the mirrored direction turns across a pixel.
+const NVF_GLINT_BALL: f32 = 0.84;
+
+// Where the opening lies, from the eye of a person seen from `V`.
+fn nvf_eye_glint_towards(V: vec3<f32>) -> vec3<f32> {
+    let side = nvf_sss_safe_normalize(cross(vec3(0.0, 1.0, 0.0), V), vec3(1.0, 0.0, 0.0));
+    return normalize(V + NVF_GLINT_SIDE * side + NVF_GLINT_UP * cross(V, side));
+}
+
+// The sky's light that comes from there.
+@if(ENVIRONMENT_MAP) fn nvf_eye_glint_sky(input: ptr<function, LightingInput>, ranges: ptr<function, ClusterableObjectIndexRanges>, towards: vec3<f32>) -> vec3<f32> {
+    var layer = (*input).layers[LAYER_BASE];
+    layer.N = towards;
+    return compute_radiances(layer, ranges, (*input).P, false).irradiance;
+}
+
+// The share of a stretch `wide` round `x` that lies within `reach` of 0. Its sum over a row of
+// stretches is the same whatever their width, so a far eye's catchlight fades and does not
+// flicker.
+fn nvf_eye_glint_cover(x: f32, reach: f32, wide: f32) -> f32 {
+    return max(min(x + 0.5 * wide, reach) - max(x - 0.5 * wide, -reach), 0.0) / wide;
+}
+
+// The catchlight at normal `N`, by the light that comes from `towards` (nvf_eye_glint_towards):
+// what the cornea sends to the viewer for each unit of it. `pixel` is a pixel's width there, in
+// game units.
+fn nvf_eye_glint(N: vec3<f32>, V: vec3<f32>, towards: vec3<f32>, pixel: f32) -> f32 {
+    let mirrored = reflect(-V, nvf_sss_safe_normalize(N, V));
+    let ahead = dot(mirrored, towards);
+    if ahead <= 0.2 {
+        return 0.0;
+    }
+    let across = nvf_sss_safe_normalize(cross(vec3(0.0, 1.0, 0.0), towards), vec3(1.0, 0.0, 0.0));
+    let upward = cross(towards, across);
+    let wide = max(NVF_GLINT_SOFT, 2.0 * pixel / NVF_GLINT_BALL);
+    let seen = nvf_eye_glint_cover(dot(mirrored, across) / ahead, NVF_GLINT_HALF.x, wide) * nvf_eye_glint_cover(dot(mirrored, upward) / ahead, NVF_GLINT_HALF.y, wide);
+    return seen * NVF_GLINT_F0 * NVF_GLINT_SHARE * PI / (4.0 * NVF_GLINT_HALF.x * NVF_GLINT_HALF.y);
 }

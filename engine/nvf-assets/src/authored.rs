@@ -931,6 +931,23 @@ pub fn metallic_debug() -> bool {
     })
 }
 
+/// The environment variable of the eyes' catchlight ([`eye_glint`]).
+pub const EYE_GLINT_ENV: &str = "NVF_EYE_GLINT";
+
+/// Whether eyes mirror the light around them as a small catchlight (`NVF_EYE_GLINT=1`, read once
+/// at the start; off by default until its look is settled) [design]: under Subsurface scattering
+/// alone (nif_material.rs `eye_glint_def`; nvforever sss.wesl `nvf_eye_glint`).
+pub fn eye_glint() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var(EYE_GLINT_ENV).is_ok_and(|v| v.trim() == "1");
+        if on {
+            info!("authored materials: eyes have a catchlight ({EYE_GLINT_ENV}=1; seen with Subsurface scattering on)");
+        }
+        on
+    })
+}
+
 /// The environment variable of the metal gain override ([`metal_gain_override`]).
 pub const METAL_GAIN_ENV: &str = "NVF_PBR_METAL_GAIN";
 

@@ -6772,6 +6772,19 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   and brow except through the eye's opening; the upper lid's and the corners' shading
   (nif_material.wesl `NVF_EYE`). The iris's place on the texture and the eye mesh's
   frame are observed (the table).
+- **Catchlight** (`NVF_EYE_GLINT=1`, read at the start; off by default, its look is not
+  settled) [design]: the sun and the lamps are mirrored in the clear coat, but the sky's
+  light and the bounce light lie on the cornea as one even wash, so in a room or in the
+  shade an eye mirrors nothing that can be seen, and a dark iris is a black disc. With it a
+  share of that light is taken to come through one opening above and beside the viewer, and
+  the cornea shows its mirror image (sss.wesl `nvf_eye_glint`; the hook is in
+  `pbr_functions.wesl`, before the sky's diffuse light): a spot of about a thirtieth of the
+  iris in its upper half. Its colour and strength are the light's own from that side (the
+  sky's cube, the RTGI volume, the occlusion), so an eye in the dark has none. It stays
+  with the viewer and not with the gaze, as a mirror image on a ball does, and a far eye's
+  fades into its pixels instead of flickering [checked: nvf-shader-tests `eye_glint.rs`].
+  It costs one more read of the sky's cube and of the volume in the pixels of the spot
+  alone. Under the display-value sum there is none.
 - **Hair**: a strand BSDF (sss.wesl `NVF_HAIR`): the R and TRT lobes [documented:
   Marschner et al. 2003, "Light Scattering from Human Hair Fibers"] in the closed forms
   of Karis 2016 [documented: "Physically Based Hair Shading in Unreal", SIGGRAPH course
@@ -6835,6 +6848,9 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 | `EYE_LIMBUS_DARKEN`, `EYE_LIMBUS_WIDTH` | 0.35, 0.12 iris radii | [design] |
 | `EYE_SKY_OPEN`, `EYE_SKY_CLOSED` | 0.3, 0.08; upper cut 0.15-0.35 above the gaze | [design] the sky's reflection through the eye's opening and into the brow (owner's screenshot, 2026-11-23; 0.8 and 0.30-0.65 before 2026-11-26) |
 | `EYE_SKY_DIFFUSE` | 0.42 | [hypothesis] the hemisphere an eye in its socket sees |
+| `NVF_GLINT_UP`, `NVF_GLINT_SIDE`, `NVF_GLINT_HALF`, `NVF_GLINT_SOFT` (sss.wesl) | 0.40, 0.26, (0.14, 0.19), 0.14, tangents | [design] the opening's place from the viewer, its half-widths and its soft edge |
+| `NVF_GLINT_SHARE` | 0.22 | [design] at most 0.16 of the light comes back: more than from a dark iris, less than from the white |
+| `NVF_GLINT_F0`, `NVF_GLINT_BALL` | 0.025, 0.84 units | [hypothesis] the textbook cornea index 1.376; an eyeball's radius of 12 mm |
 | `EYE_LID_V`, `EYE_LID_CLEAR_V`, `EYE_LID_DARKEN` | 0.30, 0.64, 0.45 | [design] darkest at the lower edge of the lid band the eye textures paint (clear by 0.50 before 2026-11-26) |
 | `EYE_LOWER_LID_V`, `EYE_LOWER_LID_DARKEN`; socket tint | 0.72 to 0.88, 0.25; socket^(0.65, 0.92, 1.10) | [hypothesis] |
 | `EYE_CORNER_U`, `EYE_CORNER_DEEP_U`, `EYE_CORNER_DARKEN` | 0.20, 0.36, 0.30 | [design] |

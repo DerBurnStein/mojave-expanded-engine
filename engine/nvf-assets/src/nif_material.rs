@@ -666,6 +666,16 @@ fn scattering_def(on: bool, physical: bool, refused: bool, samples: u32, key: &N
     }
 }
 
+/// The def of the eyes' catchlight (`on`: the run's [`crate::authored::eye_glint`]), only beside
+/// the eye's own def in `scattering` ([`scattering_def`]).
+fn eye_glint_def(on: bool, scattering: &[&str]) -> &'static [&'static str] {
+    if on && scattering.contains(&"NVF_EYE") {
+        &["NVF_EYE_GLINT"]
+    } else {
+        &[]
+    }
+}
+
 /// Select wet ground independently after the material has chosen its bounce path.
 pub fn surface_weather_opt_in(descriptor: &mut RenderPipelineDescriptor) {
     surface_weather_def(descriptor, SURFACE_WEATHER_REFUSED.load(std::sync::atomic::Ordering::Relaxed));
@@ -1672,6 +1682,7 @@ impl MaterialExtension for NifSurface {
             descriptor.multisample.count,
             &key.bind_group_data,
         );
+        let glint_def = eye_glint_def(crate::authored::eye_glint(), sss_def);
         // Outfits and armour without an authored set, by material class, under Physical lighting.
         let outfit_def: &[&str] = if crate::authored::physical_pbr()
             && key.bind_group_data.outfit
@@ -1696,7 +1707,7 @@ impl MaterialExtension for NifSurface {
         let view_defs = crate::authored::view().shader_defs();
         if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
+                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(glint_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
             }
         }
         if skin_split_applies(crate::authored::screen_sss_enabled(), descriptor, key.mesh_key, &key.bind_group_data, view_defs.is_empty()) {
@@ -2641,6 +2652,17 @@ mod tests {
         }
         assert_eq!(scattering_def(true, false, false, 1, &shape(|k| k.hair = true)), [""; 0], "hair without Physical lighting");
         assert_eq!(scattering_def(true, true, false, 1, &shape(|_| {})), [""; 0], "none of the three");
+    }
+
+    /// The catchlight goes with the eye's own def alone: not on skin, hair or anything else, and
+    /// not where the scattering itself is off or refused.
+    #[test]
+    fn only_a_scattering_eye_has_a_catchlight() {
+        assert_eq!(eye_glint_def(true, &["NVF_EYE"]), ["NVF_EYE_GLINT"]);
+        assert_eq!(eye_glint_def(false, &["NVF_EYE"]), [""; 0]);
+        for other in [&["NVF_SKIN_SSS"][..], &["NVF_HAIR"][..], &[][..]] {
+            assert_eq!(eye_glint_def(true, other), [""; 0], "{other:?}");
+        }
     }
 
     #[test]
