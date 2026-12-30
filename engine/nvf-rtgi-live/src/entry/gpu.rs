@@ -382,7 +382,7 @@ impl<G, F: Fn() -> G> WgpuWaves<F> {
         let passes = u32::try_from(n.div_ceil(u64::from(batch))).unwrap_or(u32::MAX);
         let timing = (kernel.target() == Target::Moments).then(|| reserve("entry timestamps", Timer::bytes(passes)).ok()).flatten();
         let upload_and_read = || {
-            let live = Live::packed_gated(&self.device, kernel.clone(), packed.room.clone(), &positions, light, &config, None, &self.gate).map_err(api)?;
+            let live = Live::packed_gated(&self.device, kernel.clone(), packed.room.clone(), &positions, light, &config, None, None, &self.gate).map_err(api)?;
             // The timer lives with the wave's own driver objects: made under the gate the first
             // submit takes anyway, dropped with them under the gate their drop takes; an untimed
             // wave (reach, or bytes refused) makes none.
