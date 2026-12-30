@@ -917,9 +917,10 @@ mod tests {
     #[test]
     fn the_log_names_the_curve_in_use() {
         for target in [0.0, 0.7, 1.4, 4.2] {
-            for (physical, of) in [(false, lift as fn(f32, f32) -> f32), (true, physical_exposure)] {
+            for physical in [false, true] {
                 let under = brightened_under(target, physical);
-                assert!(of(under - 0.01, target) > 0.0 && of(under + 0.01, target) == 0.0, "Target LUM {target}, physical {physical}: {under}");
+                let of = |average: f32| if physical { physical_exposure(average, target) } else { lift(average, target) };
+                assert!(of(under - 0.01) > 0.0 && of(under + 0.01) == 0.0, "Target LUM {target}, physical {physical}: {under}");
             }
         }
     }
