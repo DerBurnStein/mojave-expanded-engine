@@ -99,7 +99,7 @@ fn volumes_apart(a: &SolvedVolume, b: &SolvedVolume) -> Result<(f32, f32)> {
         return Err("two boxes".into());
     }
     let (a, b, reached) = (numbers(a), numbers(b), a.counts.reached);
-    let mean = a.chunks_exact(4).take(a.len() / 16).map(|t| t[1]).sum::<f32>() / reached.max(1) as f32;
+    let mean = a.as_chunks::<4>().0.iter().take(a.len() / 16).map(|t| t[1]).sum::<f32>() / reached.max(1) as f32;
     // Of the texels with a light in either.
     let mut off: Vec<_> = a.iter().zip(&b).filter(|(a, b)| **a != 0.0 || **b != 0.0).map(|(a, b)| (a - b).abs() / mean).collect();
     off.sort_unstable_by(f32::total_cmp);
