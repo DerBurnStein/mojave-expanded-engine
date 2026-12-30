@@ -175,8 +175,10 @@ All four vendored crates touched or added by `#2436` are wired through `[patch.c
   [`engine/vendor/README.md`](../../engine/vendor/README.md#bevy_pbr-0201-mit-or-apache-20-bevy-contributors)).
   Adds a `+36/-19` patch in `src/render/skinning.wesl` wrapping storage `joint_matrices` /
   `prev_joint_matrices` in `struct StorageJointMatrices` and adding zero-determinant /
-  zero-normal guards in `inverse_transpose_3x3m` and `skin_normals`. Compiles and runs on
-  **both desktop and Android** (covered by `tools/android/skinning-check`, 9 tests).
+  zero-normal guards in `inverse_transpose_3x3m` and `skin_normals`. The place rests (vendor
+  notes, `NVForever place rest`) add to the same file: the storage variant keeps a joint's rest
+  out of the matrix it returns, the uniform variant stays Bevy's own. Compiles and runs on
+  **both desktop and Android** (covered by `tools/android/skinning-check`, 11 tests).
 
 ## Owned Android touch SVG rasterization (#2436)
 

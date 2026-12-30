@@ -32,7 +32,9 @@ fn first_joint(instance_index: u32) -> u32 {
 }
 
 /// NVForever place rest (place_rest.rs): the joints' rests, in the bottom row, stay out of
-/// the vertices. Without one the row is any affine matrix's and nothing changes.
+/// the vertices. Without one the row is any affine matrix's and nothing changes. Only joints
+/// in a storage buffer have rests (skin.rs), so the uniform variant stays Bevy's own
+/// (tools/android/skinning-check).
 @if(SKINNED)
 fn without_rest(skin: mat4x4<f32>) -> mat4x4<f32> {
     return mat4x4<f32>(
@@ -56,11 +58,18 @@ fn skin_model(
     weights: vec4<f32>,
     instance_index: u32,
 ) -> mat4x4<f32> {
-    let first = first_joint(instance_index);
-    return without_rest(weights.x * joint_matrices.data[first + indexes.x]
-        + weights.y * joint_matrices.data[first + indexes.y]
-        + weights.z * joint_matrices.data[first + indexes.z]
-        + weights.w * joint_matrices.data[first + indexes.w]);
+@if(SKINS_USE_UNIFORM_BUFFERS)
+    return weights.x * joint_matrices.data[indexes.x]
+        + weights.y * joint_matrices.data[indexes.y]
+        + weights.z * joint_matrices.data[indexes.z]
+        + weights.w * joint_matrices.data[indexes.w];
+@if(!SKINS_USE_UNIFORM_BUFFERS)
+    var skin_index = mesh[instance_index].current_skin_index;
+@if(!SKINS_USE_UNIFORM_BUFFERS)
+    return without_rest(weights.x * joint_matrices.data[skin_index + indexes.x]
+        + weights.y * joint_matrices.data[skin_index + indexes.y]
+        + weights.z * joint_matrices.data[skin_index + indexes.z]
+        + weights.w * joint_matrices.data[skin_index + indexes.w]);
 }
 
 /// Returns the skinned position of a vertex with the given weights from the
@@ -73,11 +82,18 @@ fn skin_prev_model(
     weights: vec4<f32>,
     instance_index: u32,
 ) -> mat4x4<f32> {
-    let first = first_joint(instance_index);
-    return without_rest(weights.x * prev_joint_matrices.data[first + indexes.x]
-        + weights.y * prev_joint_matrices.data[first + indexes.y]
-        + weights.z * prev_joint_matrices.data[first + indexes.z]
-        + weights.w * prev_joint_matrices.data[first + indexes.w]);
+@if(SKINS_USE_UNIFORM_BUFFERS)
+    return weights.x * prev_joint_matrices.data[indexes.x]
+        + weights.y * prev_joint_matrices.data[indexes.y]
+        + weights.z * prev_joint_matrices.data[indexes.z]
+        + weights.w * prev_joint_matrices.data[indexes.w];
+@if(!SKINS_USE_UNIFORM_BUFFERS)
+    let skin_index = mesh[instance_index].current_skin_index;
+@if(!SKINS_USE_UNIFORM_BUFFERS)
+    return without_rest(weights.x * prev_joint_matrices.data[skin_index + indexes.x]
+        + weights.y * prev_joint_matrices.data[skin_index + indexes.y]
+        + weights.z * prev_joint_matrices.data[skin_index + indexes.z]
+        + weights.w * prev_joint_matrices.data[skin_index + indexes.w]);
 }
 
 /// NVForever place rest: `skin_model` from this view's `eye`.

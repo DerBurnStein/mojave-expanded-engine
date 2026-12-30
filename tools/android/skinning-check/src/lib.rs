@@ -9,12 +9,15 @@ mod normal_ir;
 #[cfg(test)]
 mod tests {
     use super::data;
-    use super::normal_ir::{DIVIDE_ZERO, NORMALIZE_ZERO};
+    use super::normal_ir::{Buffers, DIVIDE_ZERO, NORMALIZE_ZERO, blend};
     use naga::{AddressSpace, ArraySize, ShaderStage, StorageAccess, TypeInner};
     const BASELINE: &str =
         include_str!("../fixtures/skinning_before.wesl");
     const PROPOSAL: &str =
         include_str!("../../../../engine/vendor/bevy_pbr/src/render/skinning.wesl");
+    /// Its `matrix_from_eye` alone is taken: the rest needs the whole renderer's bindings.
+    const MESH_FUNCTIONS: &str =
+        include_str!("../../../../engine/vendor/bevy_pbr/src/render/mesh_functions.wesl");
     const EXPECTED: [[[f32; 3]; 5]; 2] = [
         [
             [-1., 2., 3.],
@@ -35,13 +38,25 @@ mod tests {
         source: &str,
         uniform: bool,
     ) -> Result<(naga::Module, naga::valid::ModuleInfo), String> {
-        compile_variant(source, uniform, false)
+        compile_variant(source, uniform, Probe::Places)
     }
     fn compile_normals(source: &str, uniform: bool) -> Result<(naga::Module, naga::valid::ModuleInfo), String> {
-        compile_variant(source, uniform, true)
+        compile_variant(source, uniform, Probe::Normals)
     }
-    fn compile_variant(source: &str, uniform: bool, normals: bool) -> Result<(naga::Module, naga::valid::ModuleInfo), String> {
+    /// What the probe's vertex stage calls: composing drops the functions nothing calls.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Probe {
+        Places,
+        Normals,
+        /// The place rests' functions (engine/vendor/README.md), which the baseline has not.
+        FromEye,
+    }
+    fn compile_variant(source: &str, uniform: bool, probe: Probe) -> Result<(naga::Module, naga::valid::ModuleInfo), String> {
+        let normals = probe == Probe::Normals;
         let normalized = source.replace("\r\n", "\n");
+        let functions = MESH_FUNCTIONS.replace("\r\n", "\n");
+        let from = functions.find("fn matrix_from_eye(").ok_or("matrix_from_eye")?;
+        let to = from + functions[from..].find("\n}\n").ok_or("its end")? + 3;
         // The original five controls protect position skinning and its buffer ABI.
         // Keep that exact program separate from the newly live normal functions.
         let source = if normals { normalized.as_str() } else {
@@ -57,6 +72,7 @@ mod tests {
                 "bevy_pbr::render::mesh_bindings",
                 "struct ProbeMesh { current_skin_index:u32, }\n@group(2) @binding(0) var<storage> mesh:array<ProbeMesh>;",
             ),
+            ("bevy_pbr::render::mesh_functions", &functions[from..to]),
             ("bevy_pbr::render::skinning", source),
             (
                 "bevy_pbr::probe",
@@ -69,6 +85,14 @@ import bevy_pbr::render::skinning::{skin_model,skin_prev_model,skin_normals};
     let posed = skin_model(joints,weights,0u);
     let normal = skin_normals(posed, vec3(0.0,0.0,1.0));
     return 0.5*(posed*p+skin_prev_model(joints,weights,0u)*p)+vec4(normal*0.00001,0.0);
+}"# } else if probe == Probe::FromEye { r#"
+import bevy_pbr::render::skinning::{skin_from_eye,skin_prev_from_eye};
+@vertex fn vertex(@builtin(vertex_index) index:u32)->@builtin(position) vec4<f32> {
+    let p=vec4(f32(index),1.0,2.0,1.0);
+    let joints=vec4<u32>(0u,1u,0u,0u);
+    let weights=vec4(0.25,0.75,0.0,0.0);
+    let eye=vec3(3.0,4.0,5.0);
+    return 0.5*(skin_from_eye(joints,weights,0u,eye)*p+skin_prev_from_eye(joints,weights,0u,eye)*p);
 }"# } else { r#"
 import bevy_pbr::render::skinning::{skin_model,skin_prev_model};
 @vertex fn vertex(@builtin(vertex_index) index:u32)->@builtin(position) vec4<f32> {
@@ -306,7 +330,69 @@ import bevy_pbr::render::skinning::{skin_model,skin_prev_model};
                 }
             }
         }
-    }    fn affine(columns: [[f32;3];3]) -> [[f32;4];4] {
+    }
+    /// Two made-up joints far from the origin, each with what f32 dropped of its place in the
+    /// bottom row (skin.rs), behind three others of the buffer.
+    const FAR: [[f32; 3]; 2] = [[700_000.0625, -650_000.0, 9_000.5], [700_001.0, -650_002.0625, 9_004.0]];
+    const RESTS: [[f32; 3]; 2] = [[0.0213, -0.0301, 0.0004], [-0.0127, 0.0255, -0.0003]];
+    fn far_joints(rests: [[f32; 3]; 2]) -> Vec<[[f32; 4]; 4]> {
+        let joint = |i: usize| {
+            let ([x, y, z], [a, b, c]) = (FAR[i], rests[i]);
+            [[0.0, 1.0, 0.0, a], [-1.0, 0.0, 0.0, b], [0.0, 0.0, 1.0, c], [x, y, z, 1.0]]
+        };
+        vec![[[f32::NAN; 4]; 4]; 3].into_iter().chain([joint(0), joint(1)]).collect()
+    }
+    const JOINTS: [u32; 4] = [0, 1, 0, 0];
+    const WEIGHTS: [f32; 4] = [0.25, 0.75, 0.0, 0.0];
+    /// Place rests: with one or without, the world matrix a vertex gets is bit for bit what the
+    /// shader before made of the joints without one. That shader would draw a rest.
+    #[test]
+    fn a_joints_place_rest_never_reaches_the_world_matrix_which_the_old_shader_would_let_it() {
+        let (before, _) = compile(BASELINE, false).unwrap();
+        let (after, _) = compile(PROPOSAL, false).unwrap();
+        for name in ["skin_model", "skin_prev_model"] {
+            // The other buffer holds nothing to read: each function reads its own.
+            let buffers = |joints| {
+                let (current, previous) = if name == "skin_model" { (joints, Vec::new()) } else { (Vec::new(), joints) };
+                Buffers { skin_index: 3, joints: current, previous_joints: previous }
+            };
+            let bits = |m: [[f32; 4]; 4]| m.map(|c| c.map(f32::to_bits));
+            let (plain, rested) = (buffers(far_joints([[0.0; 3]; 2])), buffers(far_joints(RESTS)));
+            let expected = blend(&before, name, &plain, JOINTS, WEIGHTS, None).unwrap();
+            assert_eq!(expected.map(|c| c[3]), [0.0, 0.0, 0.0, 1.0]);
+            for given in [&plain, &rested] {
+                assert_eq!(bits(blend(&after, name, given, JOINTS, WEIGHTS, None).unwrap()), bits(expected), "{name}");
+            }
+            assert_ne!(blend(&before, name, &rested, JOINTS, WEIGHTS, None).unwrap().map(|c| c[3]), [0.0, 0.0, 0.0, 1.0]);
+        }
+    }
+    /// Place rests: from the eye a vertex's place is exact to a thousandth where the world place
+    /// steps by a sixteenth, in both buffer modes; in the uniform one joints have no rest, and
+    /// it is the world place less the eye.
+    #[test]
+    fn from_the_eye_a_far_joint_keeps_what_its_world_place_dropped() {
+        const EYE: [f32; 3] = [700_010.5, -650_003.0, 9_001.25];
+        for uniform in [false, true] {
+            let (module, _) = compile_variant(PROPOSAL, uniform, Probe::FromEye).unwrap();
+            for name in ["skin_from_eye", "skin_prev_from_eye"] {
+                let rests = if uniform { [[0.0; 3]; 2] } else { RESTS };
+                // A uniform binding starts at the mesh's own joints.
+                let joints: Vec<_> = far_joints(rests).into_iter().skip(if uniform { 3 } else { 0 }).collect();
+                let (current, previous) = if name == "skin_from_eye" { (joints, Vec::new()) } else { (Vec::new(), joints) };
+                let buffers = Buffers { skin_index: 3, joints: current, previous_joints: previous };
+                let matrix = blend(&module, name, &buffers, JOINTS, WEIGHTS, Some(EYE)).unwrap();
+                assert_eq!(matrix.map(|c| c[3]), [0.0, 0.0, 0.0, 1.0], "{name}");
+                assert_eq!([matrix[0], matrix[1], matrix[2]].map(|c| [c[0], c[1], c[2]]), [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]);
+                for axis in 0..3 {
+                    let exact: f64 = (0..2)
+                        .map(|i| f64::from(WEIGHTS[i]) * (f64::from(FAR[i][axis]) + f64::from(rests[i][axis]) - f64::from(EYE[axis])))
+                        .sum();
+                    assert!((f64::from(matrix[3][axis]) - exact).abs() < 0.001, "{name}, axis {axis}: {} for {exact}", matrix[3][axis]);
+                }
+            }
+        }
+    }
+    fn affine(columns: [[f32;3];3]) -> [[f32;4];4] {
         [
             [columns[0][0],columns[0][1],columns[0][2],0.0],
             [columns[1][0],columns[1][1],columns[1][2],0.0],

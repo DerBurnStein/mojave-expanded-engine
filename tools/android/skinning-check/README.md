@@ -21,6 +21,17 @@ The production change wraps each runtime joint-matrix storage array in a single-
 structure. Offset zero and matrix stride 64 remain unchanged, as do both binding slots,
 CPU allocation, instance offsets, weights, uniform selection and morph allocation.
 Uniform SPIR-V remains byte-identical to the baseline; the storage access chain differs.
+
+NVForever's place rests (`engine/vendor/README.md`) add a second change, to the storage variant
+alone: a joint in a storage buffer may carry what f32 dropped of its place in the bottom row
+of its matrix. `skin_model` and `skin_prev_model` keep that row out of the matrix they return,
+so the SPIR-V differs there, but the matrix does not: evaluated from the composed shader's own
+IR, it is bit for bit the baseline's for joints without a rest, and the same for joints with
+one (the baseline would draw the rest, which the test also shows). `skin.rs` gives joints in
+a uniform buffer no rest, so that the uniform variant can stay the baseline's to the byte.
+`skin_from_eye` and `skin_prev_from_eye` are new, in both variants; a view calls them only for
+a mesh with a rest. They are evaluated against sums in f64.
+
 The motivation is the primary Android skinning report
 https://github.com/bevyengine/bevy/issues/24926. That report and these CPU checks do not
 establish the cause of the R5 screenshots or device loss. Affected-device comparison

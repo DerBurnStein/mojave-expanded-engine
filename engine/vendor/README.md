@@ -374,7 +374,9 @@ takes the same path through the shaders as before.
   `MeshInputUniform` (112 bytes) nor `MeshUniform` (176) grows; the last word shares
   `lightmap_uv_rect`, so a mesh with a lightmap has no rest.
 - `src/render/skin.rs` puts a joint's rest in the bottom row of its matrix, and
-  `skinning.wesl` keeps that row out of the vertices.
+  `skinning.wesl` keeps that row out of the vertices. Only where joints are in a storage
+  buffer: with uniform buffers they have no rest, and that variant of `skin_model` stays
+  Bevy's own (`tools/android/skinning-check` compares its SPIR-V).
 - `mesh_functions.wesl` (`draws_from_eye` and after it), `skinning.wesl` (`skin_from_eye`),
   `mesh.wesl` and `src/prepass/prepass.wesl`: a perspective view subtracts its eye from the
   world place first, adds the rest, and takes the clip position from there. `world_position`

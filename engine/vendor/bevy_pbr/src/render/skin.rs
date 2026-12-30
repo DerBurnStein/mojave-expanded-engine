@@ -100,6 +100,9 @@ pub struct SkinUniforms {
     /// We use this as part of our heuristic to decide whether to use
     /// fine-grained change detection.
     total_joints: usize,
+    /// NVForever place rest: whether joints carry one. Only in a storage buffer: the
+    /// uniform variant of `skinning.wesl` stays Bevy's own, which would draw a rest.
+    joints_have_rests: bool,
 }
 
 pub fn skin_uniforms_from_world(device: Res<RenderDevice>, mut commands: Commands) {
@@ -132,6 +135,7 @@ pub fn skin_uniforms_from_world(device: Res<RenderDevice>, mut commands: Command
         allocator: Allocator::new(MAX_TOTAL_JOINTS),
         skin_uniform_info: MainEntityHashMap::default(),
         total_joints: 0,
+        joints_have_rests: !skins_use_uniform_buffers(&device.limits()),
     };
 
     commands.insert_resource(res);
@@ -414,6 +418,7 @@ fn extract_joints_for_skin(
             continue;
         };
 
+        let rest = rest.filter(|_| skin_uniforms.joints_have_rests);
         let joint_matrix =
             NvfPlaceRest::joint_matrix(joint_transform.affine(), skinned_mesh_inverse_bindpose, rest);
         skin_uniforms.current_staging_buffer[skin_uniform_info.offset() as usize + joint_index] =
@@ -465,6 +470,7 @@ fn add_skin(
             });
         let joint_matrix = match (skinned_mesh_inverse_bindpose, joints.get(joint)) {
             (Some(skinned_mesh_inverse_bindpose), Ok((transform, rest))) => {
+                let rest = rest.filter(|_| skin_uniforms.joints_have_rests);
                 NvfPlaceRest::joint_matrix(transform.affine(), skinned_mesh_inverse_bindpose, rest)
             }
             _ => Mat4::IDENTITY,
