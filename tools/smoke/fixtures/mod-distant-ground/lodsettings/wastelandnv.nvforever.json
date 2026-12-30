@@ -1,0 +1,6 @@
+{
+  "near_distance": 250000,
+  "resolution": 1024,
+  "far_resolution": 256,
+  "game_ground": false
+}

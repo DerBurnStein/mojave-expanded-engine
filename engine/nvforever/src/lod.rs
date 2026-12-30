@@ -97,7 +97,7 @@
 //! [observed: report R-ZXT6AC4J's screenshot]; its cause is not confirmed.
 
 use crate::fade;
-use crate::lodgen::{self, Baker, GenJob};
+use crate::lodgen::{self, Bake, Baker, Detail, GenJob};
 use crate::world::{bevy_to_game, WorldData, WorldRoot};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::VisibilityRange;
@@ -278,6 +278,13 @@ pub(crate) fn named_lod_grids(game: &nvf_assets::GameData, name: &str) -> LodGri
     LodGrids { terrain, blocks }
 }
 
+/// How many squares chunk `ch` (its south-west cell, on the grid from `o`) is from the
+/// square with index `centre`, along the longer axis.
+fn squares_between(ch: Grid, centre: Grid, o: Grid) -> i32 {
+    let (x, y) = ((ch.0 - o.0).div_euclid(LEVEL), (ch.1 - o.1).div_euclid(LEVEL));
+    (x - centre.0).abs().max((y - centre.1).abs())
+}
+
 /// The square of an object block file, the south-west cell its name gives; `None` for any
 /// other path (a coarser level, a `.high.` variant, another world), by [`block_path`]'s
 /// spelling exactly. `path` normalised, as [`fnv_vfs::Vfs::paths`] lists it.
@@ -329,8 +336,8 @@ pub fn skirt_depth(l: i32) -> f32 {
 struct TerrainKey {
     /// Cells inside the chunk that are fully drawn (loaded, not fading): cut out there.
     full: Vec<Grid>,
-    /// Generated terrain instead of the game's (level 4 only).
-    generated: bool,
+    /// Generated terrain, baked this finely, instead of the game's (level 4 only).
+    generated: Option<Detail>,
 }
 
 /// What an object block was drawn for.
@@ -373,6 +380,9 @@ pub struct LodState {
     pub settings: LodSettings,
     pub enabled: bool,
     world_name: String,
+    /// Whether the game's own terrain chunks are drawn where no generated one is ready; a
+    /// mod's chunk files always are (world_lod.rs).
+    game_ground: bool,
     /// The south-west cells of the world's LOD grids ([`lod_grids`]): the terrain's, and
     /// the object blocks'.
     origin: Grid,
@@ -641,9 +651,11 @@ pub struct GenState {
     /// Generated chunks replace the game's level-4 chunks within this many squares of the
     /// camera's square.
     pub radius: i32,
+    /// The camera's square when the bakes were last chosen.
+    centre: Grid,
     baker: Baker,
     /// Chunks handed to the baker whose results have not been taken.
-    pending: HashSet<Grid>,
+    pending: HashSet<Bake>,
     ready: HashMap<Grid, GenChunk>,
     /// Chunks without LAND, whose bake failed or that a mod ships its own ground for: the
     /// game's (or the mod's) chunk is drawn.
@@ -658,7 +670,7 @@ pub struct GenState {
 impl GenState {
     pub fn new(job: GenJob, radius: i32) -> GenState {
         let baker = Baker::new(job.clone(), BAKE_THREADS);
-        GenState { job, radius, baker, pending: HashSet::new(), ready: HashMap::new(), skip: HashSet::new(), told_of_mod: false, baked: 0, cached: 0 }
+        GenState { job, radius, centre: (0, 0), baker, pending: HashSet::new(), ready: HashMap::new(), skip: HashSet::new(), told_of_mod: false, baked: 0, cached: 0 }
     }
 
     pub fn pending(&self) -> usize {
@@ -667,6 +679,7 @@ impl GenState {
 }
 
 struct GenChunk {
+    detail: Detail,
     heights: Vec<Option<Vec<f32>>>,
     material: Handle<NifMaterial>,
     /// The mesh with every cell, for chunks clear of the loaded cells.
@@ -681,6 +694,7 @@ impl LodState {
             settings,
             enabled,
             world_name: name,
+            game_ground: true,
             origin: (0, 0),
             block_origin: (0, 0),
             centre: None,
@@ -711,6 +725,12 @@ impl LodState {
     pub fn with_grids(mut self, grids: LodGrids) -> LodState {
         self.origin = grids.terrain;
         self.block_origin = grids.blocks;
+        self
+    }
+
+    /// Whether to draw the game's own terrain chunks (world_lod.rs).
+    pub fn with_game_ground(mut self, drawn: bool) -> LodState {
+        self.game_ground = drawn;
         self
     }
 
@@ -748,9 +768,21 @@ impl LodState {
         format!("meshes\\landscape\\lod\\{0}\\{0}.level{l}.x{x}.y{y}.nif", self.world_name)
     }
 
+    /// The file to draw terrain chunk `chunk` from: none where there is no file, nor where
+    /// it is the game's own and those are not to be drawn.
+    fn terrain_file(&self, chunk: Chunk, vfs: &fnv_vfs::Vfs) -> Option<String> {
+        Some(self.terrain_path(chunk)).filter(|p| may_draw(vfs, p, self.game_ground))
+    }
+
     fn block_path(&self, x: i32, y: i32) -> String {
         block_path(&self.world_name, x, y)
     }
+}
+
+/// Whether the distant file `path` is there and may be drawn: any source's, or a mod's alone
+/// (`game`: also the game's own).
+fn may_draw(vfs: &fnv_vfs::Vfs, path: &str, game: bool) -> bool {
+    vfs.source_of(path).is_some_and(|source| game || !lodgen::is_game_source(source))
 }
 
 /// Strictly inside the cells of `full` (game x/y): every cell whose closed square holds
@@ -1099,9 +1131,9 @@ pub fn update_lod(
     for &chunk in &chosen {
         let mut cut: Vec<Grid> = full.iter().filter(|&&c| in_chunk(c, chunk)).copied().collect();
         cut.sort_unstable();
-        let generated = chunk.0 == LEVEL
-            && near_gen(&(chunk.1, chunk.2))
-            && lod.gen.as_ref().is_some_and(|g| g.ready.contains_key(&(chunk.1, chunk.2)));
+        let generated = (chunk.0 == LEVEL && near_gen(&(chunk.1, chunk.2)))
+            .then(|| lod.gen.as_ref().and_then(|g| g.ready.get(&(chunk.1, chunk.2))).map(|c| c.detail))
+            .flatten();
         let key = TerrainKey { full: cut, generated };
         if lod.terrain.get(&chunk).is_some_and(|t| t.key == key) {
             continue;
@@ -1110,9 +1142,8 @@ pub fn update_lod(
         // (below), and its diffuse textures must be in the image store (#3096); the old
         // chunk stays drawn until they are. A missing diffuse is drawn with the fallback
         // colour (spawn_terrain).
-        if !generated {
-            let tp = lod.terrain_path(chunk);
-            if models.data.vfs.exists(&tp) {
+        if generated.is_none() {
+            if let Some(tp) = lod.terrain_file(chunk, &models.data.vfs) {
                 let Some(model) = models.model_with_cpu_ready(&tp) else {
                     lod.block_stats.terrain_waited += 1;
                     continue;
@@ -1330,13 +1361,13 @@ fn spawn_terrain(
     let (level, cx, cy) = chunk;
     let overlaps = !key.full.is_empty();
     let mut out = TerrainEntities { entities: Vec::new(), key, drawn: None };
-    let generated = lod.gen.as_ref().filter(|_| out.key.generated);
+    let generated = lod.gen.as_ref().filter(|_| out.key.generated.is_some());
     if let Some((gen, gc)) = generated.and_then(|g| g.ready.get(&(cx, cy)).map(|c| (g, c))) {
         let mesh = if overlaps {
             // Cell-aligned, so loaded cells are cut out exactly.
             let keep: Vec<bool> = (0..CELLS).map(|i| !out.key.full.contains(&chunk_cell((cx, cy), i))).collect();
             let hs: Vec<Option<&[f32]>> = gc.heights.iter().map(|h| h.as_deref()).collect();
-            lodgen::chunk_mesh(&hs, &keep, gen.job.params.step).map(|m| models.meshes.add(m))
+            lodgen::chunk_mesh(&hs, &keep, gen.job.at(gc.detail).0.step).map(|m| models.meshes.add(m))
         } else {
             gc.full.clone()
         };
@@ -1347,9 +1378,8 @@ fn spawn_terrain(
         out.drawn = Some(true);
         return out;
     }
-    let tp = lod.terrain_path(chunk);
     // Chunks exist only inside the worldspace's LOD grid; skip the rest quietly.
-    let Some(model) = models.data.vfs.exists(&tp).then(|| models.model_with_cpu(&tp)).flatten() else { return out };
+    let Some(model) = lod.terrain_file(chunk, &models.data.vfs).and_then(|tp| models.model_with_cpu(&tp)) else { return out };
     let skirt = skirt_depth(level);
     if !overlaps && !lod.meshes.contains_key(&chunk) {
         // The GPU mesh cannot be read back once uploaded; derive from the CPU copy.
@@ -1579,11 +1609,9 @@ fn schedule_generated(lod: &mut LodState, centre_chunk: Grid, want: &[Grid]) {
     let o = lod.origin;
     let Some(gen) = lod.gen.as_mut() else { return };
     let gr = gen.radius;
+    gen.centre = centre_chunk;
     let index = move |(x, y): Grid| ((x - o.0).div_euclid(LEVEL), (y - o.1).div_euclid(LEVEL));
-    let dist = |&ch: &Grid| {
-        let (x, y) = index(ch);
-        (x - centre_chunk.0).abs().max((y - centre_chunk.1).abs())
-    };
+    let dist = |&ch: &Grid| squares_between(ch, centre_chunk, o);
     gen.ready.retain(|ch, _| dist(ch) <= gr + 2);
     for &ch in want {
         if !gen.ready.contains_key(&ch) && !gen.skip.contains(&ch) && gen.job.left_to_mod(ch) {
@@ -1603,10 +1631,18 @@ fn schedule_generated(lod: &mut LodState, centre_chunk: Grid, want: &[Grid]) {
         })
         .collect();
     order.sort();
-    let mut queue: Vec<Grid> = order.into_iter().map(|(_, ch)| ch).filter(|ch| !gen.ready.contains_key(ch) && !gen.skip.contains(ch)).collect();
+    let mut queue: Vec<Bake> = order
+        .into_iter()
+        .filter(|(_, ch)| !gen.skip.contains(ch))
+        .filter_map(|(_, ch)| {
+            let now = gen.ready.get(&ch).map(|c| c.detail);
+            let detail = gen.job.detail(dist(&ch), now);
+            (now != Some(detail)).then_some((ch, detail))
+        })
+        .collect();
     // Bakes of the camera's and neighbouring squares stay queued, last, while unchosen.
-    let wanted: HashSet<Grid> = queue.iter().copied().collect();
-    let mut near: Vec<Grid> = gen.pending.iter().copied().filter(|ch| !wanted.contains(ch) && dist(ch) <= 1).collect();
+    let wanted: HashSet<Bake> = queue.iter().copied().collect();
+    let mut near: Vec<Bake> = gen.pending.iter().copied().filter(|b| !wanted.contains(b) && b.1 == Detail::Fine && dist(&b.0) <= 1).collect();
     near.sort_unstable();
     queue.extend(near);
     gen.baker.schedule(&queue, &mut gen.pending);
@@ -1615,13 +1651,19 @@ fn schedule_generated(lod: &mut LodState, centre_chunk: Grid, want: &[Grid]) {
 /// Collect finished bakes, a few a frame: upload their textures and build their full
 /// meshes (`update_lod` redraws their chunks, whose keys change).
 fn poll_generated(lod: &mut LodState, models: &mut ModelCtx) {
+    let o = lod.origin;
     let Some(gen) = lod.gen.as_mut() else { return };
     let done: Vec<_> = std::iter::from_fn(|| gen.baker.try_recv()).take(BAKES_PER_FRAME).collect();
-    for (chunk, _) in &done {
-        gen.pending.remove(chunk);
+    for (bake, _) in &done {
+        gen.pending.remove(bake);
     }
     let bc = models.formats.as_deref().is_none_or(|f| f.0.contains(CompressedImageFormats::BC));
-    for (chunk, result) in done {
+    for ((chunk, detail), result) in done {
+        // A bake that came after the camera moved on does not replace what is wanted now.
+        let squares = squares_between(chunk, gen.centre, o);
+        if gen.ready.get(&chunk).is_some_and(|now| gen.job.detail(squares, Some(now.detail)) != detail) {
+            continue;
+        }
         let baked = match result {
             Ok(Some(b)) => b,
             Ok(None) => {
@@ -1667,13 +1709,13 @@ fn poll_generated(lod: &mut LodState, models: &mut ModelCtx) {
         terrain_mat.extension.lod_terrain = nvf_assets::authored::physical_pbr();
         let material = models.materials.add(terrain_mat);
         let hs: Vec<Option<&[f32]>> = baked.heights.iter().map(|h| h.as_deref()).collect();
-        let full = lodgen::chunk_mesh(&hs, &[true; 16], gen.job.params.step).map(|m| models.meshes.add(m));
+        let full = lodgen::chunk_mesh(&hs, &[true; 16], gen.job.at(detail).0.step).map(|m| models.meshes.add(m));
         if baked.baked {
             gen.baked += 1;
         } else {
             gen.cached += 1;
         }
-        gen.ready.insert(chunk, GenChunk { heights: baked.heights, material, full });
+        gen.ready.insert(chunk, GenChunk { detail, heights: baked.heights, material, full });
     }
 }
 
@@ -1683,6 +1725,35 @@ mod tests {
 
     fn square(lo: Grid, hi: Grid) -> HashSet<Grid> {
         (lo.0..=hi.0).flat_map(|x| (lo.1..=hi.1).map(move |y| (x, y))).collect()
+    }
+
+    #[test]
+    fn a_mods_near_distance_makes_every_chunk_the_finest() {
+        let own = crate::world_lod::WorldLod::parse(br#"{"near_distance": 250000}"#).unwrap();
+        let usual = LodSettings::default();
+        let s = LodSettings { near: own.near(usual.near), ..usual };
+        for p in [Vec2::ZERO, Vec2::new(-512_000.0, 730_000.0), Vec2::new(16_383.0, 1.0)] {
+            assert!(select_chunks(p, &usual, (0, 0)).iter().any(|c| c.0 > LEVEL));
+            let chunks = select_chunks(p, &s, (0, 0));
+            assert!(chunks.iter().all(|c| c.0 == LEVEL));
+            // And all of them are within the squares it makes ground for.
+            let c = cell_of(p.x, p.y);
+            let centre = (c.0.div_euclid(LEVEL), c.1.div_euclid(LEVEL));
+            assert!(chunks.iter().all(|&(_, x, y)| squares_between((x, y), centre, (0, 0)) <= own.squares(4)));
+        }
+    }
+
+    #[test]
+    fn the_games_own_distant_files_can_be_left_out() {
+        let data = tempfile::tempdir().unwrap();
+        let dir = data.path().join("meshes/landscape/lod/someworld");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("someworld.level32.x0.y0.nif"), b"x").unwrap();
+        let vfs = fnv_vfs::Vfs::open(data.path(), &[]).unwrap();
+        let path = |x: i32| format!("meshes\\landscape\\lod\\someworld\\someworld.level32.x{x}.y0.nif");
+        // A loose file is a mod's: drawn either way. One that is not there never is.
+        assert!(may_draw(&vfs, &path(0), true) && may_draw(&vfs, &path(0), false));
+        assert!(!may_draw(&vfs, &path(32), true) && !may_draw(&vfs, &path(32), false));
     }
 
     #[test]
