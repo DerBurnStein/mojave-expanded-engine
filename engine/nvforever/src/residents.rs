@@ -2511,6 +2511,8 @@ impl Residents {
             staged_arrival: StagedArrival::default(),
             guest_arrivals: Vec::new(),
         };
+        // A setting for crowds, off (`fnv_ai::spared`).
+        core.ai.spared = fnv_ai::spared::Sparing::asked(std::env::var(fnv_ai::spared::SETTING).ok().as_deref());
         for name in names.iter().flat_map(|n| n.split(',')).map(str::trim).filter(|n| !n.is_empty()) {
             if name.eq_ignore_ascii_case("all") {
                 all = true;
@@ -6421,6 +6423,9 @@ pub fn report(
         p.coming_updates,
         p.reached_loaded
     );
+    if let Some(s) = &core.ai.spared {
+        info!("spared people summary: {} updates of people in the loaded area left out; {} spared at the end", p.spared, s.count());
+    }
     let c = &game.package_stats;
     info!(
         "package choice summary: {} periodic choices, at most {} in one tick, the longest tick of them {:.2} ms; at most {} first choices in one tick, the longest scan with them {:.2} ms",

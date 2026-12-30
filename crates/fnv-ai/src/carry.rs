@@ -918,7 +918,7 @@ pub struct Agent {
     /// Its Dialogue package's progress.
     pub talk: Option<Talking>,
     /// When it was last pushed aside (`Game::time`), until it has gone back or need not.
-    pushed_at: Option<f64>,
+    pub(crate) pushed_at: Option<f64>,
     /// A random conversation it is going to, waiting for or in (`crate::social`): its
     /// package's own doings wait meanwhile.
     pub chat: Option<crate::social::Chat>,
@@ -1101,6 +1101,9 @@ pub struct Ai {
     /// The actors out of the high process, with the seconds owed to each since its last
     /// update, `None` for one that is not updated there at all ([`crate::process`]).
     pub(crate) low: BTreeMap<FormId, Option<f32>>,
+    /// A setting for crowds, off (`None`): actors of the high process that are updated less
+    /// often ([`crate::spared`]).
+    pub spared: Option<crate::spared::Sparing>,
     /// Updates given to actors out of the high process, and changes of level.
     pub process_stats: crate::process::ProcessStats,
     /// Of the actors out of the high process, those in the original's Low level (cells
@@ -1387,7 +1390,7 @@ fn usable_bearing(from: [f32; 3], to: [f32; 3]) -> bool {
 
 impl Ai {
     pub fn new(cfg: AiConfig) -> Ai {
-        Ai { cfg, agents: BTreeMap::new(), codemod_directives: BTreeMap::new(), codemod_approach: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), process_stats: Default::default(), far: Default::default(), mid_low: Default::default(), coming: Default::default(), loaded: None, also_loaded: Vec::new(), speeds: BTreeMap::new(), sidesteppers: Default::default(), paces: BTreeMap::new(), nav_bodies: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, applied_minimal_use: None, presence_index: None, closing_doors: Vec::new(), closing_in_sight: Vec::new(), locked_doors: Vec::new(), placed_open: Vec::new(), trigger_doors: Vec::new(), unseen_greets: Default::default(), no_door: Default::default(), awaiting_trigger: Default::default(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), unseated: Default::default(), seat_waits: BTreeMap::new(), laid: Default::default(), closed_in: BTreeMap::new(), unseen_for: BTreeMap::new(), detoured: BTreeMap::new(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), starting: None, restored: BTreeMap::new(), stalled: BTreeMap::new(), lost_ways: Default::default() }
+        Ai { cfg, agents: BTreeMap::new(), codemod_directives: BTreeMap::new(), codemod_approach: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), spared: None, process_stats: Default::default(), far: Default::default(), mid_low: Default::default(), coming: Default::default(), loaded: None, also_loaded: Vec::new(), speeds: BTreeMap::new(), sidesteppers: Default::default(), paces: BTreeMap::new(), nav_bodies: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, applied_minimal_use: None, presence_index: None, closing_doors: Vec::new(), closing_in_sight: Vec::new(), locked_doors: Vec::new(), placed_open: Vec::new(), trigger_doors: Vec::new(), unseen_greets: Default::default(), no_door: Default::default(), awaiting_trigger: Default::default(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), unseated: Default::default(), seat_waits: BTreeMap::new(), laid: Default::default(), closed_in: BTreeMap::new(), unseen_for: BTreeMap::new(), detoured: BTreeMap::new(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), starting: None, restored: BTreeMap::new(), stalled: BTreeMap::new(), lost_ways: Default::default() }
     }
 
     /// Give the AI what the assets say about furniture and skeletons ([`crate::furniture`]),
@@ -2046,6 +2049,7 @@ impl Ai {
             codemod_approach,
             furniture,
             social,
+            spared,
             low,
             far,
             mid_low,
@@ -2123,6 +2127,9 @@ impl Ai {
         furniture.forget(actor);
         social.forget(actor);
         lost_ways.forget(actor);
+        if let Some(s) = spared {
+            s.forget(actor);
+        }
         agents.remove(&actor).is_some()
     }
 
@@ -2579,7 +2586,8 @@ impl Ai {
     /// no talking, no patrol leaving its point, nobody going back after a push).
     /// Actors out of the high process ([`crate::process`]) are left out of an update that
     /// is not quiet ([`Ai::update_moved`] gives them their own, now and then), and those
-    /// not updated there at all out of every update.
+    /// not updated there at all out of every update. With [`Ai::spared`] on, those it
+    /// spares wait for their moment ([`crate::spared`]).
     fn step(&mut self, game: &mut Game, nav: &NavGraph, dt: f32, open: &mut dyn Mover, quiet: bool) {
         // A StartConversation speaker the AI does not walk (not handed to it yet: its
         // cell has not loaded, or it could not be) talks once it is near the player, a
@@ -2609,8 +2617,11 @@ impl Ai {
         }
         let actors: Vec<FormId> = self.agents.keys().copied().filter(|a| self.low.get(a).is_none_or(|owed| quiet && owed.is_some())).collect();
         let mode = if quiet { StepMode::Wait } else { StepMode::Live };
+        if !quiet {
+            self.choose_spared(game, dt);
+        }
         for actor in actors {
-            if self.start_at_place(game, nav, actor) {
+            if self.start_at_place(game, nav, actor) || (!quiet && self.update_waits(game, actor, dt)) {
                 continue;
             }
             self.step_actor(game, nav, actor, dt, open, mode);

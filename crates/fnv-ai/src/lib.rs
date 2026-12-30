@@ -31,6 +31,7 @@ pub mod rearm;
 pub mod progress;
 pub mod sandbox;
 pub mod social;
+pub mod spared;
 
 pub use arrive::Arrival;
 pub use carry::{
