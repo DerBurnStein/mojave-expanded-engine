@@ -56,6 +56,7 @@
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::prelude::*;
+use crate::nif_mirror::VisualRootCache;
 use fnv_game::data::MagicEffectDef;
 use fnv_sim::FormId;
 use fnv_world::effect_shader::{blend, Addons, EffectShader, Holes, EDGE_INVERSE};
@@ -421,6 +422,32 @@ type Coverable<'w, 's> = Query<
     (Without<Overlay>, Without<nvf_play::DrawOnly>),
 >;
 
+/// A mesh an effect shader can cover, with what it is drawn with.
+type Drawn<'a> = (Entity, &'a Mesh3d, Option<&'a SkinnedMesh>, &'a Handle<NifMaterial>);
+
+/// The meshes in `drawn` of each reference of `on`: those the index of drawn references
+/// names, or without one (tests) those found among all. While a shader ran, every drawn
+/// mesh was gone over twice a frame.
+fn meshes_of<'a>(on: impl Iterator<Item = u32>, drawn: &'a Coverable, index: Option<&VisualRootCache>) -> HashMap<u32, Vec<Drawn<'a>>> {
+    let mut by_ref: HashMap<u32, Vec<Drawn<'a>>> = on.map(|r| (r, Vec::new())).collect();
+    if let Some(index) = index {
+        for (&r, list) in &mut by_ref {
+            list.extend(index.entities(r).iter().filter_map(|&e| {
+                let (e, rv, mesh, skin, mat, blend) = drawn.get(e).ok()?;
+                (rv.0 == r).then_some((e, mesh, skin, nvf_assets::nif_surface_blend::source_material(mat, blend)?))
+            }));
+        }
+        return by_ref;
+    }
+    for (e, rv, mesh, skin, mat, blend) in drawn {
+        let Some(mat) = nvf_assets::nif_surface_blend::source_material(mat, blend) else { continue };
+        if let Some(list) = by_ref.get_mut(&rv.0) {
+            list.push((e, mesh, skin, mat));
+        }
+    }
+    by_ref
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn play(
     mut commands: Commands,
@@ -438,6 +465,7 @@ fn play(
     ),
     (combat, mut fades, mut transforms, perk_marks): (Option<Res<nvf_play::combat::Combat>>, Query<&mut RigMaterials>, Query<&mut Transform>, Option<Res<nvf_play::perk_marks::PerkMarks>>),
     (see_through, holed_marks): (Query<&nvf_play::fade::Fading>, Query<&nvf_assets::nif_material::HoledCopy>),
+    index: Option<Res<VisualRootCache>>,
     #[cfg(test)] mut test_game: Option<ResMut<PlaybackTestGame>>,
 ) {
     let game = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game);
@@ -585,14 +613,7 @@ fn play(
     }
 
     // Cover only the references targeted by active shaders; animate the materials.
-    type Drawn<'a> = (Entity, &'a Mesh3d, Option<&'a SkinnedMesh>, &'a Handle<NifMaterial>);
-    let mut by_ref: HashMap<u32, Vec<Drawn<'_>>> = st.active.values().map(|a| (a.on, Vec::new())).collect();
-    for (e, rv, mesh, skin, mat, blend) in &drawn {
-        let Some(mat) = nvf_assets::nif_surface_blend::source_material(mat, blend) else { continue };
-        if let Some(list) = by_ref.get_mut(&rv.0) {
-            list.push((e, mesh, skin, mat));
-        }
-    }
+    let mut by_ref = meshes_of(st.active.values().map(|a| a.on), &drawn, index.as_deref());
     // [design: player_body::show_rigs] The third-person body has no RefVisual. Its
     // overlays copy its layers; attached add-on models are not the body's own meshes.
     if let Some((list, root)) = by_ref.get_mut(&FormId::PLAYER_REF.0).zip(body.as_deref().and_then(|b| b.roots().first().copied())) {
@@ -819,16 +840,10 @@ pub(crate) fn cover(
     layers: Query<&RenderLayers>,
     drawings: Query<&nvf_assets::nif_material::MaterialOverride>,
     see_through: Query<&nvf_play::fade::Fading>,
+    index: Option<Res<VisualRootCache>>,
 ) {
     let st = &mut *st;
-    type Drawn<'a> = (Entity, &'a Mesh3d, Option<&'a SkinnedMesh>, &'a Handle<NifMaterial>);
-    let mut by_ref: HashMap<u32, Vec<Drawn<'_>>> = st.active.values().map(|a| (a.on, Vec::new())).collect();
-    for (e, rv, mesh, skin, mat, blend) in &drawn {
-        let Some(mat) = nvf_assets::nif_surface_blend::source_material(mat, blend) else { continue };
-        if let Some(list) = by_ref.get_mut(&rv.0) {
-            list.push((e, mesh, skin, mat));
-        }
-    }
+    let mut by_ref = meshes_of(st.active.values().map(|a| a.on), &drawn, index.as_deref());
     if let Some((list, root)) = by_ref.get_mut(&FormId::PLAYER_REF.0).zip(body.as_deref().and_then(|b| b.roots().first().copied())) {
         let addon_parts: HashSet<Entity> = st.active.values().flat_map(|a| a.addons.iter().map(|x| x.0))
             .chain(st.leaving.iter().flat_map(|l| l.models.iter().map(|x| x.0)))
@@ -1218,6 +1233,39 @@ mod tests {
         world.spawn((RefVisual(5), Mesh3d(Handle::default()), Overlay));
         let n = world.run_system_once(|q: Coverable| q.iter().count()).unwrap();
         assert_eq!(n, 1);
+    }
+
+    /// The meshes the index names are those found among all drawn ones: without the overlays,
+    /// the draw-only copies, the meshes with no material and other references'.
+    #[test]
+    fn meshes_by_the_index_are_those_among_all() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        nvf_play::visual_root_cache::install(&mut app);
+        let world = app.world_mut();
+        let of = |r: u32| (RefVisual(r), Mesh3d(Handle::default()));
+        let worn = || MeshMaterial3d::<NifMaterial>(Handle::default());
+        for r in [5, 6, 5, 7, 6, 5] {
+            world.spawn((of(r), worn()));
+        }
+        world.spawn(of(5));
+        world.spawn((of(5), worn(), Overlay));
+        world.spawn((of(5), worn(), nvf_play::DrawOnly));
+        let gone = world.spawn((of(6), worn())).id();
+        world.despawn(gone);
+        let sizes = world
+            .run_system_once(|q: Coverable, index: Res<VisualRootCache>| {
+                let found = |index: Option<&VisualRootCache>| {
+                    let mut v: Vec<(u32, Vec<Entity>)> = meshes_of([5, 6, 8].into_iter(), &q, index).into_iter().map(|(r, l)| (r, l.into_iter().map(|m| m.0).collect())).collect();
+                    v.iter_mut().for_each(|l| l.1.sort());
+                    v.sort();
+                    v
+                };
+                assert_eq!(found(Some(&index)), found(None));
+                found(Some(&index)).iter().map(|l| (l.0, l.1.len())).collect::<Vec<_>>()
+            })
+            .unwrap();
+        assert_eq!(sizes, [(5, 3), (6, 2), (8, 0)]);
     }
 
     #[test]
