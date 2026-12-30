@@ -1243,10 +1243,12 @@ fn nif_fragment(
         let geometric = normalize(pbr_input.world_normal);
         let found = place_lookup_of(by_place, geometric, view.world_position, in.from_eye);
         surface_sides = found.shares;
-        var own = 0.0;
+        // The set's occlusion, and how much the set covers.
+        var set_cover = vec2(1.0, 0.0);
         if (standard.flags & STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT) != 0u {
-            own = own_cover_texel(in.instance_index, (standard.uv_transform * vec3(in.uv, 1.0)).xy, view.mip_bias);
+            set_cover = own_cover_texel(in.instance_index, (standard.uv_transform * vec3(in.uv, 1.0)).xy, view.mip_bias);
         }
+        let own = set_cover.y;
         if own < 1.0 {
             let laid = place_surface(by_place, found, view.world_position, in.from_eye, place_footprint, exp2(view.mip_bias), geometric);
             var factor = standard.base_color.rgb * place_tint(in.instance_index);
@@ -1257,7 +1259,10 @@ fn nif_fragment(
             pbr_input.material.metallic *= own;
             // Bevy's own for a surface that is no metal (F0 of 0.04).
             pbr_input.material.reflectance = mix(vec3(0.5), pbr_input.material.reflectance, own);
-            pbr_input.diffuse_occlusion = mix(vec3(laid.occlusion), pbr_input.diffuse_occlusion, own);
+            // What is there is the darker of the set's and the screen-space occlusion (Bevy's
+            // pbr_fragment.wesl): below the set's it is the screen's, which stays.
+            let screen_occlusion = select(vec3(1.0), pbr_input.diffuse_occlusion, pbr_input.diffuse_occlusion < vec3(set_cover.x - 0.004));
+            pbr_input.diffuse_occlusion = mix(min(vec3(laid.occlusion), screen_occlusion), pbr_input.diffuse_occlusion, own);
             surface_height = mix(laid.height, 0.5, own);
             @if(NVF_SURFACE_PLACE_READS && VERTEX_UVS_A && !PREPASS_PIPELINE) surface_reads = laid.reads;
         }
