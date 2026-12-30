@@ -344,8 +344,9 @@ fn the_physical_light_leaves_the_window_alone() {
 }
 
 /// Where it is asked for (`physical.w`, rt_settings.rs `OUTDOOR_PHYSICAL`) the window has a path of its own, before the
-/// guard that leaves it alone (the test above, which stays): the sky's light shaded by what the surface sees of the
-/// sky, the bounce by the same weight as in the display light, the exposure divided out once, the edge's fade.
+/// guard that leaves it alone (the test above, which stays): the sky's part of the cube's light by what the surface sees
+/// of the sky, its ground's part against the bounce's weight, never darker, the exposure divided out once, the edge's
+/// fade, and none of a room's floor and gain.
 #[test]
 fn the_window_under_physical_lighting_is_a_path_of_its_own() {
     let wesl = resolve_known(&unix_lines(include_str!("../rtgi_volume.wesl")), &[("NVF_RT_BOUNCE_CONTACT", false)]);
@@ -356,16 +357,18 @@ fn the_window_under_physical_lighting_is_a_path_of_its_own() {
     assert!(path < body.find("if nvf_rtgi.sky.x > 0.5 {").unwrap());
     let own = block_after(&wesl, "fn nvf_rtgi_sky_physical(");
     for line in [
-        "let bounce = nvf_rtgi.physical.y * nvf_rtgi.sky.z * mix(1.0 - visible, 1.0, nvf_rtgi.sky.w) * read.e * occlusion;",
+        "let ground = clamp(0.5 - 0.5 * n.y, 0.0, 1.0);",
+        "let weight = mix(1.0 - visible, 1.0, nvf_rtgi.sky.w);",
+        "let bounce = nvf_rtgi.sky.z * weight * read.e * occlusion;",
         "let added = albedo * bounce / max(exposure, 1e-6);",
-        "var kept = 1.0 - (1.0 - visible) * nvf_rtgi.sky.y;",
-        "kept = nvf_rtgi_kept(stock, added, kept);",
+        "let kept = nvf_rtgi_kept(stock, added, visible * (1.0 - ground) + (1.0 - weight) * ground);",
         "let here = min(support / NVF_RTGI_SKY_THIN, 1.0) * clamp(nvf_rtgi.light.z, 0.0, 1.0) * nvf_rtgi_sky_edge(p);",
         "return mix(stock, kept * stock + added, here);",
     ] {
         assert_eq!(own.matches(line).count(), 1, "{line}");
     }
     assert_eq!(own.matches("exposure").count(), 1, "the exposure once");
+    assert!(!own.contains("nvf_rtgi.physical"), "none of a room's floor and gain");
     let look = crate::rt_settings::Look::Softer.physical();
     assert_eq!(physical_row(look, false, true), Vec4::new(0.1, 2.0, 0.0, 1.0));
 }

@@ -39,7 +39,7 @@ struct NvfRtgiVolume {
     // Under Physical lighting (`nvf_rtgi_physical`), the last field: the floor (the part of the
     // cube's diffuse light kept where the volume has support), the bounce's gain, whether no
     // surface gets darker than without the volume (`nvf_rtgi_kept`, 0 or 1), whether the exterior
-    // window is read (`nvf_rtgi_sky_physical`, 0 or 1).
+    // window is read (`nvf_rtgi_sky_physical`, 0 or 1; the floor and the gain are a room's alone).
     physical: vec4<f32>,
 }
 
@@ -250,24 +250,26 @@ fn nvf_rtgi_kept(stock: vec3<f32>, added: vec3<f32>, least: f32) -> f32 {
 }
 
 // The exterior window under Physical lighting [design; the twin with its tests is nvf-rtgi
-// beside.rs `under_sky`], where `physical.w` asks for it: as `nvf_rtgi_sky_light`, in linear light.
-// `stock`, the sky cube's light on the surface, is shaded by the sky's visibility V and strength;
-// the bounce comes in with the weight mix(1 - V, 1, open), since the cube's lower half holds an
-// open ground's light already; both fade out towards the window's faces and where few points
-// count. The window is solved in the physical source under Physical lighting (rtgi_volume.rs
-// `light_source`): the lamps' and the sun's light as the loop draws them, the sun's gain in its
-// illuminance, times the view's exposure, which is divided out here as for a room.
+// beside.rs `under_sky`], where `physical.w` asks for it. `stock`, the sky cube's light on the
+// surface, is the sky above and, for the share (1 - n.y) / 2 of what the surface faces, one average
+// ground below. Each has one source, so none counts twice: the sky's part stays as far as the sky
+// is seen (V), and the average ground gives way by the weight with which the window's own bounce
+// comes in, mix(1 - V, 1, open): at open 0 an open place keeps `stock` exactly. No surface gets
+// darker than `stock` (`nvf_rtgi_kept`), whatever `physical.z` says; the light fades out towards
+// the window's faces and where few points count. The window is solved in the physical source under
+// Physical lighting (rtgi_volume.rs `light_source`): the lamps' and the sun's light as the loop
+// draws them, the sun's gain in its illuminance, times the view's exposure, which is divided out
+// here as for a room. A room's gain `physical.y` is not taken: outdoors the bounce is as solved.
 fn nvf_rtgi_sky_physical(stock: vec3<f32>, albedo: vec3<f32>, occlusion: vec3<f32>, exposure: f32, p: vec3<f32>, n: vec3<f32>, to_view: vec3<f32>) -> vec3<f32> {
     let read = nvf_rtgi_at(p, n, to_view);
     let support = nvf_rtgi_sky_moments.x;
     let per = 1.0 / max(support, 1e-4);
     let visible = nvf_rtgi_sky_visibility(nvf_rtgi_sky_moments.y * per, nvf_rtgi_sky_moments.z * per, n.y);
-    let bounce = nvf_rtgi.physical.y * nvf_rtgi.sky.z * mix(1.0 - visible, 1.0, nvf_rtgi.sky.w) * read.e * occlusion;
+    let ground = clamp(0.5 - 0.5 * n.y, 0.0, 1.0);
+    let weight = mix(1.0 - visible, 1.0, nvf_rtgi.sky.w);
+    let bounce = nvf_rtgi.sky.z * weight * read.e * occlusion;
     let added = albedo * bounce / max(exposure, 1e-6);
-    var kept = 1.0 - (1.0 - visible) * nvf_rtgi.sky.y;
-    if nvf_rtgi.physical.z > 0.5 {
-        kept = nvf_rtgi_kept(stock, added, kept);
-    }
+    let kept = nvf_rtgi_kept(stock, added, visible * (1.0 - ground) + (1.0 - weight) * ground);
     let here = min(support / NVF_RTGI_SKY_THIN, 1.0) * clamp(nvf_rtgi.light.z, 0.0, 1.0) * nvf_rtgi_sky_edge(p);
     nvf_rtgi_taken = vec4(bounce, (1.0 - kept) * here);
     nvf_rtgi_lit = true;

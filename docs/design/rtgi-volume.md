@@ -314,15 +314,23 @@ With the variable the window is made wherever the Ray-traced bounce light row is
 
 ```text
 stock  = C occ
-added  = a gain sun-gain mix(1 - V, 1, open) E occ / X
-kept   = 1 - (1 - V) strength                    (with "never darker": max(kept, 1 - Y(added) / Y(stock)))
+ground = (1 - n.y) / 2                           the share of the average ground in what the surface faces
+weight = mix(1 - V, 1, open)
+added  = a sun-gain weight E occ / X
+least  = V (1 - ground) + (1 - weight) ground
+kept   = max(least, 1 - Y(added) / Y(stock))
 light  = mix(stock, kept stock + added, here)    here = min(m / thin, 1) share edge(p)
 ```
 
-with V, strength, open and edge as in the display light ("The exterior window"), gain the look's physical one. The
-bounce is weighted as there for the same reason: the outdoor cube's lower half holds an open ground's light, so open
-places take none of it at open 0. The bounce is not weighed against the cube's ground beyond that; where a sunlit wall
-stands by, the cube knows nothing of it and the window adds it by the look's openness.
+with V, open and edge as in the display light ("The exterior window"). The cube's light is two lights, the sky above and
+one average sunlit ground below, and each has one source here: the sky's part stays as far as the sky is seen, and the
+average ground gives way by the weight with which the traced bounce comes in. So nothing counts twice, and at open 0 an
+open place keeps the cube's light to the bit. No surface gets darker than without the window, with or without
+`NVF_RT_NEVER_DARKER`: the cube knows of no occluder, and its light in a narrow alley is more than a full account of sky
+and bounce would give, so shade there keeps its brightness and takes the bounce's colour. A room's floor and gain are
+not taken. With open above 0 the traced ground is brighter than the cube's (the cube's ground holds the sun at 1.45 x
+0.85 of its colour, the loop draws it at 0.75 x 6.8), so walls in the open get lighter near the camera and fall back over
+the window's last 6 spacings.
 
 The solve under Physical lighting is in the physical source mode (rtgi-solver.md "The physical
 source"): each lamp and the interior's directional light a surface as the physical light loop draws

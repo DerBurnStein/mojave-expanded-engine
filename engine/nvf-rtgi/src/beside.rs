@@ -32,13 +32,15 @@ pub fn beside(stock: V3, added: V3, floor: f32, here: f32, never_darker: bool) -
 }
 
 /// The light on a surface outdoors under Physical lighting, in the exterior window (rtgi_volume.wesl
-/// `nvf_rtgi_sky_physical`): `stock` the sky's light on it, `bounced` the window's bounce with its gain, `visible` the
-/// part of the sky it sees (0..1), `strength` the share of the sky's light taken away where none is seen, `open` the
-/// weight of the bounce where all of it is. The sky's light holds that of an open ground already, so an open place
-/// takes no bounce at `open` 0, and is `stock` exactly.
-pub fn under_sky(stock: V3, bounced: V3, visible: f32, strength: f32, open: f32, here: f32, never_darker: bool) -> V3 {
-    let added = bounced * ((1.0 - visible) * (1.0 - open) + open);
-    beside(stock, added, 1.0 - (1.0 - visible) * strength, here, never_darker)
+/// `nvf_rtgi_sky_physical`). `stock` is the sky cube's light on it: the sky above and, for the share (1 - n_up) / 2 of
+/// what the surface faces, one average ground below. Each has one source: the sky's part stays as far as the sky is
+/// seen (`visible`, 0..1), and the average ground gives way by the weight with which `bounced`, the window's own
+/// bounce, comes in: 1 - visible, raised to all of it by `open`. Never darker than `stock` ([`kept`]); `here` as in
+/// [`beside`].
+pub fn under_sky(stock: V3, bounced: V3, visible: f32, n_up: f32, open: f32, here: f32) -> V3 {
+    let ground = (0.5 - 0.5 * n_up).clamp(0.0, 1.0);
+    let weight = (1.0 - visible) * (1.0 - open) + open;
+    beside(stock, bounced * weight, visible * (1.0 - ground) + (1.0 - weight) * ground, here, true)
 }
 
 #[cfg(test)]
@@ -65,27 +67,36 @@ mod tests {
         out
     }
 
-    /// Outdoors: open ground is as without the window; under a roof the sky's light goes down by the strength and the
-    /// bounce comes in; with the switch nothing is darker than without the window, and no bounce leaves all as it was.
+    /// Outdoors nothing is darker than without the window, and nothing brighter than the brighter of the two accounts:
+    /// the cube's light, or what is left of it with the bounce in.
     #[test]
-    fn under_the_sky() {
+    fn under_the_sky_nothing_gets_darker() {
         let stock = V3::new(0.3, 0.35, 0.5);
         for bounced in lights() {
-            assert_eq!(under_sky(stock, bounced, 1.0, 0.6, 0.0, 1.0, false), stock);
-            assert_eq!(under_sky(stock, bounced, 1.0, 0.6, 0.0, 1.0, true), stock);
-            for visible in [0.0, 0.25, 0.5, 0.75, 1.0] {
-                for open in [0.0, 0.5, 1.0] {
-                    let plain = under_sky(stock, bounced, visible, 0.6, open, 1.0, false);
-                    let held = under_sky(stock, bounced, visible, 0.6, open, 1.0, true);
-                    assert!(lum(held) >= lum(stock) * (1.0 - 1e-5), "{bounced:?}, {visible}, {open}");
-                    assert!(lum(held) <= lum(stock).max(lum(plain)) * (1.0 + 1e-5));
-                    assert!(lum(plain) <= (lum(stock) + lum(bounced)) * (1.0 + 1e-5), "no more than both together");
+            for (visible, open) in [0.0, 0.25, 0.5, 0.75, 1.0].into_iter().flat_map(|v| [0.0, 0.5, 1.0].map(|o| (v, o))) {
+                for n_up in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                    let light = under_sky(stock, bounced, visible, n_up, open, 1.0);
+                    assert!(lum(light) >= lum(stock) * (1.0 - 1e-5), "{bounced:?}, {visible}, {n_up}, {open}");
+                    let (ground, weight) = ((1.0 - n_up) / 2.0, (1.0 - visible) * (1.0 - open) + open);
+                    let own = stock * (visible * (1.0 - ground) + (1.0 - weight) * ground) + bounced * weight;
+                    assert!(lum(light) <= lum(stock).max(lum(own)) * (1.0 + 1e-5), "{bounced:?}, {visible}, {n_up}, {open}");
                 }
             }
+            assert_eq!(under_sky(stock, bounced, 0.3, 0.0, 1.0, 0.0), stock, "past the window's faces");
+            for n_up in [-0.5, 0.0, 1.0] {
+                assert_eq!(under_sky(stock, bounced, 1.0, n_up, 0.0, 1.0), stock, "in the open at openness 0: as it was");
+            }
         }
-        assert!((lum(under_sky(stock, V3::ZERO, 0.0, 0.6, 0.0, 1.0, false)) - 0.4 * lum(stock)).abs() < 1e-6);
-        assert!((lum(under_sky(stock, V3::ZERO, 0.0, 0.6, 0.0, 1.0, true)) - lum(stock)).abs() < 1e-6);
-        assert_eq!(under_sky(stock, V3::new(9.0, 9.0, 9.0), 0.0, 0.6, 1.0, 0.0, false), stock, "past the window's faces");
+    }
+
+    /// A wall in an open field, where the traced ground is as bright as the cube's: the ground is in its light once.
+    #[test]
+    fn under_the_sky_the_ground_counts_once() {
+        let half = V3::new(0.4, 0.4, 0.4);
+        for open in [0.0, 0.5, 1.0] {
+            let light = under_sky(half + half, half, 1.0, 0.0, open, 1.0);
+            assert!((lum(light) - 0.8).abs() < 1e-6, "openness {open}: {light:?}");
+        }
     }
 
     /// No surface is darker than without the volume, none brighter than the brighter of the two lights, and where the
