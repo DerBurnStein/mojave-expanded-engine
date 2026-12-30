@@ -1,4 +1,5 @@
-//! The arms and the weapon in view, steady far from the world's origin.
+//! The arms and the weapon in view, and people and creatures close by, steady far from the
+//! world's origin.
 //!
 //! A `GlobalTransform` is f32 from the origin, so far out it goes in steps: 0.008 units at
 //! Goodsprings, 0.06 at 700,000 units. The arms are some 15 units from the eye, where a
@@ -6,13 +7,19 @@
 //! weapon trembled [observed: 1.8 px on average over a made-up map's far corner at 1080
 //! lines, 0.07 px at the origin].
 //!
-//! [`steady_arms`] composes the rig a second time after Bevy's propagation, from the eye
+//! [`steady_rigs`] composes the rig a second time after Bevy's propagation, from the eye
 //! instead of the origin, and writes on every node what its world place lost
 //! ([`NvfPlaceRest`]). The renderer adds it back once it has subtracted the eye
 //! (`engine/vendor/bevy_pbr/src/render/place_rest.rs`). The world places themselves stay as
 //! they were, so whatever reads one (the muzzle, the casings, the lights, the shade light's
 //! shadow map, the Pip-Boy's screen) gets the same as before [design]. Issue #8388 did the
 //! same for the lens nodes' own places (docs/design/player-body.md).
+//!
+//! An actor's bones round on their own in the same way, and in a conversation the view is
+//! zoomed in on its face [observed: a speaker's face trembled by 0.9 to 1.2 px at that corner,
+//! by 0.1 px at the origin]. So an actor's skeleton is composed again too, from its root, which
+//! stays where it was drawn. Only near the camera ([`NEAR`]) and beyond [`FAR_OUT`]: nearer
+//! the origin an actor is drawn as it always was [design].
 
 use bevy::ecs::entity::EntityHashSet;
 use bevy::math::Affine3A;
@@ -26,19 +33,40 @@ const ROUNDINGS: f32 = 64.0;
 /// A rest that can be seen in a picture, units ([`tell_rests`]).
 const SEEN: f32 = 0.02;
 
+/// The distance from the origin, along either ground axis, from which actors are steadied:
+/// 64 cells. A step of f32 is 0.03 units from there on, 0.06 from twice as far [design].
+const FAR_OUT: f32 = 262_144.0;
+/// How near the camera an actor's root has to be to be steadied: a step of 0.06 units is
+/// under a tenth of a pixel at this distance, unzoomed at 1080 lines [design].
+const NEAR: f32 = 1024.0;
+
 /// The nodes' own and world places, and their children.
 type Nodes<'w, 's> = (Query<'w, 's, (&'static Transform, &'static GlobalTransform)>, Query<'w, 's, &'static Children>);
 
-/// Write the rests of the first-person rig in view, and take them off what has left it.
-pub fn steady_arms(
+/// A node still to go through: its place composed from its rig's reference point, and that
+/// point in the world.
+type Step = (Entity, Affine3A, Vec3);
+
+/// Write the rests of the first-person rig in view and of the actors [`steadied`], the
+/// player's own body among them, and take them off what has left these.
+#[allow(clippy::too_many_arguments)]
+pub fn steady_rigs(
     commands: Commands,
     body: Res<crate::player_body::PlayerBody>,
+    camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
+    actors: Query<Entity, With<crate::limbs::ActorRig>>,
     nodes: Nodes,
     rests: Query<(Entity, &mut NvfPlaceRest)>,
     seen: Local<EntityHashSet>,
-    stack: Local<Vec<(Entity, Affine3A)>>,
+    stack: Local<Vec<Step>>,
 ) {
-    write_rests(body.arms_lens(), commands, nodes, rests, seen, stack);
+    let camera = camera.iter().next().map(GlobalTransform::translation);
+    let own = body.script_rig_ref(false).map(|(root, ..)| root);
+    let near: Vec<Entity> = camera.map_or_else(Vec::new, |camera| {
+        let at = |root: Entity| nodes.0.get(root).map(|(_, world)| world.translation());
+        actors.iter().chain(own).filter(|&root| at(root).is_ok_and(|at| steadied(at, camera))).collect()
+    });
+    write_rests(body.arms_lens(), &near, commands, nodes, rests, seen, stack);
 }
 
 /// Say once a run that world places near the view are so far off that it would show, and are
@@ -54,28 +82,38 @@ pub fn tell_rests(rests: Query<&NvfPlaceRest>, mut told: Local<bool>) {
     }
 }
 
-/// [`steady_arms`] for the rig under `lens`, the node at the eye.
+/// Whether the actor whose root is at `root` is steadied for a camera at `camera`.
+fn steadied(root: Vec3, camera: Vec3) -> bool {
+    root.x.abs().max(root.z.abs()) >= FAR_OUT && root.distance_squared(camera) <= NEAR * NEAR
+}
+
+/// [`steady_rigs`] for the rig under `lens`, the node at the eye, and those under `roots`.
 fn write_rests(
     lens: Option<Entity>,
+    roots: &[Entity],
     mut commands: Commands,
     (places, children): Nodes,
     mut rests: Query<(Entity, &mut NvfPlaceRest)>,
     mut seen: Local<EntityHashSet>,
-    mut stack: Local<Vec<(Entity, Affine3A)>>,
+    mut stack: Local<Vec<Step>>,
 ) {
     seen.clear();
     stack.clear();
-    let mut eye = Vec3::ZERO;
+    let turned = |world: &GlobalTransform| Affine3A { matrix3: world.affine().matrix3, ..Affine3A::IDENTITY };
+    // A root's own world place is its reference point: it loses nothing.
+    stack.extend(roots.iter().filter_map(|&e| places.get(e).ok().map(|(_, world)| (e, turned(world), world.translation()))));
+    // Last, so taken first: arms under an actor's root are placed from the eye.
     if let Some((lens, (at, world))) = lens.and_then(|e| Some((e, places.get(e).ok()?))) {
         // The camera stands at the same eye by this conversion, which is exact; the lens's
         // world place went through the root's rotation and may be a step off it.
-        eye = nvf_play::space::to_bevy(at.translation.to_array());
-        stack.push((lens, Affine3A { matrix3: world.affine().matrix3, ..Affine3A::IDENTITY }));
+        stack.push((lens, turned(world), nvf_play::space::to_bevy(at.translation.to_array())));
     }
-    while let Some((node, composed)) = stack.pop() {
+    while let Some((node, composed, origin)) = stack.pop() {
         let Ok((_, world)) = places.get(node) else { continue };
-        let (from_eye, now) = rest(composed, world.affine(), eye);
-        seen.insert(node);
+        if !seen.insert(node) {
+            continue;
+        }
+        let (from_origin, now) = rest(composed, world.affine(), origin);
         match rests.get_mut(node) {
             Ok((_, mut r)) => {
                 let before = r.now;
@@ -87,7 +125,7 @@ fn write_rests(
         }
         for &child in children.get(node).into_iter().flatten() {
             if let Ok((local, _)) = places.get(child) {
-                stack.push((child, from_eye * local.compute_affine()));
+                stack.push((child, from_origin * local.compute_affine(), origin));
             }
         }
     }
@@ -98,11 +136,11 @@ fn write_rests(
     }
 }
 
-/// A node's place from the eye, given the one `composed` down the rig, and what its `world`
-/// place lost of it.
-fn rest(composed: Affine3A, world: Affine3A, eye: Vec3) -> (Affine3A, Vec3) {
+/// A node's place from its rig's reference point `origin`, given the one `composed` down the
+/// rig, and what its `world` place lost of it.
+fn rest(composed: Affine3A, world: Affine3A, origin: Vec3) -> (Affine3A, Vec3) {
     // Exact: the two are near each other.
-    let rounded = Vec3::from(world.translation) - eye;
+    let rounded = Vec3::from(world.translation) - origin;
     let lost = Vec3::from(composed.translation) - rounded;
     let steps = world.translation.abs().max_element() * f32::EPSILON * ROUNDINGS;
     if lost.abs().max_element() > (steps + 1e-3).min(NvfPlaceRest::RANGE) {
@@ -163,9 +201,13 @@ mod tests {
     }
 
     fn write(world: &mut World, lens: Option<Entity>) {
+        write_with(world, lens, Vec::new());
+    }
+
+    fn write_with(world: &mut World, lens: Option<Entity>, roots: Vec<Entity>) {
         world
-            .run_system_once(move |c: Commands, n: Nodes, r: Query<(Entity, &mut NvfPlaceRest)>, s: Local<EntityHashSet>, k: Local<Vec<(Entity, Affine3A)>>| {
-                write_rests(lens, c, n, r, s, k)
+            .run_system_once(move |c: Commands, n: Nodes, r: Query<(Entity, &mut NvfPlaceRest)>, s: Local<EntityHashSet>, k: Local<Vec<Step>>| {
+                write_rests(lens, &roots, c, n, r, s, k)
             })
             .unwrap();
     }
@@ -245,6 +287,87 @@ mod tests {
         *world.get_mut::<GlobalTransform>(bones[13]).unwrap() = by_hand;
         write(&mut world, Some(lens));
         assert_eq!(world.get::<NvfPlaceRest>(bones[13]).unwrap().now, Vec3::ZERO);
+    }
+
+    #[test]
+    fn a_far_actors_bones_are_placed_exactly_from_its_root() {
+        let mut world = world();
+        // The same made-up rig as an actor: its first node is the actor's root.
+        let (root, bones) = rig(&mut world, FAR);
+        let (mut plain, mut steady) = (0.0f64, 0.0f64);
+        for step in 0..60 {
+            let exact = pose(&mut world, root, &bones, step);
+            write_with(&mut world, None, vec![root]);
+            let at = world.get::<GlobalTransform>(root).unwrap().translation();
+            assert_eq!(world.get::<NvfPlaceRest>(root).unwrap().now, Vec3::ZERO, "the root is drawn where it was");
+            for (&b, exact) in bones.iter().zip(exact) {
+                let from_root = world.get::<GlobalTransform>(b).unwrap().translation() - at;
+                plain = plain.max((from_root.as_dvec3() - exact).length());
+                steady = steady.max(((from_root + world.get::<NvfPlaceRest>(b).unwrap().now).as_dvec3() - exact).length());
+            }
+        }
+        assert!(plain > 0.03, "{plain}");
+        assert!(steady < 1e-4, "{steady}");
+        // The actor walks off, or the camera does.
+        write_with(&mut world, None, Vec::new());
+        assert!(world.query::<&NvfPlaceRest>().iter(&world).next().is_none());
+    }
+
+    #[test]
+    fn arms_under_an_actors_root_are_placed_from_the_eye() {
+        let mut world = world();
+        let (lens, bones) = rig(&mut world, FAR);
+        pose(&mut world, lens, &bones, 1);
+        let rests = |world: &World| bones.iter().map(|&b| world.get::<NvfPlaceRest>(b).unwrap().now).collect::<Vec<_>>();
+        write(&mut world, Some(lens));
+        let alone = rests(&world);
+        let root = world.get::<ChildOf>(lens).unwrap().parent();
+        write_with(&mut world, Some(lens), vec![root]);
+        assert_eq!(alone, rests(&world));
+    }
+
+    #[test]
+    fn only_far_out_and_near_the_camera_is_an_actor_steadied() {
+        let at = |x: f32, z: f32| Vec3::new(x, 9_000.0, z);
+        // Within 64 cells of the origin, to the last unit: drawn as before.
+        for p in [at(0.0, 0.0), at(-73_000.0, 3_000.0), at(262_143.9, -262_143.9)] {
+            assert!(!steadied(p, p + Vec3::X * 90.0), "{p}");
+        }
+        for p in [at(262_144.0, 0.0), at(0.0, -262_144.0), at(-591_872.0, 722_944.0)] {
+            assert!(steadied(p, p + Vec3::X * 90.0), "{p}");
+            assert!(!steadied(p, p + Vec3::X * 1_100.0), "{p} from afar");
+        }
+    }
+
+    #[test]
+    fn an_actor_on_the_games_own_ground_is_left_as_it_was() {
+        let mut app = App::new();
+        app.init_resource::<bevy::transform::StaticTransformOptimizations>().init_resource::<crate::player_body::PlayerBody>();
+        app.add_systems(Update, (sync_simple_transforms, propagate_parent_transforms, steady_rigs).chain());
+        // The same speaker in front of the camera at Goodsprings and in the far corner.
+        for (eye, steady) in [(Vec3::new(-71_680.0, 2_900.0, 8_500.0), false), (FAR, true)] {
+            let world = app.world_mut();
+            let (root, bones) = rig(world, eye);
+            let actor = crate::limbs::ActorRig {
+                reference: 0x2000,
+                base: 0x2001,
+                body: 0x2001,
+                skeleton: "skeleton.nif".into(),
+                skel: Default::default(),
+                nodes: bones.clone(),
+                base_scale: 1.0,
+            };
+            world.entity_mut(root).insert(actor);
+            let at = Transform::from_translation(nvf_play::space::to_bevy(eye.to_array()) + Vec3::X * 90.0);
+            let camera = world.spawn((Camera3d::default(), crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }, at)).id();
+            app.update();
+            app.update();
+            let world = app.world_mut();
+            assert_eq!(world.get::<NvfPlaceRest>(bones[13]).is_some(), steady, "{eye}");
+            assert_eq!(world.query::<&NvfPlaceRest>().iter(world).count(), if steady { 15 } else { 0 }, "{eye}");
+            world.entity_mut(root).despawn();
+            world.entity_mut(camera).despawn();
+        }
     }
 
     // The renderer's side, `NvfPlaceRest` itself (engine/vendor/bevy_pbr).
