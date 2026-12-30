@@ -1642,7 +1642,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             save: interior_beams_chosen, load: take_interior_beams, ask_keep: false,
         },
     );
-    let switches: [Switch; 29] = [
+    let switches: [Switch; 30] = [
         (
             "fine-shadows",
             "Longer sun shadows",
