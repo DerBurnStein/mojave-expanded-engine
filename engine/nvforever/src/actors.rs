@@ -875,6 +875,7 @@ pub fn spawn_body(
     for e in &spawned.drawn {
         commands.entity(*e).insert(RefVisual(reference));
     }
+    nvf_assets::far_detail::mark(commands, nvf_assets::far_detail::reach(), &spawned, &uses, |i| nvf_assets::far_detail::far_part(&a.parts[part_index[i]].role));
     if hidden && !world.show_disabled {
         spawn_hidden(commands, spawned.root, reference);
         stats.spawned_hidden += 1;

@@ -28,6 +28,9 @@
 //! mesh beyond its range is culled on the CPU too, and casts no shadow then. At 100% the
 //! range is the open-ended one again, so nothing changes against the sliders' absence.
 //!
+//! A shape of a person that is left out far away (`nvf_assets::far_detail`: the inside of the
+//! mouth, the blended hair) has a distance of its own, and is drawn to the nearer of the two.
+//!
 //! The sliders are kept in `NVForever.ini` [Settings] like the page's switches
 //! (`nvf_play::settings`).
 //!
@@ -50,6 +53,7 @@ use bevy::camera::visibility::VisibilityRange;
 use bevy::prelude::*;
 use fnv_world::placed::base_object;
 use fnv_world::CELL_SIZE;
+use nvf_assets::far_detail::NearOnly;
 use nvf_assets::NifMaterial;
 use nvf_play::dropped::DroppedRoot;
 use nvf_play::RefVisual;
@@ -284,6 +288,15 @@ fn classify(e: Entity, r: u32, parents: &Query<&ChildOf>, marks: &Query<Marks>, 
     })
 }
 
+/// The distance a mesh is drawn to: its class's, or its own where that is shorter (the parts
+/// of a person that are left out far away, `nvf_assets::far_detail`).
+fn nearer(class: Option<f32>, own: Option<&NearOnly>) -> Option<f32> {
+    match (class, own) {
+        (Some(d), Some(n)) => Some(d.min(n.0)),
+        (d, n) => d.or(n.map(|n| n.0)),
+    }
+}
+
 /// What [`classify`] looks for on a mesh's ancestors.
 type Marks = (Has<CellEntity>, Has<ActorRig>, Has<DroppedRoot>, Has<crate::full_detail::RingCell>, Has<crate::distant_objects::DistantCell>);
 
@@ -295,9 +308,9 @@ pub(crate) fn apply_ranges(
     mut commands: Commands,
     distances: Res<DrawDistances>,
     world: Option<Res<WorldData>>,
-    changed: Query<Entity, (With<RefVisual>, Or<(With<MeshMaterial3d<NifMaterial>>, With<MeshMaterial3d<nvf_assets::nif_surface_blend::NifBlendMaterial>>)>, Or<(Added<RefVisual>, Changed<VisibilityRange>)>)>,
+    changed: Query<Entity, (With<RefVisual>, Or<(With<MeshMaterial3d<NifMaterial>>, With<MeshMaterial3d<nvf_assets::nif_surface_blend::NifBlendMaterial>>)>, Or<(Added<RefVisual>, Changed<VisibilityRange>, Changed<NearOnly>)>)>,
     all: Query<Entity, (With<RefVisual>, Or<(With<MeshMaterial3d<NifMaterial>>, With<MeshMaterial3d<nvf_assets::nif_surface_blend::NifBlendMaterial>>)>)>,
-    mut meshes: Query<(&RefVisual, Option<&mut MeshMaterial3d<NifMaterial>>, Option<&mut MeshMaterial3d<nvf_assets::nif_surface_blend::NifBlendMaterial>>, Option<&VisibilityRange>, Option<&DrawClass>)>,
+    mut meshes: Query<(&RefVisual, Option<&mut MeshMaterial3d<NifMaterial>>, Option<&mut MeshMaterial3d<nvf_assets::nif_surface_blend::NifBlendMaterial>>, Option<&VisibilityRange>, Option<&DrawClass>, Option<&NearOnly>)>,
     parents: Query<&ChildOf>,
     marks: Query<Marks>,
     mut known: Local<HashMap<u32, DrawClass>>,
@@ -327,7 +340,7 @@ pub(crate) fn apply_ranges(
         );
     }
     for e in entities {
-        let Ok((r, material, blend, range, class)) = meshes.get_mut(e) else { continue };
+        let Ok((r, material, blend, range, class, near)) = meshes.get_mut(e) else { continue };
         let class = match class {
             Some(c) => *c,
             None => {
@@ -340,7 +353,7 @@ pub(crate) fn apply_ranges(
         if class == DrawClass::Distant {
             continue;
         }
-        let want = distances.distance(class);
+        let want = nearer(distances.distance(class), near);
         match range {
             // Never had a range (cell fades off): one only when it is to be culled.
             None => {
@@ -481,6 +494,25 @@ mod tests {
         app.world_mut().resource_mut::<DrawDistances>().objects = 0.75;
         app.update();
         assert!(app.world().get::<VisibilityRange>(e).unwrap() == &fade::drawn_within(Some(reach * 0.75), FADE));
+    }
+
+    #[test]
+    fn a_shape_with_a_distance_of_its_own_ends_at_the_nearer_one() {
+        assert_eq!([nearer(None, None), nearer(Some(9.0), None), nearer(None, Some(&NearOnly(5.0)))], [None, Some(9.0), Some(5.0)]);
+        assert_eq!([nearer(Some(9.0), Some(&NearOnly(5.0))), nearer(Some(3.0), Some(&NearOnly(5.0)))], [Some(5.0), Some(3.0)]);
+        let mut app = App::new();
+        let mut d = distances();
+        d.actors = 1.0;
+        app.insert_resource(d).add_systems(Update, apply_ranges);
+        let shape = || (RefVisual(42), DrawClass::Actor, MeshMaterial3d::<NifMaterial>(Handle::default()));
+        let (teeth, head) = (app.world_mut().spawn((shape(), NearOnly(1750.0))).id(), app.world_mut().spawn(shape()).id());
+        app.update();
+        assert!(app.world().get::<VisibilityRange>(teeth).unwrap() == &fade::drawn_within(Some(1750.0), FADE));
+        assert!(app.world().get::<VisibilityRange>(head).is_none(), "drawn to the end of its cell, as before");
+        // Through a scope.
+        app.world_mut().entity_mut(teeth).insert(NearOnly(3500.0));
+        app.update();
+        assert!(app.world().get::<VisibilityRange>(teeth).unwrap() == &fade::drawn_within(Some(3500.0), FADE));
     }
 
     fn distances() -> DrawDistances {

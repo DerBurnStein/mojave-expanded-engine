@@ -2098,6 +2098,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         generate: fnv_world::grass::GrassSettings { min_size: args.grass_min_size, density_scale: args.grass_density.max(0.0), ..Default::default() },
     }))
     .add_plugins(draw_distance::DrawDistancePlugin(draw_distance::DrawDistances::new(&args)))
+    // What of a person is left out far away (off unless NVF_ACTOR_FAR_DETAIL is set).
+    .add_plugins(nvf_assets::far_detail::FarDetailPlugin::<fly::WorldCamera>::default())
     // Small objects far away cast no sun shadows (shadow_thin.rs).
     .add_plugins(shadow_thin::ShadowThinPlugin(args.shadow_thin))
     .add_plugins(shadow_rate::ShadowRatePlugin { performance: performance_shadows })
