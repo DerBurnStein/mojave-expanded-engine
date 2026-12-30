@@ -295,6 +295,36 @@ fn the_physical_light_is_the_designed_one() {
     assert_eq!(read.matches("nvf_rtgi_support = c0.a;").count(), 1);
 }
 
+/// "Never darker" (`physical.z`, nvf-rtgi beside.rs has its arithmetic and the tests of it) is a path of its own past the
+/// support, before the line of a run without it, which stays word for word (the test above); off in the uniform
+/// unless asked for.
+#[test]
+fn never_darker_is_a_path_of_its_own() {
+    let wesl = resolve_known(&unix_lines(include_str!("../rtgi_volume.wesl")), &[("NVF_RT_BOUNCE_CONTACT", false)]);
+    let body = block_after(&wesl, "fn nvf_rtgi_physical(");
+    let path = body.find(
+        "if nvf_rtgi.physical.z > 0.5 {
+        let added = albedo * bounce / max(exposure, 1e-6);
+        let kept = nvf_rtgi_kept(stock, added, nvf_rtgi.physical.x);
+        nvf_rtgi_taken.a = (1.0 - kept) * here;
+        return mix(stock, kept * stock + added, here);
+    }",
+    );
+    let path = path.expect("the path");
+    assert!(body.find("if !(here > 0.0) {").unwrap() < path && path < body.find("return mix(stock, nvf_rtgi.physical.x * stock").unwrap());
+    assert_eq!(body.matches("physical.z").count(), 1);
+    let kept = block_after(&wesl, "fn nvf_rtgi_kept(");
+    for line in ["let own = nvf_rtgi_luminance(stock);", "if own > 0.0 {
+        return max(least, 1.0 - nvf_rtgi_luminance(added) / own);
+    }", "return least;"] {
+        assert_eq!(kept.matches(line).count(), 1, "{line}");
+    }
+    let look = crate::rt_settings::Look::Softer.physical();
+    assert_eq!(physical_row(look, false), Vec4::new(0.1, 2.0, 0.0, 0.0), "off: the row of a run that knows nothing of it");
+    assert_eq!(physical_row(look, true), Vec4::new(0.1, 2.0, 1.0, 0.0));
+    assert_eq!(RtgiVolumeUniform::empty().physical, Vec4::ZERO);
+}
+
 /// Under Physical lighting the exterior window's volume is left alone (rtgi-volume.md "Under Physical
 /// lighting"): where the bound volume is the window's (`sky.x` 1) the physical hook gives the cube's light
 /// exactly, before anything of the volume is read; a room's (`sky.x` 0) goes on to the read. The window's

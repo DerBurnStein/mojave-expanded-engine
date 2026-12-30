@@ -28,7 +28,7 @@ The uniform is 112 bytes (`rtgi_volume.wesl` `NvfRtgiVolume`):
 | light | b, g, share | F8 view |
 | direction | directional spill strength in x | remaining row padding |
 | sky | on (0 a room's volume, 1 the exterior window's), strength, 0 | 0 |
-| physical | floor, gain (Physical lighting, `nvf_rtgi_physical`), 0 | 0 |
+| physical | floor, gain, never darker (0 or 1) (Physical lighting, `nvf_rtgi_physical`) | 0 |
 
 The pronounced look experiment takes `NVF_PLAY_DEBUG_RTGI_DIRECTION` from 0 to 1 (default 0).
 [design] After fitting the room, this scales each surface's RGB bounce by its irradiance
@@ -250,6 +250,23 @@ look's display values (fit weights, directional spill, contact rays, the Pip-Boy
 do not apply under Physical lighting: the gain already scales the whole bounce, the Pip-Boy
 light's with it. F8's bounce view
 shows `gain E occ`, its k view `(1 - floor) here`.
+
+**Never darker** [design], off unless `NVF_RT_NEVER_DARKER=1` is set when the game starts (every build; a settings
+row is to come). The floor takes nine tenths of the cube's light wherever the volume counts. Near the lamps the
+bounce gives more back; far from them, and where walls reflect little, it does not, and those places get darker than
+without the bounce light. In a made-up closed room 1,600 units long, one lamp near its end, walls that reflect a
+tenth, the far end keeps 0.11 of the cube's light. The switch raises the floor surface by surface (Y the luminance):
+
+```text
+added = a bounce / X
+kept  = max(floor, 1 - Y(added) / Y(stock))
+light = mix(stock, kept stock + added, here)
+```
+
+so that Y(light) is the larger of Y(stock) and Y(floor stock + added): no surface is darker than without the volume,
+none brighter than the brighter of the two, a lit one is as it was to the bit, and a room without a bounce keeps the
+cube's light. It compares light on one surface, not the room's mean, so the contrast between lit and unlit places
+stays; among the unlit ones the light is as even as the cube's. The arithmetic and its tests are nvf-rtgi's beside.rs.
 
 The flat ambient's lines go through the same function: their light (the occlusion and the world
 view's weight already in it) is passed whole as C with an occlusion of 1, so the stock light is

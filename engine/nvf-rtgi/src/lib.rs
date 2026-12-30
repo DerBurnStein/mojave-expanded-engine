@@ -73,6 +73,7 @@
 
 #![forbid(unsafe_code)]
 
+mod beside;
 mod bvh;
 mod export;
 mod failed;
@@ -90,6 +91,7 @@ mod trace;
 mod vec3;
 mod volume;
 
+pub use beside::{beside, kept};
 pub use bvh::{Corners, Ray};
 pub use export::{bounces, classified, meet, Bounce, Export, Near, Sheared, VolumePoint};
 pub use export::{fed_gathered, gathered, window_gathered};

@@ -571,8 +571,8 @@ struct RtgiVolumeUniform {
     /// The exterior window's (#3009 exterior S3): on (0 or 1), strength, the gain on its bounce, the
     /// look's openness of the bounce.
     sky: Vec4,
-    /// Under Physical lighting, the last field (rtgi_volume.wesl `nvf_rtgi_physical`): floor, gain, 0, 0
-    /// ([`physical_look`]).
+    /// Under Physical lighting, the last field (rtgi_volume.wesl `nvf_rtgi_physical`): floor, gain, whether no
+    /// surface gets darker than without the volume (0 or 1), 0 ([`physical_look`]).
     physical: Vec4,
 }
 
@@ -586,12 +586,20 @@ struct RtgiVolumeUniform {
 fn physical_look() -> Vec4 {
     static LOOK: std::sync::OnceLock<Vec4> = std::sync::OnceLock::new();
     *LOOK.get_or_init(|| {
-        let p = crate::rt_settings::physical();
+        let (p, never_darker) = (crate::rt_settings::physical(), crate::rt_settings::never_darker());
         if light_source() == nvf_rtgi::Source::Physical {
             info!("{}", crate::rt_settings::physical_line(p));
+            if never_darker {
+                info!("rtgi: under Physical lighting no surface gets darker than without the bounce light ({}=1)", crate::rt_settings::NEVER_DARKER);
+            }
         }
-        Vec4::new(p.floor, p.gain, 0.0, 0.0)
+        physical_row(p, never_darker)
     })
+}
+
+/// [`physical_look`]'s row of the uniform.
+fn physical_row(p: crate::rt_settings::PhysicalLook, never_darker: bool) -> Vec4 {
+    Vec4::new(p.floor, p.gain, f32::from(u8::from(never_darker)), 0.0)
 }
 
 impl RtgiVolumeUniform {

@@ -431,6 +431,17 @@ fn physical_with(base: PhysicalLook, bounded: fn(&str, f32, std::ops::RangeInclu
     PhysicalLook { gain: bounded(PHYSICAL_GAIN_AID, base.gain, 0.0..=8.0), floor: bounded(PHYSICAL_FLOOR_AID, base.floor, 0.0..=1.0) }
 }
 
+/// `1` when the game starts: under Physical lighting no surface gets darker than it is without the
+/// bounce light (rtgi_volume.wesl `nvf_rtgi_kept`), in every build [design; off unless set, a
+/// settings row is to come]. Without it the look's floor alone stays of a room's own light, and
+/// corners far from the lamps, and dark walls, lose more than the bounce gives them.
+pub(crate) const NEVER_DARKER: &str = "NVF_RT_NEVER_DARKER";
+
+pub(crate) fn never_darker() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var(NEVER_DARKER).is_ok_and(|v| v.trim() == "1"))
+}
+
 /// The run's line of the physical column in use (said once, rtgi_volume.rs `physical_look`): the
 /// gain and the floor, the gain with what set it (the look, or its aid), the floor its aid where set.
 pub(crate) fn physical_words(look: Look, p: PhysicalLook, gain_aid: bool, floor_aid: bool) -> String {

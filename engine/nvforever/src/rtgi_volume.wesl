@@ -37,7 +37,8 @@ struct NvfRtgiVolume {
     // look's openness (how much of the bounce is added where the sky is seen, 0..1).
     sky: vec4<f32>,
     // Under Physical lighting (`nvf_rtgi_physical`), the last field: the floor (the part of the
-    // cube's diffuse light kept where the volume has support), the bounce's gain, 0, 0.
+    // cube's diffuse light kept where the volume has support), the bounce's gain, whether no
+    // surface gets darker than without the volume (`nvf_rtgi_kept`, 0 or 1), 0.
     physical: vec4<f32>,
 }
 
@@ -234,6 +235,19 @@ fn nvf_rtgi_light(ambient: vec3<f32>, sum: vec3<f32>, occlusion: vec3<f32>, p: v
     return light;
 }
 
+// The share of `stock`, the cube's light on a surface, that stays beside `added`, the bounce on it
+// [design; the twin with its tests is nvf-rtgi beside.rs `kept`]: `least` where the bounce gives
+// back at least what that takes away, all of it where there is no bounce, and between the two
+// what holds the luminance of `stock`. So no surface gets darker than without the volume, and none
+// brighter than the brighter of the two lights.
+fn nvf_rtgi_kept(stock: vec3<f32>, added: vec3<f32>, least: f32) -> f32 {
+    let own = nvf_rtgi_luminance(stock);
+    if own > 0.0 {
+        return max(least, 1.0 - nvf_rtgi_luminance(added) / own);
+    }
+    return least;
+}
+
 // Under Physical lighting (rtgi_volume/hook.rs `PHYSICAL_DIFFUSE_LINE_HOOKED`), what stands in
 // the place of the environment cube's diffuse light [design]: `cube` the cube's diffuse light
 // (Bevy's, the diffuse colour already in it), `occlusion` its occlusion, `albedo` the diffuse
@@ -246,7 +260,8 @@ fn nvf_rtgi_light(ambient: vec3<f32>, sum: vec3<f32>, occlusion: vec3<f32>, p: v
 // share 0 (the empty uniform, F8 off) or outside the shell the cube's light exactly; and with
 // the exterior window bound (`sky.x` 1) the cube's light exactly too: the window's volume holds
 // display-value light and sky moments, not a room's physical bounce (rtgi-volume.md "Under
-// Physical lighting").
+// Physical lighting"). With `physical.z` the floor is raised, surface by surface, to what keeps it
+// as bright as the cube alone (`nvf_rtgi_kept`).
 fn nvf_rtgi_physical(cube: vec3<f32>, albedo: vec3<f32>, occlusion: vec3<f32>, exposure: f32, p: vec3<f32>, n: vec3<f32>, to_view: vec3<f32>) -> vec3<f32> {
     let stock = cube * occlusion;
     if nvf_rtgi.sky.x > 0.5 {
@@ -261,6 +276,12 @@ fn nvf_rtgi_physical(cube: vec3<f32>, albedo: vec3<f32>, occlusion: vec3<f32>, e
     nvf_rtgi_lit = true;
     if !(here > 0.0) {
         return stock;
+    }
+    if nvf_rtgi.physical.z > 0.5 {
+        let added = albedo * bounce / max(exposure, 1e-6);
+        let kept = nvf_rtgi_kept(stock, added, nvf_rtgi.physical.x);
+        nvf_rtgi_taken.a = (1.0 - kept) * here;
+        return mix(stock, kept * stock + added, here);
     }
     return mix(stock, nvf_rtgi.physical.x * stock + albedo * bounce / max(exposure, 1e-6), here);
 }

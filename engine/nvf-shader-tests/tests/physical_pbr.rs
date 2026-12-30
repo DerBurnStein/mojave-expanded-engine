@@ -116,6 +116,7 @@ fn every_world_material_compiles_with_physical_pbr() {
                             // physical bounce reads the volume (the uniform at 47, its texture
                             // and sampler at 48 and 49), never the display-value light.
                             assert_eq!(has_fn(&compiled, "nvf_rtgi_physical"), rtgi, "{at}: the physical bounce");
+                            assert_eq!(has_fn(&compiled, "nvf_rtgi_kept"), rtgi, "{at}: what stays of the cube's light beside it");
                             assert!(!has_fn(&compiled, "nvf_rtgi_light"), "{at}: not the display-value light");
                             for binding in [47, 48, 49] {
                                 assert_eq!(binds(&compiled, binding), rtgi, "{at}: binding {binding}");
