@@ -312,7 +312,8 @@ fn never_darker_is_a_path_of_its_own() {
     );
     let path = path.expect("the path");
     assert!(body.find("if !(here > 0.0) {").unwrap() < path && path < body.find("return mix(stock, nvf_rtgi.physical.x * stock").unwrap());
-    assert_eq!(body.matches("physical.z").count(), 1);
+    assert_eq!(body.matches("physical.z > 0.5").count(), 1);
+    assert_eq!(body.matches("physical.z").count(), 2, "this path and the one where the room keeps its colour (the next test)");
     let kept = block_after(&wesl, "fn nvf_rtgi_kept(");
     for line in ["let own = nvf_rtgi_luminance(stock);", "if own > 0.0 {
         return max(least, 1.0 - nvf_rtgi_luminance(added) / own);
@@ -323,6 +324,44 @@ fn never_darker_is_a_path_of_its_own() {
     assert_eq!(physical_row(look, false, false), Vec4::new(0.1, 2.0, 0.0, 0.0), "off: the row of a run that knows nothing of it");
     assert_eq!(physical_row(look, true, false), Vec4::new(0.1, 2.0, 1.0, 0.0));
     assert_eq!(RtgiVolumeUniform::empty().physical, Vec4::ZERO);
+}
+
+/// "The room keeps its colour" (`physical.z` 2, nvf-rtgi beside.rs `both` has its arithmetic and the tests of it) is a
+/// path of its own before that of "never darker", whose uniform has 1; off in the uniform unless asked for. And the
+/// solve of such a room bounces no directional light under Physical lighting; every other one takes the light as seen.
+#[test]
+fn a_room_keeps_its_colour_on_a_path_of_its_own() {
+    let wesl = resolve_known(&unix_lines(include_str!("../rtgi_volume.wesl")), &[("NVF_RT_BOUNCE_CONTACT", false)]);
+    let body = block_after(&wesl, "fn nvf_rtgi_physical(");
+    let path = body.find(
+        "if nvf_rtgi.physical.z > 1.5 {
+        let added = albedo * bounce / max(exposure, 1e-6);
+        let both = nvf_rtgi_both(stock, added, nvf_rtgi.physical.x);
+        nvf_rtgi_taken.a = (1.0 - both) * here;
+        return mix(stock, both * (stock + added), here);
+    }",
+    );
+    let path = path.expect("the path");
+    assert!(body.find("if !(here > 0.0) {").unwrap() < path && path < body.find("if nvf_rtgi.physical.z > 0.5 {").unwrap());
+    let both = block_after(&wesl, "fn nvf_rtgi_both(");
+    for line in ["let own = nvf_rtgi_luminance(stock);", "let more = nvf_rtgi_luminance(added);", "if own + more > 0.0 {
+        return max(own, least * own + more) / (own + more);
+    }", "return 1.0;"] {
+        assert_eq!(both.matches(line).count(), 1, "{line}");
+    }
+    let look = crate::rt_settings::Look::Softer.physical();
+    for never_darker in [false, true] {
+        let row = physical_row(look, never_darker, false);
+        assert_eq!(in_colour(row, false), row, "off: the row as it was");
+        assert_eq!(in_colour(row, true), Vec4::new(0.1, 2.0, 2.0, 0.0));
+    }
+    let teal = nvf_rtgi::Directional { display: nvf_rtgi::V3([0.1, 0.4, 0.4]), to_source: nvf_rtgi::V3([0.0, 1.0, 0.0]) };
+    for source in [nvf_rtgi::Source::Physical, nvf_rtgi::Source::Display] {
+        let seen = nvf_rtgi::LightState { ambient: nvf_rtgi::V3([0.3, 0.2, 0.5]), directionals: vec![teal], source, ..Default::default() };
+        assert_eq!(bounced(seen.clone(), false).directionals.len(), 1);
+        let left = bounced(seen, true);
+        assert_eq!((left.directionals.len(), left.ambient), (usize::from(source == nvf_rtgi::Source::Display), nvf_rtgi::V3([0.3, 0.2, 0.5])));
+    }
 }
 
 /// Under Physical lighting the exterior window's volume is left alone (rtgi-volume.md "Under Physical

@@ -442,6 +442,18 @@ pub(crate) fn never_darker() -> bool {
     *ON.get_or_init(|| std::env::var(NEVER_DARKER).is_ok_and(|v| v.trim() == "1"))
 }
 
+/// `1` when the game starts: under Physical lighting a room keeps the colour of its own ambient light
+/// beside the bounce light, in every build [design; off unless set, a settings row is to come]. Every
+/// surface is as bright as with [`NEVER_DARKER`], whose place it takes, in the colour of both lights
+/// together (rtgi_volume.wesl `nvf_rtgi_both`), and a room's directional light, which stands for light
+/// from everywhere on one side and is not traced, is not bounced (rtgi_volume.rs `bounced`).
+pub(crate) const ROOM_COLOUR: &str = "NVF_RT_ROOM_COLOUR";
+
+pub(crate) fn room_colour() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var(ROOM_COLOUR).is_ok_and(|v| v.trim() == "1"))
+}
+
 /// `1` when the game starts: the exterior window (the bounce light outdoors) is made under Physical
 /// lighting too, with the Ray-traced bounce light row on, whatever the outdoors row says (it is
 /// greyed there), and the physical light loop reads it (rtgi_volume.wesl `nvf_rtgi_sky_physical`),

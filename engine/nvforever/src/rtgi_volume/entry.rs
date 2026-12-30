@@ -869,7 +869,8 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     let threads = threads();
     let tally = &collected.tally;
     info!("rtgi entry: {:08X} visit {}: {} emitting materials ({} with a glow map) on {} shapes", here.cell, here.travels, tally.emitters, tally.with_glow, tally.emitting_shapes);
-    let (light, seeds, parts) = (collected.light, collected.seeds, collected.parts);
+    let light = super::bounced(collected.light, crate::rt_settings::room_colour());
+    let (seeds, parts) = (collected.seeds, collected.parts);
     let mut scene = Progress::stage(progress, "scene", || nvf_rtgi::prepare(collected.scene, &SceneLimits::default(), threads, &stop)).map_err(|e| if stop() { late("the scene") } else { format!("the scene: {e}") })?;
     let mut samples = collected.emission_samples;
     samples.retain(|sample| Tables::supports_position(sample.position));
@@ -932,7 +933,8 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     // Under Physical lighting (rtgi_volume.rs `light_source`): one line a visit that its light is the physical
     // source's; its fit makes no constants (nvf_rtgi `PHYSICAL_FITTED`) and refuses only for no receivers or no bounce.
     if light.source == nvf_rtgi::Source::Physical {
-        info!("rtgi entry: {:08X} visit {}: solved in physical mode: lamps and directional lit as the physical light loop draws them, no ambient, no display fit", here.cell, here.travels);
+        let lit = if crate::rt_settings::room_colour() { "lamps lit as the physical light loop draws them, the directional not bounced" } else { "lamps and directional lit as the physical light loop draws them" };
+        info!("rtgi entry: {:08X} visit {}: solved in physical mode: {lit}, no ambient, no display fit", here.cell, here.travels);
     }
     if !entered.finer.is_empty() {
         let refused: Vec<String> = entered.finer.iter().map(|(spacing, why)| format!("{spacing} ({why})")).collect();
