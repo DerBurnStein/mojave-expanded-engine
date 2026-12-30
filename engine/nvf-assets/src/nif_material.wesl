@@ -129,6 +129,8 @@ import bevy_pbr::{
 // The screen-space skin split's fog (nvforever sss.wesl `nvf_skin_split_fogged`, #6854), only
 // in the skin pipelines that split their light (nif_material.rs `skin_split_applies`).
 @if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_SPLIT) import nvforever::sss::{nvf_skin_split_post, nvf_skin_split_spec, nvf_skin_split_fogged};
+// Light through skin's thin parts (nvforever sss.wesl `nvf_skin_through`).
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_THROUGH && !SHADE_LIGHT) import nvforever::sss::{nvf_skin_deep, nvf_skin_pixel};
 // The folds of skin's normal map in its diffuse light (`skin_fold_level`; nvforever sss.wesl).
 @if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_FOLDS) import nvforever::sss::nvf_skin_fold_normal;
 @if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_FOLDS && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) import nvf_assets::nif_surface_bindings::{normal_map_texel_level, normal_map_size};
@@ -1272,6 +1274,11 @@ fn nif_fragment(
             let skin_mask = normal_map_texel(in.instance_index, skin_mask_uv).a;
             skin_oil = select(SKIN_OIL_UNMASKED, smoothstep(0.03, 0.20, skin_mask), (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT) != 0u);
         }
+        // NVF_SKIN_THROUGH: how thick the flesh is here, baked where it is thin as its share of
+        // the reach less 1 (skin_curvature.rs `with_thickness`); 1 is solid.
+        @if(NVF_SKIN_THROUGH && !SHADE_LIGHT) nvf_skin_deep = 1.0;
+        @if(NVF_SKIN_THROUGH && !SHADE_LIGHT && VERTEX_UVS_B) nvf_skin_deep = clamp(1.0 + in.uv_b.y, 0.0, 1.0);
+        @if(NVF_SKIN_THROUGH && !SHADE_LIGHT) nvf_skin_pixel = pbr_input.frag_coord.xy;
         // The normal its scattering smooths the light toward (sss.wesl nvf_skin_fold_normal):
         // the mesh's own, and with NVF_SKIN_FOLDS and a normal map that map's at skin_fold_level.
         @if(NVF_SKIN_FOLDS) nvf_skin_fold_normal = pbr_input.world_normal;

@@ -50,6 +50,26 @@ pub fn folds() -> bool {
     })
 }
 
+/// The shader def of a skin shape's main pass that lets light through its thin parts by the
+/// thickness measured in the mesh (nvforever sss.wesl `nvf_skin_through`).
+pub const SKIN_THROUGH_DEF: &str = "NVF_SKIN_THROUGH";
+
+/// The environment variable that switches it on ([`through`]).
+pub const SKIN_THROUGH_ENV: &str = "NVF_SKIN_THROUGH";
+
+/// Whether this run's skin has it (`NVF_SKIN_THROUGH=1`, read once at the start; off by default
+/// until its look is settled). The meshes carry the thickness then ([`crate::skin_curvature::bake`]).
+pub fn through() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var(SKIN_THROUGH_ENV).is_ok_and(|v| v.trim() == "1");
+        if on {
+            info!("skin: light comes through its thin parts by their measured thickness ({SKIN_THROUGH_ENV}=1; seen with Subsurface scattering on)");
+        }
+        on
+    })
+}
+
 /// The kind of skin a shape shows, which decides what the relief has where; its number is what
 /// the shader reads (`NifSurfaceUniform::terrain`, z on a skin shape).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

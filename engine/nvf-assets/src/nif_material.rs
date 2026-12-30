@@ -697,6 +697,17 @@ fn skin_folds_def(on: bool, scattering: &[&str]) -> &'static [&'static str] {
     }
 }
 
+/// The def of skin with light through its thin parts (`on`: the run's
+/// [`crate::skin_relief::through`]), only beside the skin's own def in `scattering`
+/// ([`scattering_def`]).
+fn skin_through_def(on: bool, scattering: &[&str]) -> &'static [&'static str] {
+    if on && scattering.contains(&"NVF_SKIN_SSS") {
+        &[crate::skin_relief::SKIN_THROUGH_DEF]
+    } else {
+        &[]
+    }
+}
+
 /// Select wet ground independently after the material has chosen its bounce path.
 pub fn surface_weather_opt_in(descriptor: &mut RenderPipelineDescriptor) {
     surface_weather_def(descriptor, SURFACE_WEATHER_REFUSED.load(std::sync::atomic::Ordering::Relaxed));
@@ -1710,6 +1721,7 @@ impl MaterialExtension for NifSurface {
         let glint_def = eye_glint_def(crate::authored::eye_glint(), sss_def);
         let relief_def = skin_relief_def(crate::skin_relief::enabled(), sss_def);
         let folds_def = skin_folds_def(crate::skin_relief::folds(), sss_def);
+        let through_def = skin_through_def(crate::skin_relief::through(), sss_def);
         // Outfits and armour without an authored set, by material class, under Physical lighting.
         let outfit_def: &[&str] = if crate::authored::physical_pbr()
             && key.bind_group_data.outfit
@@ -1734,7 +1746,7 @@ impl MaterialExtension for NifSurface {
         let view_defs = crate::authored::view().shader_defs();
         if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(glint_def).chain(relief_def).chain(folds_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
+                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(glint_def).chain(relief_def).chain(folds_def).chain(through_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
             }
         }
         if skin_split_applies(crate::authored::screen_sss_enabled(), descriptor, key.mesh_key, &key.bind_group_data, view_defs.is_empty()) {
@@ -2702,9 +2714,12 @@ mod tests {
         assert_eq!(skin_relief_def(false, &["NVF_SKIN_SSS"]), [""; 0]);
         assert_eq!(skin_folds_def(true, &["NVF_SKIN_SSS"]), [crate::skin_relief::SKIN_FOLDS_DEF]);
         assert_eq!(skin_folds_def(false, &["NVF_SKIN_SSS"]), [""; 0]);
+        assert_eq!(skin_through_def(true, &["NVF_SKIN_SSS"]), [crate::skin_relief::SKIN_THROUGH_DEF]);
+        assert_eq!(skin_through_def(false, &["NVF_SKIN_SSS"]), [""; 0]);
         for other in [&["NVF_EYE"][..], &["NVF_HAIR"][..], &[][..]] {
             assert_eq!(skin_relief_def(true, other), [""; 0], "{other:?}");
             assert_eq!(skin_folds_def(true, other), [""; 0], "{other:?}");
+            assert_eq!(skin_through_def(true, other), [""; 0], "{other:?}");
         }
         use crate::skin_relief::SkinKind;
         let lane = |s: NifSurface| NifSurfaceUniform::from(&s).terrain.z;

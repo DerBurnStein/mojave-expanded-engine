@@ -16,6 +16,10 @@ import bevy_pbr::render::{
     pbr_lighting::{D_GGX, F_AB, V_SmithGGXCorrelated, fresnel, getDistanceAttenuation},
     shadows::{get_cascade_index, world_to_directional_light_local},
 };
+@if(NVF_SKIN_THROUGH && !SHADE_LIGHT) import bevy_pbr::render::{
+    mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT,
+    shadows::{fetch_directional_shadow, nvf_fetch_point_shadow_weighed, nvf_fetch_spot_shadow_weighed, nvf_shadow_floor},
+};
 @if(NVF_PHYSICAL_PBR) import bevy_pbr::render::pbr_lighting::nvf_diffuse_brdf;
 @if(ENVIRONMENT_MAP) import bevy_pbr::light_probe::environment_map::compute_radiances;
 @if(ENVIRONMENT_MAP) import bevy_pbr::render::pbr_lighting::{LightingInput, LAYER_BASE};
@@ -451,6 +455,64 @@ fn nvf_skin_transmittance_profile(d_mm: f32) -> vec3<f32> {
          + vec3(0.078, 0.000, 0.000) * exp(-s2 / (2.0 * 7.4100));
 }
 
+// NVF_SKIN_THROUGH (nvf-assets skin_thickness.rs): light through the thin parts of a body (ears,
+// the wings of the nose, fingers) by the flesh's own thickness, measured in the mesh, in place
+// of the shadow map's, whose texels are about as large as an ear is thick, and of the guess from
+// the curvature for a lamp. The skin's fragment sets both before the lights (nif_material.wesl):
+// the thickness as a share of NVF_SKIN_THROUGH_REACH (1: solid) and the drawn pixel, which the
+// shadow maps' filters take. Not on the first-person arms (SHADE_LIGHT), whose light has to be
+// linear in the shadow.
+@if(NVF_SKIN_THROUGH && !SHADE_LIGHT) var<private> nvf_skin_deep: f32;
+@if(NVF_SKIN_THROUGH && !SHADE_LIGHT) var<private> nvf_skin_pixel: vec2<f32>;
+
+// The thickness (game units) at which flesh counts as solid (skin_thickness.rs `REACH`).
+@if(NVF_SKIN_THROUGH && !SHADE_LIGHT) const NVF_SKIN_THROUGH_REACH: f32 = 0.7;
+
+// Millimetres of flesh to a game unit of the models' thin parts: under the 14.3 of the rest,
+// because the game's ears are 5 to 9 mm thick [observed: the two heads' meshes] and a person's
+// about 3 to 5 [design].
+@if(NVF_SKIN_THROUGH && !SHADE_LIGHT) const NVF_SKIN_THROUGH_MM: f32 = 9.0;
+
+// How far past the flesh (units) its far side is looked for in the shadow map: clear of the
+// flesh's own shadow, that the map's filter spreads over a few texels [design].
+@if(NVF_SKIN_THROUGH && !SHADE_LIGHT) const NVF_SKIN_THROUGH_CLEAR: f32 = 0.35;
+
+// The share of the light on one side of flesh `d_mm` thick that leaves on the other, per
+// channel: diffusion through a slab with skin's measured scattering and absorption, 0.74, 0.88,
+// 1.01 and 0.032, 0.17, 0.48 per mm [documented: Jensen, Marschner, Levoy, Hanrahan 2001, "A
+// Practical Model for Subsurface Light Transport", table 1, "Skin1"], index 1.4 and the
+// extrapolated boundaries of Contini, Martelli, Zaccanti 1997. From 1.5 mm up the slab's
+// sinh(m (z0 + zb)) cosh(m zb) / sinh(m (d + 2 zb)) is an exponential within 2.5 %
+// [checked: nvf-shader-tests skin_through.rs].
+@if(NVF_SKIN_THROUGH && !SHADE_LIGHT) fn nvf_skin_slab(d_mm: f32) -> vec3<f32> {
+    return vec3(0.772, 1.04, 1.353) * exp(-vec3(0.272, 0.732, 1.465) * max(d_mm, 1.5));
+}
+
+// Whether light from `L` can come through the flesh to a surface that faces `ng`: it is thin,
+// and the light stands behind it or to the side.
+@if(NVF_SKIN_THROUGH && !SHADE_LIGHT) fn nvf_skin_is_thin(ng: vec3<f32>, L: vec3<f32>) -> bool {
+    return nvf_skin_deep < 1.0 && dot(ng, L) < 0.3;
+}
+
+// Where the shadow map is asked whether the light reaches the flesh's far side.
+@if(NVF_SKIN_THROUGH && !SHADE_LIGHT) fn nvf_skin_far_side(P: vec3<f32>, L: vec3<f32>) -> vec4<f32> {
+    return vec4(P + L * (nvf_skin_deep * NVF_SKIN_THROUGH_REACH + NVF_SKIN_THROUGH_CLEAR), 1.0);
+}
+
+// The light that comes through, to be multiplied by the skin's colour like the light that falls
+// on it; `behind` is how much of the lamp reaches the far side. The light on the far side falls
+// off with its angle there, a little past the edge, as the far side bends [documented: Jimenez
+// et al. 2010, "Real-Time Realistic Skin Translucency", 0.3]. Pigment lies on both sides, so
+// darker skin lets less through in the ratio of its colour to the measured sample's, 0.44, 0.22,
+// 0.13 [documented: the same table]; held to half as much again as that sample.
+@if(NVF_SKIN_THROUGH && !SHADE_LIGHT) fn nvf_skin_through(ng: vec3<f32>, L: vec3<f32>, diffuse_color: vec3<f32>, behind: f32) -> vec3<f32> {
+    let deep = nvf_skin_deep;
+    let falls = saturate((0.3 - dot(ng, L)) / 1.3);
+    let ends = 1.0 - deep * deep * deep * deep;
+    let colour = min(vec3(1.0) / vec3(0.44, 0.22, 0.13), vec3(1.5) / max(diffuse_color, vec3(1e-3)));
+    return nvf_skin_slab(deep * NVF_SKIN_THROUGH_REACH * NVF_SKIN_THROUGH_MM) * colour * (falls * ends * saturate(behind));
+}
+
 fn nvf_skin_eval(
     N: vec3<f32>,
     world_normal: vec3<f32>,
@@ -484,11 +546,15 @@ fn nvf_skin_eval(
     let preint = nvf_preintegrated_skin(ndotl_rgb, curvature_mm * NVF_SKIN_SPLIT_SHARE);
     let shadow_rgb = nvf_skin_shadow(s, curvature_mm);
 
-    let phase_fwd = 0.35 + 0.65 * pow(saturate(dot(V, -L)), 3.0);
-    let d_est = clamp(0.65 / max(curvature_mm, 0.04), 3.5, 18.0);
-    let eff_mm = select(d_est, max(thickness_mm, d_est), thickness_mm >= 0.0);
-    let rim_grazing = pow(1.0 - saturate(dot(N, V)), 2.0);
-    let back_wrap = saturate(dot(-N, L) * 0.5 + 0.25) * (0.35 + 0.65 * rim_grazing);
+    @if(NVF_SKIN_THROUGH && !SHADE_LIGHT) var back_scatter = vec3(0.0);
+    @if(NVF_SKIN_THROUGH && !SHADE_LIGHT) if nvf_skin_is_thin(world_normal, L) {
+        back_scatter = nvf_skin_through(nvf_sss_safe_normalize(world_normal, N), L, diffuse_color, macro_vis);
+    }
+    @if(!NVF_SKIN_THROUGH || SHADE_LIGHT) let phase_fwd = 0.35 + 0.65 * pow(saturate(dot(V, -L)), 3.0);
+    @if(!NVF_SKIN_THROUGH || SHADE_LIGHT) let d_est = clamp(0.65 / max(curvature_mm, 0.04), 3.5, 18.0);
+    @if(!NVF_SKIN_THROUGH || SHADE_LIGHT) let eff_mm = select(d_est, max(thickness_mm, d_est), thickness_mm >= 0.0);
+    @if(!NVF_SKIN_THROUGH || SHADE_LIGHT) let rim_grazing = pow(1.0 - saturate(dot(N, V)), 2.0);
+    @if(!NVF_SKIN_THROUGH || SHADE_LIGHT) let back_wrap = saturate(dot(-N, L) * 0.5 + 0.25) * (0.35 + 0.65 * rim_grazing);
     // The shadow map's own thickness (a directional light's, nvf_dir_skin_thickness_mm)
     // already measures what the light passes through to reach this side: the front of an
     // ear blocks the sun from its back by design, and a wall or a roof between them is far
@@ -496,9 +562,9 @@ fn nvf_skin_eval(
     // shadow would put the transmitted light out exactly where it shows; it applies only
     // when the thickness is guessed from the curvature. SHADE_LIGHT shapes (the
     // first-person arms) keep the light linear in the shadow (nvf_skin_shadow there).
-    @if(!SHADE_LIGHT) let back_shadow = select(s, 1.0, thickness_mm >= 0.0);
+    @if(!NVF_SKIN_THROUGH && !SHADE_LIGHT) let back_shadow = select(s, 1.0, thickness_mm >= 0.0);
     @if(SHADE_LIGHT) let back_shadow = s;
-    let back_scatter = nvf_skin_transmittance_profile(eff_mm) * (back_wrap * phase_fwd * back_shadow * saturate(macro_vis) * 0.45);
+    @if(!NVF_SKIN_THROUGH || SHADE_LIGHT) let back_scatter = nvf_skin_transmittance_profile(eff_mm) * (back_wrap * phase_fwd * back_shadow * saturate(macro_vis) * 0.45);
 
     let sebum = nvf_skin_sebum_specular(N, V, L, perceptual_roughness);
     let spec_oil = sebum.xyz * (s * PI);
@@ -567,9 +633,22 @@ fn nvf_sss_clustered_skin(
         attenuation *= nvf_sss_spot_attenuation(light_id, L);
     }
     let light_rad = nvf_sss_light_radiance((*light).color_inverse_square_range.rgb, is_display, physical) * attenuation * select(1.0, 1.10, physical);
+    // NVF_SKIN_THROUGH: a lamp shines through where its own shadow map says that it reaches the
+    // far side. One without a map would shine through the whole head from behind it.
+    @if(!NVF_SKIN_THROUGH || SHADE_LIGHT) let behind = shadow;
+    @if(NVF_SKIN_THROUGH && !SHADE_LIGHT) var behind = 0.0;
+    @if(NVF_SKIN_THROUGH && !SHADE_LIGHT) if attenuation > 0.0 && ((*light).flags & POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u && nvf_skin_is_thin(world_normal, L) {
+        let far_side = nvf_skin_far_side(P, L);
+        if is_spot {
+            behind = nvf_fetch_spot_shadow_weighed(light_id, far_side, L, (*light).shadow_map_near_z, nvf_skin_pixel);
+        } else {
+            behind = nvf_fetch_point_shadow_weighed(light_id, far_side, L, nvf_skin_pixel);
+        }
+        behind = max(behind - max(nvf_shadow_floor(light_id), 0.0), 0.0);
+    }
     return nvf_skin_eval(
         N, world_normal, V, L, diffuse_color, F0_dielectric, perceptual_roughness,
-        curvature_mm, shadow, -1.0, shadow, light_rad, physical, skin_body,
+        curvature_mm, shadow, -1.0, behind, light_rad, physical, skin_body,
     );
 }
 
@@ -642,12 +721,16 @@ fn nvf_sss_directional_skin(
     );
     let ng = nvf_sss_safe_normalize(world_normal, N);
     var thickness_mm = -1.0;
-    if has_dir_shadow && dot(-ng, L) > 0.0 {
+    var behind = macro_vis;
+    @if(NVF_SKIN_THROUGH && !SHADE_LIGHT) if has_dir_shadow && macro_vis > 0.0 && nvf_skin_is_thin(ng, L) {
+        behind *= fetch_directional_shadow(light_id, nvf_skin_far_side(P, L), L, view_z, nvf_skin_pixel);
+    }
+    @if(!NVF_SKIN_THROUGH || SHADE_LIGHT) if has_dir_shadow && dot(-ng, L) > 0.0 {
         thickness_mm = nvf_dir_skin_thickness_mm(light_id, P, ng, view_z);
     }
     return nvf_skin_eval(
         N, world_normal, V, L, diffuse_color, F0_dielectric, perceptual_roughness,
-        curvature_mm, shadow, thickness_mm, macro_vis, light_rad, physical, skin_body,
+        curvature_mm, shadow, thickness_mm, behind, light_rad, physical, skin_body,
     );
 }
 

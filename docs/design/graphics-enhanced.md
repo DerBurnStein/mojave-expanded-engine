@@ -6806,6 +6806,22 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   smooth as before, folds of a centimetre keep more than two thirds of their red instead of a
   fifth [checked: nvf-shader-tests `skin_folds.rs`]. The game's own map does it, nothing is made
   stronger than it was drawn. One more read of the map in the pixels of skin.
+- **Light through thin parts** (`NVF_SKIN_THROUGH=1`, read at the start; off by default, its
+  look is not settled) [design]: against the sun or a lamp an ear, a nostril's wing and the edge
+  of a finger let light through, red most. Until now the sun's share took its thickness from the
+  shadow map, whose texels are about as large as an ear is thick, and never less than 3.5 mm;
+  with the profile's numbers and the factors after it an ear with the sun behind it got at most
+  about 2 % of the sun's light [design: computed from the code], and a lamp had a guess from the
+  curvature behind a shadow that is dark exactly there. With the switch the thickness is measured
+  in the mesh when it is made (nvf-assets `skin_thickness.rs`: rays into the flesh, the shortest
+  ways out) and rides where the baked concavity is (`UV_1` y, below 0); the shadow map is asked
+  at the flesh's far side whether the light gets there, for the sun and for each lamp that has a
+  map; and what comes through is a slab's diffusion with skin's measured scattering and
+  absorption (sss.wesl `nvf_skin_slab`): 4 mm let about 26 % of red, 6 % of green and under 1 %
+  of blue through. Darker skin lets less through. A lamp without a shadow map shines through
+  nothing, since it would shine through the whole head. The first-person arms keep the old way.
+  One more shadow lookup for each such light, in the pixels of thin parts turned from it alone.
+  About 12 ms for a head when its mesh is made [observed: one run, a busy PC].
 - **Hair**: a strand BSDF (sss.wesl `NVF_HAIR`): the R and TRT lobes [documented:
   Marschner et al. 2003, "Light Scattering from Human Hair Fibers"] in the closed forms
   of Karis 2016 [documented: "Physically Based Hair Shading in Unreal", SIGGRAPH course
@@ -6854,6 +6870,8 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 | facial red lobe (sss.wesl `nvf_preintegrated_skin`) | w2.r 0.64, s2.r 1.95 | [hypothesis] facial blood volume (was the forearm fit, 0.549 and 1.55, [checked: tests] against the profile) |
 | `NVF_SKIN_NORMAL_SMOOTH` | (0.80, 0.50, 0.20) | [hypothesis] after Penner and Borshukov 2011 §2.4 (was 0.08, 0.04, 0) |
 | `SKIN_FOLD_CELLS` (nif_material.wesl) | 128 to a unit of the coordinates, 416 on a body | about 3 mm [observed: the models' size to their coordinates], twice and a half red's spread [design] |
+| `nvf_skin_slab` (sss.wesl) | (0.772, 1.04, 1.353) exp(−(0.272, 0.732, 1.465) d), d in mm | the slab's diffusion with [documented: Jensen, Marschner, Levoy and Hanrahan 2001, table 1, Skin1] within 2.5 % from 1.5 mm up [checked: nvf-shader-tests `skin_through.rs`] |
+| `NVF_SKIN_THROUGH_REACH`, `_MM`, `_CLEAR` | 0.7 units, 9 mm to a unit, 0.35 units | [design] flesh thicker than 0.7 units is solid; the game's ears are 5 to 9 mm thick at 14.3 mm to a unit [observed: the two heads' meshes], a person's about 3 to 5; clear of the shadow map's filter |
 | `NVF_SKIN_SPLIT_SHARE` | 0.55 | [hypothesis] |
 | skin F0 (nif_material.wesl, reflectance 0.418) | 0.028 | [documented: Donner and Jensen 2006, IOR about 1.4] |
 | skin roughness (nif_material.wesl), oiliness ramp | 0.64-0.42; smoothstep(0.03, 0.20) of the mask, 0.25 unmasked (tuned 2026-11-26: 0.48 and 0.02-0.22 matte, 0-0.15 wet) | [hypothesis]; the mask's mean 16/255 [observed: nif.md] |
