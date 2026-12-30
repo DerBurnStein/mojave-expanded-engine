@@ -10,6 +10,7 @@ mod bc5_field;
 pub mod bone_overrides;
 pub mod camera_shot;
 pub mod data;
+pub mod edge_detail;
 pub mod env_map;
 pub mod far_detail;
 mod field_clock;

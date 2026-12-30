@@ -214,6 +214,9 @@ fn report(mut exit: MessageReader<AppExit>, lod: Res<Lod>, models: Res<ModelCach
         "mesh levels: {} meshes with levels in the cache; {n} placed shapes have them, {coarse} drawn coarser and {fine} finer now: {drawn} triangles in place of {full}; {} changes to finer, {} to coarser",
         models.levels.len(), lod.finer, lod.coarser
     );
+    if let Some(edges) = nvf_assets::edge_detail::summary() {
+        info!("{edges}");
+    }
 }
 
 #[cfg(test)]
