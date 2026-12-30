@@ -201,6 +201,48 @@ fn rays(grid: (i32, i32), s: &Surface, c: ColliderBuilder, k: f32, nudge: bool) 
     (n, missed, worst)
 }
 
+/// Rays aimed from all sides at corners, lines and squares of the ground: how many find no
+/// ground, and how many find it more than 0.5 units from where they were aimed at though
+/// nothing stands before it (the ground there is a plane).
+fn slanted() {
+    use fnv_phys::{Filter, PhysParams, PhysWorld, PreparedTerrain};
+    println!("\nslanted rays through PhysWorld at a sloping plane, aimed at corners, lines, diagonals, squares; of 40,000 each, without ground / beside the aim, and µs a ray");
+    let plane = vec![(0..33 * 33).map(|i| (i % 33) as f32 * 24.0 + (i / 33) as f32 * 8.0).collect::<Vec<f32>>(); 9];
+    for grid in [(0, 0), (3, -2), (149, 179), (299, 359)] {
+        for field in [false, true] {
+            let s = Surface::new(&block(&plane), spec(4)).unwrap();
+            let mut w = PhysWorld::new(PhysParams::default());
+            let make = if field { PreparedTerrain::height_field } else { PreparedTerrain::from_surface };
+            w.insert_terrain(make(&PhysParams::default(), grid, &s));
+            let (x0, y0) = (grid.0 as f32 * CELL_SIZE, grid.1 as f32 * CELL_SIZE);
+            let q = w.queries();
+            let mut seen = [[0usize; 2]; 4];
+            let mut took = 0.0;
+            for i in 0..160_000usize {
+                let (c, r) = (20 + i * 7 % 89, 20 + i * 13 % 83);
+                let part = s.spacing() * (0.1 + 0.8 * (i % 17) as f32 / 17.0);
+                let place = i % 4;
+                let (dx, dy) = [(0.0, 0.0), if i % 8 == 1 { (part, 0.0) } else { (0.0, part) }, (part, part), (part, s.spacing() * 0.37)][place];
+                let (x, y) = (x0 + c as f32 * s.spacing() + dx, y0 + r as f32 * s.spacing() + dy);
+                let aim = [x, y, s.height_at(x - x0, y - y0).unwrap()];
+                // Along the lines of both directions, along the diagonal, and any way.
+                let a = [0.0, std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_4, i as f32 * 0.37][i / 4 % 4];
+                let (side, up) = (300.0 * (1.0 + (i % 5) as f32), 400.0);
+                let from = [aim[0] + side * a.cos(), aim[1] + side * a.sin(), aim[2] + up + side * 0.3];
+                let d = [aim[0] - from[0], aim[1] - from[1], aim[2] - from[2]];
+                let t = Instant::now();
+                let hit = q.ray(from, d, 4000.0, &Filter::default());
+                took += t.elapsed().as_secs_f64();
+                match hit {
+                    None => seen[place][0] += 1,
+                    Some(h) => seen[place][1] += usize::from((0..3).any(|k| (h.point[k] - aim[k]).abs() > 0.5)),
+                }
+            }
+            println!("  cell {grid:?} {:<12}: {seen:?}, {:.2} µs", if field { "height field" } else { "mesh" }, took / 160_000.0 * 1e6);
+        }
+    }
+}
+
 /// The rays the raw test loses on the mesh, by place on the grid, and again through `PhysWorld`.
 fn lost_twice() {
     use fnv_phys::{Filter, PhysParams, PhysWorld, PreparedTerrain};
@@ -364,6 +406,9 @@ fn main() {
     let only = std::env::args().nth(1).unwrap_or_default();
     if only.is_empty() || only == "time" {
         timing();
+    }
+    if only.is_empty() || only == "slanted" {
+        slanted();
     }
     if only == "lost" {
         lost_twice();
