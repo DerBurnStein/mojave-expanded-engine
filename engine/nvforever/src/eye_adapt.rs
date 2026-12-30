@@ -197,6 +197,12 @@ pub fn reference_ev(target_lum: f32) -> f32 {
     REFERENCE_EV + (t / BASE_TARGET_LUM).log2()
 }
 
+/// The average log2 luminance under which a picture is brightened in the run's lighting, for the log:
+/// [`reference_ev`], or under Physical lighting [`physical_exposure`]'s lower reference.
+fn brightened_under(target_lum: f32, physical: bool) -> f32 {
+    reference_ev(target_lum) + if physical { PHYSICAL_LOW_REF - REFERENCE_EV } else { 0.0 }
+}
+
 /// How many EV a picture of average log2 luminance `avg` is brightened.
 pub fn lift(avg: f32, target_lum: f32) -> f32 {
     (LIFT_SLOPE * (reference_ev(target_lum) - avg)).clamp(0.0, MAX_LIFT)
@@ -389,11 +395,11 @@ fn follow_target_lum(
         let preset_changed = preset_step != told.preset_step || preset_active != told.preset_active;
         if (eye.target - target).abs() > 1e-3 || !told.logged || base_step != told.base_step || preset_changed {
             if !preset_active {
-                info!("eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {base_step:+.2} EV", reference_ev(target));
+                info!("eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {base_step:+.2} EV", brightened_under(target, physical));
             } else {
                 info!(
                     "eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {base_step:+.2} EV, preset {:+.2} EV",
-                    reference_ev(target),
+                    brightened_under(target, physical),
                     adapt_preset.ev_bias
                 );
             }
@@ -905,6 +911,17 @@ mod tests {
         app.world_mut().resource_mut::<Resettle>().step(Some(WASTELAND), false, RESETTLE_SECS);
         app.update();
         assert!((speed(&app) - ADAPT_SPEED / 2.0).abs() < 1e-5, "back to the image space's speed: {}", speed(&app));
+    }
+
+    /// What the log says is where the brightening starts, in either lighting and for every Target LUM.
+    #[test]
+    fn the_log_names_the_curve_in_use() {
+        for target in [0.0, 0.7, 1.4, 4.2] {
+            for (physical, of) in [(false, lift as fn(f32, f32) -> f32), (true, physical_exposure)] {
+                let under = brightened_under(target, physical);
+                assert!(of(under - 0.01, target) > 0.0 && of(under + 0.01, target) == 0.0, "Target LUM {target}, physical {physical}: {under}");
+            }
+        }
     }
 
     #[test]
