@@ -666,6 +666,18 @@ impl Awareness {
         self.scripted.remove(&who);
     }
 
+    /// Whether it holds anything of `who` that [`Awareness::forget`] or
+    /// [`Awareness::lose_sight`] would change.
+    pub(crate) fn knows_anything_of(&self, who: FormId) -> bool {
+        self.targets.contains_key(&who)
+            || self.alarms.iter().any(|a| a.owner == who)
+            || self.scripted.contains(&who)
+            || self.shared.contains_key(&who)
+            || self.held.contains(&who)
+            || self.in_sight.contains(&who)
+            || self.passed_over.contains_key(&who)
+    }
+
     /// Drop active combat and search entries, preserving any pending StartCombat order.
     fn forget_target(&mut self, who: FormId) {
         self.targets.remove(&who);
@@ -1263,13 +1275,13 @@ impl Game<'_> {
 
     /// [`Game::would_attack`] without the ghost rule; kept for the rest of a detection
     /// round while one runs ([`Game::begin_detection_round`]).
-    fn hostile_to(&mut self, actor: FormId, other: FormId) -> bool {
-        if let Some(&h) = self.detection_round.as_ref().and_then(|r| r.hostile.as_ref()?.get(&(actor, other))) {
+    pub(crate) fn hostile_to(&mut self, actor: FormId, other: FormId) -> bool {
+        if let Some(h) = self.detection_round.as_ref().and_then(|r| r.hostile.as_ref()?.get(actor, other)) {
             return h;
         }
         let h = self.hostile_to_now(actor, other, true);
         if let Some(kept) = self.detection_round.as_mut().and_then(|r| r.hostile.as_mut()) {
-            kept.insert((actor, other), h);
+            kept.insert(actor, other, h);
         }
         h
     }
@@ -2670,9 +2682,8 @@ impl Game<'_> {
     /// that [`Game::round_hostility`] can work out who would attack whom among them
     /// without `&mut`, on other threads (#1799).
     pub fn prepare_round_hostility(&mut self, actors: &[FormId]) {
-        if self.detection_round.as_ref().is_none_or(|r| r.hostile.is_none()) {
-            return;
-        }
+        let Some(kept) = self.detection_round.as_mut().and_then(|r| r.hostile.as_mut()) else { return };
+        *kept = crate::measuring::HostileAnswers::among(actors);
         for &a in actors {
             self.aggression_kept(a);
             self.keep_kin_facts(a);
@@ -2688,7 +2699,8 @@ impl Game<'_> {
     pub(crate) fn keep_hostility_afresh(&mut self, actors: impl IntoIterator<Item = FormId>) {
         self.end_detection_hostility();
         let Some(round) = self.detection_round.as_mut() else { return };
-        round.hostile = Some(Default::default());
+        let actors: Vec<FormId> = actors.into_iter().collect();
+        round.hostile = Some(crate::measuring::HostileAnswers::among(&actors));
         for a in actors {
             self.aggression_kept(a);
             self.keep_kin_facts(a);
@@ -2710,7 +2722,7 @@ impl Game<'_> {
     pub fn round_hostility(&self, actor: FormId, other: FormId) -> Option<bool> {
         let round = self.detection_round.as_ref()?;
         let kept = round.hostile.as_ref()?;
-        if let Some(&h) = kept.get(&(actor, other)) {
+        if let Some(h) = kept.get(actor, other) {
             return Some(h);
         }
         self.hostility(actor, other, &|r| round.aggression.get(&r).copied()).map(Hostile::is)
@@ -2719,7 +2731,9 @@ impl Game<'_> {
     /// Keep answers of [`Game::round_hostility`] for the rest of the round's hostility.
     pub fn keep_round_hostility(&mut self, answers: impl IntoIterator<Item = ((FormId, FormId), bool)>) {
         if let Some(kept) = self.detection_round.as_mut().and_then(|r| r.hostile.as_mut()) {
-            kept.extend(answers);
+            for ((actor, other), hostile) in answers {
+                kept.insert(actor, other, hostile);
+            }
         }
     }
 

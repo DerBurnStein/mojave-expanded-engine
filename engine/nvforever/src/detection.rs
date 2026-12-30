@@ -134,6 +134,7 @@ use bevy::tasks::{ComputeTaskPool, ParallelSlice};
 use fnv_combat::data::WeaponStats;
 use fnv_game::awareness::{Change, DetectionEvent, EventType, State, SHOT_LANDS_BESIDE};
 use fnv_game::holding::{Hold, HoldChange};
+use fnv_game::measuring::{Body, Look, Measured};
 use fnv_game::detection::{Band, Settings, Situation, SoundLevel};
 use fnv_game::sight::in_view;
 use fnv_game::sight_book::{Ask, Seen, SightBook, SIGHT_BUDGET};
@@ -618,12 +619,11 @@ fn sight_check() -> bool {
 /// [`RAY_CHUNK`] [engineering choice: fewer are cheaper on this thread].
 const PARALLEL_RAYS: usize = 32;
 const RAY_CHUNK: usize = 16;
-/// Pairs whose hostility is worked out on the compute pool before a measurement's pairs
-/// (`Game::round_hostility`): from this many, in chunks of [`HOSTILITY_CHUNK`]
-/// [engineering choice: the first hostility check of ~11,000 pairs was 10-14 ms of a
-/// 50-a-side battle's measurement on one thread, #1799].
-const PARALLEL_HOSTILITY: usize = 256;
-const HOSTILITY_CHUNK: usize = 256;
+/// A measurement's pairs are worked out on the compute pool from this many on, so many
+/// detectors to a task [engineering choice: the first hostility check of ~11,000 pairs was
+/// 10-14 ms of a 50-a-side battle's measurement on one thread, #1799].
+const PARALLEL_PAIRS: usize = 256;
+const DETECTORS_CHUNK: usize = 4;
 
 /// [`clear_sight`] for every (from, to) of `rays`, in order; the rays are cast on the
 /// compute pool at once (the queries are read-only). A 50-a-side battle asked some
@@ -861,13 +861,6 @@ fn flight_loudness(settings: &Settings, proj: Option<SoundLevel>, shot: Option<S
 /// alone) (the comment at the call, #2286).
 fn player_moving(speed: f32, intent: Option<&MoveIntent>) -> bool {
     speed > MOVING_SPEED && intent.is_none_or(|i| i.forward != 0.0 || i.right != 0.0)
-}
-
-/// fSneakCombatMod distracts a fighter only from actors outside its target list
-/// [observed: captures run15b_t1 and run15b_t2, 2026-11-15;
-/// docs/spec-notes/actor-behaviour.md §2.1a]. Lost keeps 1.2 [design: detection.md §9].
-fn in_combat_with_someone_else(aware: Option<&fnv_game::awareness::Awareness>, target: FormId) -> bool {
-    aware.is_some_and(|a| a.state == State::Combat && !a.targets.contains_key(&target))
 }
 
 /// Measure every pair (the module notes).
@@ -1199,20 +1192,12 @@ fn measure(
         let spaces: Vec<Option<FormId>> = people.iter().map(|p| g.space_of(FormId(p.id))).collect();
         let apart = |i: usize, j: usize| matches!((spaces[i], spaces[j]), (Some(a), Some(b)) if a != b);
         let ordered: Vec<(usize, usize)> = ordered.filter(|&(i, j)| !(j == 0 && player_unseen) && !ai_off[i] && !apart(i, j)).collect();
-        // Who would attack whom, for every pair an NPC measures, worked out at once on the
-        // compute pool and kept for the round (`Game::round_hostility`): nothing the pairs
-        // do below changes what it reads, so each pair gets the answer it would have
-        // worked out when asked (`Game::observe_threat`).
+        // Who would attack whom is kept for the round with the pairs (`fnv_game::measuring`):
+        // what it is worked out from, for each of them.
         {
             let _span = info_span!("detection::hostility").entered();
             let ids: Vec<FormId> = people.iter().map(|p| FormId(p.id)).collect();
             g.prepare_round_hostility(&ids);
-            let asks: Vec<(FormId, FormId)> = ordered.iter().filter(|&&(i, _)| i != 0).map(|&(i, j)| (FormId(people[i].id), FormId(people[j].id))).collect();
-            let shared: &fnv_game::game::Game = g;
-            let answer = |chunk: &[(FormId, FormId)]| chunk.iter().filter_map(|&(a, b)| shared.round_hostility(a, b).map(|h| ((a, b), h))).collect::<Vec<_>>();
-            let answers: Vec<((FormId, FormId), bool)> =
-                if asks.len() < PARALLEL_HOSTILITY { answer(&asks) } else { asks.par_chunk_map(ComputeTaskPool::get(), HOSTILITY_CHUNK, |_, chunk| answer(chunk)).into_iter().flatten().collect() };
-            g.keep_round_hostility(answers);
         }
         // The lines of sight, cast at once (`sights`): the detector's eyes to the target's
         // chest, else its eyes; for the player also the camera's, where the target is in
@@ -1253,55 +1238,59 @@ fn measure(
         // The bodies the camera sees: player.GetLineOfSight on a dead actor (#3232).
         let seen = bodies_seen(people[0].camera, half_field, &bodies, |asks| sights(phys.as_deref_mut(), land, world, exterior, asks, &mut counts));
         g.set_camera_sights(seen);
-        for (k, &(i, j)) in ordered.iter().enumerate() {
-            let (d, t) = (&people[i], &people[j]);
-            let by_player = i == 0;
-            let aware = g.awareness.get(FormId(d.id));
-            let alert = aware.is_some_and(|a| a.state.in_combat());
-            let in_combat_with_someone_else = in_combat_with_someone_else(aware, FormId(t.id));
-            let dist = distance(d.feet, t.feet);
-            let target = t.chest();
-            let sit = Situation {
-                distance: dist as f64,
-                exterior,
-                line_of_sight: eye_sight[k],
-                in_view: in_view(d.view, d.forward, target, half_field),
-                light: light[j],
-                moving: t.moving,
-                running: t.running,
+        // Every pair at once: the detectors' on the compute pool, then what comes of them in
+        // the pairs' order (`fnv_game::measuring`).
+        let bodies: Vec<Body> = people
+            .iter()
+            .enumerate()
+            .map(|(i, p)| Body {
+                id: FormId(p.id),
+                feet: p.feet,
+                chest: p.chest(),
+                view: p.view,
+                forward: p.forward,
+                camera: p.camera.is_some(),
+                moving: p.moving,
+                running: p.running,
                 // The player's Walk toggle; an NPC's mode standing still is not modelled
                 // [design, #10085].
-                run_mode: if j == 0 { player_run_mode } else { t.running },
-                sneaking: t.sneaking,
-                action_sound: shots.get(&t.id).copied().unwrap_or(0.0),
-                sound_cover: if j == 0 { player_cover } else { 0.0 },
-                detector_alert: alert,
-                detector_asleep: !by_player && g.asleep(FormId(d.id)),
-                in_combat_with_someone_else,
-                camera_sight: d.camera.map(|_| camera_sight[k]),
-            };
-            let (det, before) = g.detect(&settings, FormId(d.id), FormId(t.id), &sit);
-            // The player's own detection feeds the script functions only.
-            if !by_player {
-                g.observe_threat(FormId(d.id), FormId(t.id), &det, t.feet);
-            }
-            pairs += 1;
-            if !near_player[i] && !near_player[j] {
-                far_pairs += 1;
-                far_detected += usize::from(det.band == Band::Detected);
-            }
-            if j == 0 {
-                player_bands.push((i, det));
-            }
-            if before != Some(det.band) {
-                let sight = match (sit.line_of_sight, sit.in_view) {
-                    (true, true) => "in sight",
-                    (false, _) => "out of sight (blocked)",
-                    (true, false) => "out of sight (out of view)",
-                };
-                changes.push((i, j, dist as f64, before, det, sight));
-            }
+                run_mode: if i == 0 { player_run_mode } else { p.running },
+                sneaking: p.sneaking,
+                near_player: near_player[i],
+                light: light[i],
+                action_sound: shots.get(&p.id).copied().unwrap_or(0.0),
+                sound_cover: if i == 0 { player_cover } else { 0.0 },
+            })
+            .collect();
+        let mut looks: Vec<Vec<Look>> = vec![Vec::new(); people.len()];
+        for (k, &(i, j)) in ordered.iter().enumerate() {
+            looks[i].push(Look { order: k, target: j, clear: eye_sight[k], camera_clear: camera_sight[k] });
         }
+        let measuring = g.prepare_measuring(&settings, exterior, half_field, bodies);
+        let measured: Vec<Measured> = {
+            let _span = info_span!("detection::pairs").entered();
+            let shared: &fnv_game::game::Game = g;
+            let one = |i: usize| shared.measure_detector(&measuring, i, &looks[i]);
+            let detectors: Vec<usize> = (0..people.len()).collect();
+            if ordered.len() < PARALLEL_PAIRS {
+                detectors.into_iter().map(one).collect()
+            } else {
+                detectors.par_chunk_map(ComputeTaskPool::get(), DETECTORS_CHUNK, |_, chunk| chunk.iter().map(|&i| one(i)).collect::<Vec<_>>()).into_iter().flatten().collect()
+            }
+        };
+        let found = g.take_measured(&measuring, &looks, measured);
+        pairs += ordered.len();
+        far_pairs += ordered.iter().filter(|&&(i, j)| !near_player[i] && !near_player[j]).count();
+        far_detected += found.far_detected;
+        player_bands = found.of_player;
+        changes.extend(found.changes.iter().map(|c| {
+            let sight = match (c.clear, c.in_view) {
+                (true, true) => "in sight",
+                (false, _) => "out of sight (blocked)",
+                (true, false) => "out of sight (out of view)",
+            };
+            (c.detector, c.target, c.distance, c.before, c.now, sight)
+        }));
         g.detection.forget_older_than(g.time - 1.0);
         // Knocked-out actors can be rendered as bodies and left out of the pair
         // measurements. They are still loaded and can resume a script's order.
@@ -1776,28 +1765,6 @@ mod tests {
         assert_eq!(points, wanted);
         let spots: Vec<Entity> = world.query_filtered::<Entity, (With<SpotLight>, WorldLight)>().iter(&world).collect();
         assert_eq!(spots, vec![flash]);
-    }
-
-    #[test]
-    fn combat_distraction_excludes_own_targets_and_lost_detectors() {
-        use fnv_game::awareness::{Awareness, Target};
-
-        let foe = FormId(1);
-        let bystander = FormId(2);
-        let mut aware = Awareness::default();
-        aware.targets.insert(foe, Target { band: Band::Detected, value: 10.0, at: [0.0; 3], detected: Some(0.0), hidden_since: None });
-        assert!(!in_combat_with_someone_else(None, bystander));
-        for state in [State::Normal, State::Alert, State::Combat, State::Lost] {
-            aware.state = state;
-            assert!(!in_combat_with_someone_else(Some(&aware), foe), "{state:?}: own foe");
-            assert_eq!(in_combat_with_someone_else(Some(&aware), bystander), state == State::Combat, "{state:?}: bystander");
-        }
-        // An unseen foe still on the list is not a bystander [design: detection.md §9].
-        aware.state = State::Combat;
-        aware.targets.get_mut(&foe).unwrap().band = Band::Hidden;
-        assert!(!in_combat_with_someone_else(Some(&aware), foe));
-        aware.targets.remove(&foe);
-        assert!(in_combat_with_someone_else(Some(&aware), foe));
     }
 
     /// A player drifting while its capsule settles makes no footsteps; one walking does,
