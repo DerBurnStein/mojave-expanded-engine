@@ -129,6 +129,11 @@ import bevy_pbr::{
 // The screen-space skin split's fog (nvforever sss.wesl `nvf_skin_split_fogged`, #6854), only
 // in the skin pipelines that split their light (nif_material.rs `skin_split_applies`).
 @if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_SPLIT) import nvforever::sss::{nvf_skin_split_post, nvf_skin_split_spec, nvf_skin_split_fogged};
+// The folds of skin's normal map in its diffuse light (`skin_fold_level`; nvforever sss.wesl).
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_FOLDS) import nvforever::sss::nvf_skin_fold_normal;
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_FOLDS && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) import nvf_assets::nif_surface_bindings::{normal_map_texel_level, normal_map_size};
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_FOLDS && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) import bevy_pbr::render::pbr_functions::{apply_normal_mapping, calculate_tbn_mikktspace, winding_corrected_front_facing};
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_FOLDS && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT;
 
 import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_material, holes_alpha, facegen_size, facegen_texel, base_color_texel, base_color_texel_level, base_color_size, normal_map_texel};
 @if(NVF_PBR_VIEW_OCCLUSION && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::occlusion_texel;
@@ -1055,6 +1060,20 @@ const EYE_CORNER_DARKEN: f32 = 0.30;
     return select(t, mixed / m_len, m_len > 1e-4);
 }
 
+// NVF_SKIN_FOLDS (skin_relief.rs): the level at which a normal map `size` texels wide has texels
+// of about 3 mm on the skin: folds and creases are in it, pores are not. Light spreads about
+// 1.2 mm in skin, red farthest (sss.wesl's profile), so what this level holds is not for the
+// scattering to smooth. `SKIN_FOLD_CELLS` texels to a unit of the texture's coordinates, about
+// 400 mm on a face and a hand, 1300 on a body [observed: skin_relief.wesl]; kinds as there.
+// Never finer than the level drawn (`dx`, `dy` the coordinates' change across a drawn pixel).
+@if(NVF_SKIN_SSS && NVF_SKIN_FOLDS && !PREPASS_PIPELINE) const SKIN_FOLD_CELLS: f32 = 128.0;
+@if(NVF_SKIN_SSS && NVF_SKIN_FOLDS && !PREPASS_PIPELINE) const SKIN_FOLD_CELLS_BODY: f32 = 416.0;
+@if(NVF_SKIN_SSS && NVF_SKIN_FOLDS && !PREPASS_PIPELINE) fn skin_fold_level(size: f32, dx: vec2<f32>, dy: vec2<f32>, bias: f32, kind: f32) -> f32 {
+    let cells = select(SKIN_FOLD_CELLS, SKIN_FOLD_CELLS_BODY, kind > 3.5);
+    let drawn = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)) * size * size, 1e-12)) + bias;
+    return max(max(log2(size / cells), drawn), 0.0);
+}
+
 @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) fn eye_limbus(uv: vec2<f32>) -> f32 {
     let r = distance(uv, EYE_IRIS_CENTRE) / EYE_IRIS_RADIUS;
     let x = (r - 1.0) / EYE_LIMBUS_WIDTH;
@@ -1252,6 +1271,21 @@ fn nif_fragment(
             let skin_mask_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
             let skin_mask = normal_map_texel(in.instance_index, skin_mask_uv).a;
             skin_oil = select(SKIN_OIL_UNMASKED, smoothstep(0.03, 0.20, skin_mask), (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT) != 0u);
+        }
+        // The normal its scattering smooths the light toward (sss.wesl nvf_skin_fold_normal):
+        // the mesh's own, and with NVF_SKIN_FOLDS and a normal map that map's at skin_fold_level.
+        @if(NVF_SKIN_FOLDS) nvf_skin_fold_normal = pbr_input.world_normal;
+        @if(NVF_SKIN_FOLDS && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
+            let fold_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
+            let fold_level = skin_fold_level(f32(normal_map_size(in.instance_index).x), detail_duv_dx, detail_duv_dy, view.mip_bias, surface.terrain.z);
+            let fold_flags = pbr_input.material.flags;
+            nvf_skin_fold_normal = apply_normal_mapping(
+                fold_flags,
+                calculate_tbn_mikktspace(pbr_input.world_normal, in.world_tangent),
+                (fold_flags & STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT) != 0u,
+                winding_corrected_front_facing(pbr_input.flags, is_front),
+                normal_map_texel_level(in.instance_index, fold_uv, fold_level).rgb,
+            );
         }
         let skin_is_body = surface.terrain.w > 0.5;
         pbr_input.material.attenuation_distance = surface.terrain.w;

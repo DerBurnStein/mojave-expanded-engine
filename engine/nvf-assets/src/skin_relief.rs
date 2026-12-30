@@ -30,6 +30,26 @@ pub fn enabled() -> bool {
     })
 }
 
+/// The shader def of a skin shape's main pass whose diffuse light keeps the folds of its normal
+/// map (nif_material.wesl `skin_fold_level`; nvforever sss.wesl `nvf_skin_fold_normal`).
+pub const SKIN_FOLDS_DEF: &str = "NVF_SKIN_FOLDS";
+
+/// The environment variable that switches the folds on ([`folds`]).
+pub const SKIN_FOLDS_ENV: &str = "NVF_SKIN_FOLDS";
+
+/// Whether this run's skin keeps its folds (`NVF_SKIN_FOLDS=1`, read once at the start; off by
+/// default until its look is settled). Its own switch, with the fine relief or without.
+pub fn folds() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var(SKIN_FOLDS_ENV).is_ok_and(|v| v.trim() == "1");
+        if on {
+            info!("skin folds: the light under the skin smooths its pores, not its folds ({SKIN_FOLDS_ENV}=1; seen with Subsurface scattering on)");
+        }
+        on
+    })
+}
+
 /// The kind of skin a shape shows, which decides what the relief has where; its number is what
 /// the shader reads (`NifSurfaceUniform::terrain`, z on a skin shape).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

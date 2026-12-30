@@ -6797,6 +6797,15 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   face more than about a metre away at 1706 x 960. Which skin it is goes by the name of the
   colour picture (`skin_relief.rs` `skin_kind`); a ghoul's and a child's have none. No picture,
   no binding: arithmetic in the pixels of near skin alone.
+- **Folds of skin** (`NVF_SKIN_FOLDS=1`, read at the start; off by default, its look is not
+  settled) [design]: the diffuse light of a face takes only a fifth of its normal map's tilt in
+  red and half in green (`NVF_SKIN_NORMAL_SMOOTH`), toward the mesh's own normal and at every
+  size, so with the pores the folds, the lips and the nose's wings went soft, though light
+  spreads only about 1.2 mm in skin (the profile below). With the switch it goes toward the
+  normal map read at texels of about 3 mm (nif_material.wesl `skin_fold_level`): pores stay as
+  smooth as before, folds of a centimetre keep more than two thirds of their red instead of a
+  fifth [checked: nvf-shader-tests `skin_folds.rs`]. The game's own map does it, nothing is made
+  stronger than it was drawn. One more read of the map in the pixels of skin.
 - **Hair**: a strand BSDF (sss.wesl `NVF_HAIR`): the R and TRT lobes [documented:
   Marschner et al. 2003, "Light Scattering from Human Hair Fibers"] in the closed forms
   of Karis 2016 [documented: "Physically Based Hair Shading in Unreal", SIGGRAPH course
@@ -6844,6 +6853,7 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 | physical penumbra fade (sss.wesl `nvf_skin_shadow_physical`) | smoothstep(0, 0.25) of the shadow | [engineering choice] 0.25 is where the term's sharpened ramp starts; below shadow 0.1 red is at most 11 % over the plain shadow (pre-integration alone), 0.1 % under the split [checked: tests, #6466] |
 | facial red lobe (sss.wesl `nvf_preintegrated_skin`) | w2.r 0.64, s2.r 1.95 | [hypothesis] facial blood volume (was the forearm fit, 0.549 and 1.55, [checked: tests] against the profile) |
 | `NVF_SKIN_NORMAL_SMOOTH` | (0.80, 0.50, 0.20) | [hypothesis] after Penner and Borshukov 2011 §2.4 (was 0.08, 0.04, 0) |
+| `SKIN_FOLD_CELLS` (nif_material.wesl) | 128 to a unit of the coordinates, 416 on a body | about 3 mm [observed: the models' size to their coordinates], twice and a half red's spread [design] |
 | `NVF_SKIN_SPLIT_SHARE` | 0.55 | [hypothesis] |
 | skin F0 (nif_material.wesl, reflectance 0.418) | 0.028 | [documented: Donner and Jensen 2006, IOR about 1.4] |
 | skin roughness (nif_material.wesl), oiliness ramp | 0.64-0.42; smoothstep(0.03, 0.20) of the mask, 0.25 unmasked (tuned 2026-11-26: 0.48 and 0.02-0.22 matte, 0-0.15 wet) | [hypothesis]; the mask's mean 16/255 [observed: nif.md] |

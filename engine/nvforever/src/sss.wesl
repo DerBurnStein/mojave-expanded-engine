@@ -206,6 +206,14 @@ const NVF_SKIN_PENUMBRA_SIGMA: vec3<f32> = vec3(0.34, 0.11, 0.05);
 const NVF_SKIN_NORMAL_SMOOTH: vec3<f32> = vec3(0.80, 0.50, 0.20);
 const NVF_SKIN_BODY_NORMAL_SMOOTH: vec3<f32> = vec3(0.32, 0.18, 0.06);
 
+// NVF_SKIN_FOLDS (nvf-assets skin_relief.rs): the normal those shares go toward, in place of the
+// mesh's own; the skin's fragment sets it before the lights (nif_material.wesl): its normal map
+// without what is smaller than about 3 mm. The smoothing stands for light that spreads under the
+// skin, about 1.2 mm for red (the profile below), so pores lose their shading and folds, lips and
+// the nose's wings keep theirs; the paper reads its map at a coarser level likewise, it does not
+// leave it out. Toward the mesh's normal red kept a fifth of every fold, however broad [design].
+@if(NVF_SKIN_FOLDS) var<private> nvf_skin_fold_normal: vec3<f32>;
+
 // NVF_SKIN_SPLIT: the screen-space pass (sss/screen.rs) blurs the skin's light afterwards,
 // so the pre-integration's wrap and the penumbra's bleed here are kept at this share of
 // their width; without it (multisampling, sss/screen.rs) they are whole. The screen blur
@@ -368,7 +376,8 @@ struct NvfSkinSky {
     oil_layer.roughness = r_oil * r_oil;
     let at_n = compute_radiances(oil_layer, ranges, (*input).P, found_diffuse_indirect);
     var smooth_layer = base;
-    smooth_layer.N = nvf_sss_safe_normalize(world_normal, base.N);
+    @if(!NVF_SKIN_FOLDS) smooth_layer.N = nvf_sss_safe_normalize(world_normal, base.N);
+    @if(NVF_SKIN_FOLDS) smooth_layer.N = nvf_sss_safe_normalize(nvf_skin_fold_normal, base.N);
     let at_ng = compute_radiances(smooth_layer, ranges, (*input).P, found_diffuse_indirect);
     let smooth_w = mix(NVF_SKIN_NORMAL_SMOOTH, NVF_SKIN_BODY_NORMAL_SMOOTH, saturate(skin_body));
     let irr = mix(at_n.irradiance, at_ng.irradiance, smooth_w);
@@ -458,7 +467,8 @@ fn nvf_skin_eval(
     physical: bool,
     skin_body: f32,
 ) -> vec3<f32> {
-    let ng = nvf_sss_safe_normalize(world_normal, N);
+    @if(!NVF_SKIN_FOLDS) let ng = nvf_sss_safe_normalize(world_normal, N);
+    @if(NVF_SKIN_FOLDS) let ng = nvf_sss_safe_normalize(nvf_skin_fold_normal, N);
     // Scattering under the skin smooths the light over the normal map's pores and bumps,
     // red most (Penner & Borshukov 2011 §2.4, "scattering applied to normal maps"); the
     // specular lobes keep the normal map's N whole. Head skin smooths facial pores strongly;
