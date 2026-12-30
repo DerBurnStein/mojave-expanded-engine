@@ -23,6 +23,9 @@ use bevy::prelude::*;
 /// from the composed one was set by hand after the propagation, and is the right one.
 const ROUNDINGS: f32 = 64.0;
 
+/// A rest that can be seen in a picture, units ([`tell_rests`]).
+const SEEN: f32 = 0.02;
+
 /// The nodes' own and world places, and their children.
 type Nodes<'w, 's> = (Query<'w, 's, (&'static Transform, &'static GlobalTransform)>, Query<'w, 's, &'static Children>);
 
@@ -36,6 +39,19 @@ pub fn steady_arms(
     stack: Local<Vec<(Entity, Affine3A)>>,
 ) {
     write_rests(body.arms_lens(), commands, nodes, rests, seen, stack);
+}
+
+/// Say once a run that world places near the view are so far off that it would show, and are
+/// steadied.
+pub fn tell_rests(rests: Query<&NvfPlaceRest>, mut told: Local<bool>) {
+    if *told {
+        return;
+    }
+    let most = rests.iter().map(|r| r.now.abs().max_element()).fold(0.0, f32::max);
+    if most >= SEEN {
+        *told = true;
+        info!("steady view: {} nodes near the view are drawn from the eye; their world places are off by up to {most:.3} units", rests.iter().count());
+    }
 }
 
 /// [`steady_arms`] for the rig under `lens`, the node at the eye.

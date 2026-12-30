@@ -1,0 +1,14 @@
+[[scenario]]
+name = "weapon-far-from-the-origin"
+source = "docs/design/player-body.md, The arms are placed near the eye: far from the world's origin, where a place in f32 goes in steps of 0.06 units, the arms and the weapon are drawn from the eye (engine/nvforever/src/steady_view.rs) and do not tremble"
+note = "WastelandNV at 600,000, 700,000, as far out as the corner of a world 5 times as large on each side. Nothing is there: the player falls from 90,000 units with the varmint rifle (0007EA24) up. The shaders' side is in nvf-shader-tests place_rest.rs and tools/android/skinning-check"
+areas = ["renderer", "combat"]
+paths = ["engine/nvforever/src/steady_view.rs", "engine/vendor/bevy_pbr/src/render/place_rest.rs"]
+env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_GIVE = "0007EA24:1", NVF_PLAY_TEST_EQUIP = "0007EA24", NVF_PLAY_TEST_CONTROL = "7:weapon", NVF_PLAY_TEST_SHOTS = "10,10.05,10.1" }
+args = ["--play", "--world", "WastelandNV", "--pos=600000,700000,90000", "--no-voice", "--hour", "12"]
+run_seconds = 12
+expect = [
+  { re = 'steady view: (?P<n>\d+) nodes near the view are drawn from the eye', range = [20, 2000], label = "the arms' and the weapon's nodes are steadied" },
+  { re = 'steady view: \d+ nodes near the view are drawn from the eye; their world places are off by up to (?P<n>[\d.]+) units', range = [0.02, 1.0], label = "their world places are off by what f32 steps by so far out" },
+]
+manual = "weapon-far-from-the-origin: in the three shots, a twentieth of a second apart, the rifle's edges and the hands stand still but for the breathing"
