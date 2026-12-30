@@ -14,6 +14,7 @@
 //! - [`reach`]: references whose bounds reach into grid squares other than their own
 //! - [`land`]: landscape heights, normals, vertex colours and texture layers
 //! - [`grass`]: grass types and the plants generated on a landscape's textures
+//! - [`landmark`]: a far group of imposters drawn nearer and smaller, from a mod's file
 //! - [`lighting`]: interior cell lighting and light sources
 //! - [`loadscreen`]: loading screens and the places they belong to
 //! - [`river_flow`]: which way a worldspace's rivers flow, from a mod's file
@@ -35,6 +36,7 @@ pub mod imposter;
 pub mod index;
 pub mod land;
 pub mod land_surface;
+pub mod landmark;
 pub mod lighting;
 pub mod loadscreen;
 pub mod placed;
