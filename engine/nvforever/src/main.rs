@@ -362,6 +362,7 @@ mod swimming;
 mod ssao;
 mod ssao_lighting;
 mod sss;
+mod soft_materials;
 mod ssgi;
 // The thin surface buffer (#6151), slice S1: plumbing behind a developer aid.
 mod surface_buffer;
@@ -1789,6 +1790,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     nvf_assets::authored::set_physical_pbr(physical_pbr);
     let sss = settings::sss_after_ini(graphics.subsurface_scattering, start_given.as_ref());
     nvf_assets::authored::set_sss_enabled(sss);
+    // Leaves, cloth, fruit and the like that let light in (`NVF_SOFT_MATERIALS=1`, off by
+    // default; graphics-enhanced.md §3.26 "Soft materials"): fixed before the first material.
+    nvf_assets::soft_materials::start(|path| game.read(path));
     // Light follows the face (docs/spec-notes/actors.md §4.6): the run's state by the same rule,
     // given to the face cache below; the page's row changes the next start's.
     let face_normals = settings::face_normals_after_ini(graphics.face_normals, start_given.as_ref());
@@ -2051,6 +2055,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(ssao_lighting::SsaoLightingPlugin)
     // Subsurface scattering (the row, part 6 of #3828's split): skin, eyes, hair, outfits.
     .add_plugins(sss::SssPlugin)
+    .add_plugins(soft_materials::SoftMaterialsPlugin)
     // The thin surface buffer (#6151): one start line unless its developer aid asks for it.
     .add_plugins(surface_buffer::SurfaceBufferPlugin)
     // The bounce light volume: its shader for the lighting (imported only under its def), its bindings (only on request).
