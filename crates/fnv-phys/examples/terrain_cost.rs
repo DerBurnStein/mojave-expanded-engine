@@ -201,6 +201,47 @@ fn rays(grid: (i32, i32), s: &Surface, c: ColliderBuilder, k: f32, nudge: bool) 
     (n, missed, worst)
 }
 
+/// The rays the raw test loses on the mesh, by place on the grid, and again through `PhysWorld`.
+fn lost_twice() {
+    use fnv_phys::{Filter, PhysParams, PhysWorld, PreparedTerrain};
+    let grid = (3, -2);
+    let h = block_heights(grid);
+    let s = Surface::new(&block(&h), spec(4)).unwrap();
+    let mut raw = PhysicsWorld::default();
+    raw.insert_collider(collider_surface(grid, &s, K), None);
+    raw.detect_collisions(&(), &());
+    let mut w = PhysWorld::new(PhysParams::default());
+    w.insert_terrain(PreparedTerrain::from_surface(&PhysParams::default(), grid, &s));
+    let q = w.queries();
+    let (x0, y0) = (grid.0 as f32 * CELL_SIZE, grid.1 as f32 * CELL_SIZE);
+    let mut shown = 0;
+    for up in [100.0f32, 1000.0] {
+        let mut n = [[0usize; 5]; 3];
+        for r in 1..128 {
+            for c in 1..128 {
+                let (gx, gy) = (c as f32 * s.spacing(), r as f32 * s.spacing());
+                let part = s.spacing() * (0.1 + 0.8 * ((r * 7 + c * 13) % 17) as f32 / 17.0);
+                for (i, (x, y)) in [(gx, gy), (gx, gy + part), (gx + part, gy), (gx + part, gy + s.spacing() * 0.37), (gx + part, gy + part)].into_iter().enumerate() {
+                    let (wx, wy) = (x0 + x, y0 + y);
+                    let from = s.height_at(wx - x0, wy - y0).unwrap() + up;
+                    let a = raw.cast_ray(&Ray::new(Vector::new(wx, wy, from) * K, Vector::new(0.0, 0.0, -1.0)), 2.0 * up * K, true, QueryFilter::default());
+                    let b = q.ray([wx, wy, from], [0.0, 0.0, -1.0], 2.0 * up, &Filter::default());
+                    // The same ray through the call that also returns the normal, which `PhysWorld` uses.
+                    let d = raw.cast_ray_and_get_normal(&Ray::new(Vector::new(wx, wy, from) * K, Vector::new(0.0, 0.0, -1.0)), 2.0 * up * K, true, QueryFilter::default());
+                    n[0][i] += usize::from(a.is_none());
+                    n[1][i] += usize::from(b.is_none());
+                    n[2][i] += usize::from(d.is_none());
+                    if a.is_none() && shown < 5 {
+                        shown += 1;
+                        println!("  raw misses at x {gx} + {}, y {gy} + {}, from {from}; PhysWorld {:?}", x - gx, y - gy, b.map(|h| h.point));
+                    }
+                }
+            }
+        }
+        println!("  from {up} above: raw {:?}, PhysWorld {:?}, raw with normal {:?} (corner, two lines, inside, diagonal)", n[0], n[1], n[2]);
+    }
+}
+
 fn ray_check() {
     println!("\nvertical rays on corners, lines, diagonals and inside squares, lengths in metres:");
     for grid in [(0, 0), (3, -2), (75, 90), (149, 179), (-150, -180), (299, 359)] {
@@ -323,6 +364,9 @@ fn main() {
     let only = std::env::args().nth(1).unwrap_or_default();
     if only.is_empty() || only == "time" {
         timing();
+    }
+    if only == "lost" {
+        lost_twice();
     }
     if only.is_empty() || only == "rays" {
         ray_check();

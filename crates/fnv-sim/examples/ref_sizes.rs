@@ -20,7 +20,7 @@ fn main() {
     // A tin can that was kicked: only its place differs from the plugin's.
     let id = |v: u32| serde_json::to_value(FormId(v)).unwrap();
     let state = serde_json::json!({
-        "base": id(0x0001_5197), "cell": id(0x000D_AEBB),
+        "base": id(0x0100_0801), "cell": id(0x0100_0802),
         "pos": [-70_123.44f32, 3_456.789f32, 8_123.457f32], "rot": [0.123_456_7f32, -1.234_567f32, 3.012_345f32],
         "enabled": true, "deleted": false, "count": 1, "open": false,
     });
