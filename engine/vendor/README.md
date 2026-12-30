@@ -1027,6 +1027,17 @@ Why vendored: the mesh view layout is bevy_pbr's own and has no extension point;
 component has to drive the key, the layout and the bind group in one frame (review of the plan,
 R1.2.2).
 
+Another change, each part marked `NVForever surface detail`, for nvf-assets' `surface_detail`
+(docs/design/graphics-enhanced.md §3.30), in `src/render/mesh_view_bindings.rs` alone: the
+render-world resource `NvfSurfaceDetailBindings` (a uniform buffer, a 2D array texture and its
+sampler, the same for every view), the switch `set_nvf_surface_detail` and bindings 62-64, fragment
+stage only, made by the public `nvf_surface_detail_layout_entries` and in every mesh view layout
+while the switch is on. With it on and no resource, `prepare_mesh_view_bind_groups` makes no group.
+Nothing sets the switch but a run with the row on; without it the layouts, keys and groups are as
+before. Why vendored: the view layout has no extension point, and the material's own interface is
+pinned (nif_material.rs `ordinary_surface_gpu_interface_matches_main`); no key bit, since
+`MeshPipelineKey` has one left and the state is one for a whole run.
+
 The thin surface buffer, slices S1 and S2 (#6151; docs/design/graphics-enhanced.md §3.28), each
 part marked `NVForever surface buffer` [design]; it takes no view binding and no texture of the
 budget:
@@ -1422,7 +1433,15 @@ for 39 to 42 and 45 to 46, `nvf_rtgi_layout_entries` for 47 to 49, `layout_entri
 50 to 56) and bound in `prepare_mesh_view_bind_groups`. The shaders that declare them:
 nvforever `sun_visibility.wesl` (39 to 42, 45, 46), `ssao_lighting.wesl` (43, 44, 56),
 `rtgi_volume.wesl` (47 to 49), `sss.wesl` (51, 52), `physical_aerial.wesl` (53 to 55) and
-`src/render/mesh_view_bindings.wesl` (50). The next free view binding is 57.
+`src/render/mesh_view_bindings.wesl` (50). The next free view binding is 57; 58 to 61 are the RT
+effects' (`NvfRtEffectsBindings`).
+
+62 to 64 are the fine surface detail's (`NvfSurfaceDetailBindings`, a render-world resource made by
+nvf-assets `surface_detail.rs`; declared in its `surface_detail.wesl`): 62 its uniform, 63 the
+shared pictures (filterable float 2D array), 64 their filtering sampler. They hang on no layout or
+pipeline key bit: `set_nvf_surface_detail`, called before the renderer is built, puts them into
+every view layout of the run or into none, and `prepare_mesh_view_bind_groups` binds them by the
+same switch.
 
 ### `MeshPipelineKey` flags 25 to 35
 
