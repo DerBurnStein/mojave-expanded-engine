@@ -568,6 +568,7 @@ mod shared_table_tests {
         ("authored-reflections", "Graphics"),
         ("screen-space-reflections", "Graphics"),
         ("screen-space-reflections-reach", "Graphics"),
+        ("surface-detail", "Graphics"),
         ("terrain-height-blend", "Graphics"),
         ("terrain-anti-tiling", "Graphics"),
         ("terrain-parallax", "Graphics"),

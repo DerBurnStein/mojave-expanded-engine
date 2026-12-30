@@ -2495,6 +2495,21 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - More: docs/design/graphics-enhanced.md §3.28
 - Registered in `engine/nvforever/src/surface_buffer/reflect.rs`
 
+### `surface-detail`: Fine surface detail (experimental)
+
+- On the page: On: close up, stone, concrete, brick, wood, metal and asphalt show a fine grain of
+  true size. Needs a mod with detail pictures. Takes effect at the next start. Not in the original.
+- In full: The picture on a wall or rock covers several metres, so from close by it has no grain.
+  On: a second picture, shared by all surfaces of one kind and half a metre to a metre wide on
+  every one of them, is laid over it up to 6 m from the camera and fades out by 12 m. It moves
+  neither the mean colour nor the mean shine. A mod brings the pictures and the list of surfaces
+  (`textures\pbr\detail\`); without one the row does nothing and the log says why. Not on
+  people, glass, signs, the ground's own layers or what is held in the first person.
+  Read at the start. Off by default and in every preset.
+- Command-line switches: `--graphics-only`
+- More: docs/design/graphics-enhanced.md §3.30
+- Registered in `engine/nvforever/src/platform_rows.rs`
+
 ### `terrain-height-blend`: Terrain height blending
 
 - On the page: On: where ground textures meet, the new one shows through its brighter stones

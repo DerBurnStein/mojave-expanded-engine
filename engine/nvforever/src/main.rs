@@ -1791,6 +1791,19 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Light follows the face (docs/spec-notes/actors.md §4.6): the run's state by the same rule,
     // given to the face cache below; the page's row changes the next start's.
     let face_normals = settings::face_normals_after_ini(graphics.face_normals, start_given.as_ref());
+    // Fine surface detail (graphics-enhanced.md §3.30): the run's state by the same rule, fixed
+    // before the renderer's view layouts and the first material are made. Off, no file is read.
+    let surface_detail = settings::surface_detail_after_ini(graphics.surface_detail, start_given.as_ref()).then(|| nvf_assets::surface_detail::start(&game));
+    app.add_systems(Startup, move || match &surface_detail {
+        None => info!("fine surface detail: off"),
+        Some(Ok(notes)) => {
+            info!("fine surface detail: on ({})", nvf_assets::surface_detail::describe());
+            for note in notes {
+                warn!("fine surface detail: {note}");
+            }
+        }
+        Some(Err(why)) => warn!("fine surface detail: off: {why}"),
+    });
     // The Texture size row (#3780), before any texture is loaded: read once at the start.
     let mip_skip = texture_size::wanted(start_given.is_some());
     nvf_assets::texture::set_mip_skip(mip_skip);

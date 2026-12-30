@@ -74,6 +74,9 @@
 //! - **Light follows the face** (`face-normals`, off in every preset): the normals of a shaped
 //!   face, its hair, beard and brows follow the shape and the moving mouth (facegen.rs, lips.rs;
 //!   docs/spec-notes/actors.md §4.6).
+//! - **Fine surface detail** (`surface-detail`, off in every preset): close to the camera a
+//!   shared fine picture by kind of surface lies over a shape's own (nvf_assets
+//!   `surface_detail.rs`; docs/design/graphics-enhanced.md §3.30).
 //! - **Distant lights** (`distant-lights`, off in both presets): at night, placed lights in
 //!   the cells beyond the loaded ones show as small glows (distant_lights.rs, #3013).
 //!
@@ -282,6 +285,10 @@ pub struct Graphics {
     /// The normals of a shaped face follow its shape (facegen.rs `FaceGenCache::follow_normals`;
     /// docs/spec-notes/actors.md §4.6; off in every preset, fixed at the start: main.rs) [design].
     pub face_normals: bool,
+    /// A shared fine picture by kind of surface over a shape's own (nvf_assets
+    /// `surface_detail`; graphics-enhanced.md §3.30; off in every preset, fixed at the start:
+    /// main.rs) [design].
+    pub surface_detail: bool,
     /// One bounce of screen-space indirect light (ssgi.rs; off in both presets; a live
     /// switch; `NVF_SSGI=1`/`0`/`debug` overrides it in a build with the developer aids)
     /// [design, #3827].
@@ -352,7 +359,7 @@ impl Reflections {
 /// The keys of `--graphics-only`: the settings page's switches and the anti-aliasing,
 /// shadow-filter, full-detail, distant-object, cloud-level, reflection and bounce-look choices
 /// that are not vanilla's, in the order of [`Graphics::describe`].
-pub const KEYS: [&str; 44] = [
+pub const KEYS: [&str; 45] = [
     "ambient-occlusion",
     "fine-shadows",
     "bloom",
@@ -390,6 +397,7 @@ pub const KEYS: [&str; 44] = [
     "face-normals",
     "ssgi",
     "screen-space-reflections",
+    "surface-detail",
     "distant-lights",
     "authored-reflections-scene",
     "rt-bounce-light",
@@ -485,6 +493,8 @@ impl Graphics {
             // Off in every preset: an addition of our own; the original lights a shaped face by
             // the shared model's normals [design].
             face_normals: false,
+            // Off in every preset: an addition of our own [design].
+            surface_detail: false,
             ssgi: false,
             // Off in every preset: an experiment of our own [design, #6151; the fork owner's
             // decision, 2026-12-12].
@@ -551,6 +561,7 @@ impl Graphics {
             "physical-pbr" => &mut self.physical_pbr,
             "subsurface-scattering" => &mut self.subsurface_scattering,
             "face-normals" => &mut self.face_normals,
+            "surface-detail" => &mut self.surface_detail,
             "ssgi" => &mut self.ssgi,
             crate::surface_buffer::reflect::KEY => &mut self.screen_space_reflections,
             AUTHORED_MATERIALS_KEY => &mut self.authored_materials,
@@ -659,6 +670,7 @@ impl Graphics {
             (self.face_normals, "light that follows the face"),
             (self.ssgi, "screen-space global illumination"),
             (self.screen_space_reflections, "screen-space reflections on authored materials"),
+            (self.surface_detail, "fine surface detail"),
             (self.distant_lights, "distant lights"),
             (self.rt_bounce_light, "ray-traced bounce light"),
             (self.rt_bounce_light && self.rt_bounce_outdoors, "ray-traced bounce light outdoors"),
@@ -2777,6 +2789,17 @@ mod tests {
         assert_eq!(on.describe(), "light glow, light that follows the face");
         let mut g = Graphics::preset(Preset::Vanilla);
         *g.switch("face-normals").expect("settings key") = true;
+        assert_eq!(g, on);
+    }
+
+    #[test]
+    fn the_fine_surface_detail_is_off_in_both_looks_and_has_its_own_key() {
+        assert!(!Graphics::preset(Preset::Vanilla).surface_detail && !Graphics::preset(Preset::Enhanced).surface_detail);
+        let on = Graphics::only(&["surface-detail".into()]).expect("surface-detail");
+        assert!(on.surface_detail);
+        assert_eq!(on.describe(), "light glow, fine surface detail");
+        let mut g = Graphics::preset(Preset::Vanilla);
+        *g.switch("surface-detail").expect("settings key") = true;
         assert_eq!(g, on);
     }
 
