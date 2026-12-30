@@ -3249,7 +3249,7 @@ impl Plugin for PlayerBodyPlugin {
             .add_systems(PostUpdate, follow_script_nodes.after(crate::nif_mirror::MirrorSystems).before(bevy::transform::TransformSystems::Propagate))
             .add_systems(PostUpdate, near_shade_casters.after(bevy::light::SimulationLightSystems::CheckLightVisibility))
             .add_systems(PostUpdate, sequence_pose_aid::observe.after(bevy::transform::TransformSystems::Propagate))
-            .add_systems(PostUpdate, (crate::steady_view::steady_arms, crate::steady_view::tell_rests).chain().after(bevy::transform::TransformSystems::Propagate))
+            .add_systems(PostUpdate, (crate::steady_view::steady_rigs, crate::steady_view::tell_rests).chain().after(bevy::transform::TransformSystems::Propagate))
             .add_systems(Last, report);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(ExtractSchedule, extract_arms_shade);

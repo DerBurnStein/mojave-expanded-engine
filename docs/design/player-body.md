@@ -284,6 +284,13 @@ itself turns exactly as the mouse says.
   subtracted the eye (engine/vendor/README.md, bevy_pbr, "Place rests"). The world places
   stay as they are for everything that reads one: the muzzle, casings, lights, the shade
   light's shadow map.
+- The skeletons of actors within 1,024 units of the camera, the player's own body among
+  them, are composed again in the same way, from the actor's root, where they stand 64 cells
+  (262,144 units) or more from the origin on either axis [design]. In a conversation, which
+  zooms in on the face, a speaker's trembled by 0.9 to 1.2 px at (590000, 720000) and by 0.1 px
+  near the origin [observed: the same made-up map, 1080 lines]. The root itself keeps its
+  world place, so a walking actor still moves in steps of 0.06 units there. Nearer the
+  origin nothing is written and actors are drawn as they were.
 - Bob: a dip at each footfall and one sideways swing a stride, at the phase of the
   movement clips (the footstep keys), growing with the ground speed to a run's
   (300 units/s): 0.9 units down, 0.6 across, 1.2° of tilt. Sneaking 60 %, down the sights
