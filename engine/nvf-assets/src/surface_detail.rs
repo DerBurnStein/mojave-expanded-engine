@@ -181,6 +181,13 @@ impl DetailTable {
         SurfaceDetail::new(crate::picture_size::picture_size(mesh)?, kinds)
     }
 
+    /// The number of the shared picture (from 1, 0 none) for the whole of the surface whose
+    /// diffuse texture resolved to `key`: for the ground, whose textures lie side by side in one
+    /// material (nvforever terrain.rs), and whose rectangles are not looked at.
+    pub fn kind_of(&self, key: &str) -> u32 {
+        self.surfaces.get(&fold(key)).map_or(0, |kinds| u32::from(kinds.whole.layer))
+    }
+
     /// Read the three kinds of files through `read`. The notes say what was left out and why;
     /// an error means there is nothing to draw.
     pub fn read(read: impl Fn(&str) -> Option<Vec<u8>>) -> Result<(Self, Vec<String>), String> {
@@ -484,6 +491,11 @@ pub fn table() -> Option<&'static DetailTable> {
     TABLE.get()
 }
 
+/// The definition of the layer on the ground (nvforever terrain.wesl): on the fragment stage,
+/// which reads the pictures, and on the vertex stage, which hands it the way from the eye
+/// (`bevy_pbr`'s `forward_io.wesl`, `mesh.wesl`).
+pub const GROUND_DETAIL_DEF: &str = "NVF_GROUND_DETAIL";
+
 /// Whether this run draws the layer.
 pub fn enabled() -> bool {
     TABLE.get().is_some()
@@ -634,6 +646,13 @@ pub(crate) mod tests {
         let b = t.for_surface("textures\\walls\\b.dds", &board()).unwrap();
         assert_eq!(slot_at(&b, Vec2::new(-3.2, 7.5)), (2, true));
         assert!(t.for_surface("textures\\walls\\other.dds", &board()).is_none());
+    }
+
+    #[test]
+    fn a_ground_texture_has_the_kind_of_its_whole_picture() {
+        let (t, _) = table("textures\\landscape\\a.dds\twood; stone 0 0 0.5 0.5\nb.dds\tglass; wood 0 0 0.5 0.5\n");
+        assert_eq!(t.kind_of("Textures/Landscape/A.dds"), 2);
+        assert_eq!((t.kind_of("b.dds"), t.kind_of("c.dds")), (0, 0), "a kind without a picture, and a texture that is not in the list");
     }
 
     #[test]

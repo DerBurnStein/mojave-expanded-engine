@@ -7662,13 +7662,23 @@ metal, asphalt) of half a metre to a metre lies over it close to the camera and 
   rectangles of other kinds on it (a wall's wooden trim). Not in the list, or of a kind without a
   picture: nothing. The files and their format are in `surface_detail.rs`'s module notes; none
   come with the engine, so without a mod that brings them the row does nothing and the log says so.
+- **The ground** (nvforever terrain.rs, terrain.wesl) has the layer where its textures are folded
+  into one draw. The base's and the six layers' kinds stand in free bits of a number the material
+  already has (`counts.z`, bits 4 to 31). The pictures lie from above by the place in the world,
+  told from the eye (the vertex stage's `from_eye`, `NVF_GROUND_DETAIL` on both stages), so the
+  grain runs on through the borders of quadrants and cells. Textures of one kind share one read:
+  usually one a pixel, one more for each further kind that is seen there. A quadrant without
+  painted layers whose base has a kind takes the folded material too, so that the grain does not
+  end at its edge. Without it: layers drawn on their own over the folded ones, the distant
+  landscape, the colour bake, and the ground's surface that the mesh terrain blend carries up a
+  model's foot.
 - **Never on** unlit, blended or refracting shapes, skin, hair, eyes, skinned shapes, windows
   with an environment map, object LOD, particles, the first-person arms and the Pip-Boy.
 - **Off** (the default): no file is read, no material carries a kind, no pipeline has
   `NVF_SURFACE_DETAIL`, and the view layouts are as they were. The bindings (62 to 64,
   engine/vendor/README.md) hang on the run's state, fixed before the renderer is built, not on a
   key bit; so the row takes effect at the next start.
-- **Limits.** The landscape's own layers have none (terrain.wesl). A shape whose texture is
+- **Limits.** On a steep slope the ground's picture is stretched, as its own pictures are. A shape whose texture is
   swapped while the game runs keeps the kind it was loaded with. One size holds for a whole
   shape, so parts of it whose picture is laid out larger or smaller have a coarser or finer grain.
   The shared picture does not follow a height map's shift. Its cost and look in the game are

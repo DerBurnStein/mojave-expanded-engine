@@ -2504,7 +2504,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
   every one of them, is laid over it up to 6 m from the camera and fades out by 12 m. It moves
   neither the mean colour nor the mean shine. A mod brings the pictures and the list of surfaces
   (`textures\pbr\detail\`); without one the row does nothing and the log says why. Not on
-  people, glass, signs, the ground's own layers or what is held in the first person.
+  people, glass, signs or what is held in the first person.
   Read at the start. Off by default and in every preset.
 - Command-line switches: `--graphics-only`
 - More: docs/design/graphics-enhanced.md §3.30

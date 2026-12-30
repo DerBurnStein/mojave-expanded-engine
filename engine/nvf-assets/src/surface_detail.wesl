@@ -1,6 +1,7 @@
 // Surface detail (surface_detail.rs) [design]: a fine picture shared by all surfaces of one
 // kind (stone, wood, ...), laid out in metres over a shape's own pictures and faded out some
-// metres from the camera. Read only by nif_material.wesl's main pass with NVF_SURFACE_DETAIL.
+// metres from the camera. Read only by nif_material.wesl's main pass with NVF_SURFACE_DETAIL and
+// by the ground's (nvforever terrain.wesl) with NVF_GROUND_DETAIL.
 
 @if(NVF_SURFACE_PLACE) import nvf_assets::surface_place::{PlaceFootprint, place_rest, place_along, place_down};
 
@@ -121,8 +122,8 @@ fn detail_surface(a: vec4<f32>, b: vec4<f32>, uv: vec2<f32>, footprint: DetailFo
 // The turn of the picture on a surface laid by place: cosine 4/5, sine 3/5. A turned picture
 // that repeats in the world must repeat along the world's axes too, or the camera's place could
 // not be taken less whole pictures; with this turn it does after five.
-@if(NVF_SURFACE_PLACE) const PLACE_TURN: vec2<f32> = vec2(0.8, 0.6);
-@if(NVF_SURFACE_PLACE) const PLACE_PICTURES: f32 = 5.0;
+@if(NVF_SURFACE_PLACE || NVF_GROUND_DETAIL) const PLACE_TURN: vec2<f32> = vec2(0.8, 0.6);
+@if(NVF_SURFACE_PLACE || NVF_GROUND_DETAIL) const PLACE_PICTURES: f32 = 5.0;
 
 // The layer on a surface laid by place (surface_place.wesl): by the same place, so that the
 // grain runs on through a joint as the surface does, and under the borders of its patches.
@@ -160,5 +161,50 @@ fn detail_surface_by_place(a: vec4<f32>, b: vec4<f32>, uv: vec2<f32>, shares: ve
     out.colour = max(1.0 + d.x * layer.strength.y * strength, 0.0);
     out.normal = normalize(normal + tilt * layer.strength.z * strength);
     out.roughness = clamp(roughness - 0.5 * d.y * layer.strength.w * strength, 0.0, 1.0);
+    return out;
+}
+
+// The layer on the ground, from above and by the place in the world, so that it runs on through
+// the borders of its pieces. `kinds` holds the kind of each of the ground's seven textures, four
+// bits each (0 none), `shares` how much of each is seen here; one read for each kind that is seen.
+@if(NVF_GROUND_DETAIL)
+fn detail_ground(kinds: u32, shares: array<f32, 7>, eye: vec2<f32>, from_eye: vec2<f32>, p_dx: vec2<f32>, p_dy: vec2<f32>, fade: f32, mip_scale: f32, normal: vec3<f32>, roughness: f32) -> DetailSurface {
+    // Textures of one kind are one: the same grain runs on where they mix.
+    var held = array<f32, 16>();
+    for (var j = 0u; j < 7u; j += 1u) {
+        held[(kinds >> (4u * j)) & 15u] += shares[j];
+    }
+    held[0] = 0.0;
+    // The turned picture's two directions, east and south.
+    let u = vec2(PLACE_TURN.x, -PLACE_TURN.y);
+    let v = vec2(PLACE_TURN.y, PLACE_TURN.x);
+    var colour = 0.0;
+    var smoother = 0.0;
+    var tilt = vec2(0.0);
+    for (var j = 0u; j < 7u; j += 1u) {
+        let kind = (kinds >> (4u * j)) & 15u;
+        let share = held[kind];
+        if share <= 0.0 {
+            continue;
+        }
+        held[kind] = 0.0;
+        let layer = detail.layers[kind - 1u];
+        // Whole units: the camera's place less whole pictures is then exact in 32 bits
+        // (surface_place.wesl `place_rest`).
+        let size = max(round(1.0 / layer.strength.x), 1.0);
+        let whole = PLACE_PICTURES * size;
+        let at = (eye - whole * floor(eye / whole) + from_eye) / size;
+        let dx = p_dx * (mip_scale / size);
+        let dy = p_dy * (mip_scale / size);
+        let texel = textureSampleGrad(detail_pictures, detail_sampler, vec2(dot(u, at), dot(v, at)), kind - 1u, vec2(dot(u, dx), dot(v, dx)), vec2(dot(u, dy), dot(v, dy)));
+        let t = (texel * 255.0 - 128.0) / 127.0;
+        colour += share * t.r * layer.strength.y;
+        smoother += share * t.b * layer.strength.w;
+        tilt += share * (u * t.a + v * t.g) * layer.strength.z;
+    }
+    var out: DetailSurface;
+    out.colour = max(1.0 + colour * fade, 0.0);
+    out.normal = normalize(normal + vec3(tilt.x, 0.0, tilt.y) * fade);
+    out.roughness = clamp(roughness - 0.5 * smoother * fade, 0.0, 1.0);
     return out;
 }

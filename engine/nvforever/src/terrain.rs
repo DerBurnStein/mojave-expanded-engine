@@ -370,6 +370,8 @@ pub struct TerrainLayers {
     /// Bit `k` (`0..6`) set when layer `k`'s normal map is a two-component format
     /// (`Bc5RgUnorm` or `Rg8Unorm`), packed into `counts.y` at [`TWO_COMP_NORMAL_BITS_SHIFT`].
     pub two_comp_normals: u32,
+    /// The fine pictures of the textures here ([`detail_kinds`]); 0 in a run without them.
+    pub detail_kinds: u32,
     #[texture(51)]
     pub diffuse0: Option<Handle<Image>>,
     #[texture(52)]
@@ -494,8 +496,9 @@ impl TerrainLayers {
 
 /// What terrain.wesl reads of a [`TerrainLayers`]: `counts` x the layer count, y a bit for
 /// each layer that has a normal map (bits 0 to 5) and, from bit [`HEIGHT_BITS_SHIFT`], a bit
-/// for each layer that has a height map ([`TerrainLayers::height_bits`]), z 1 when it has
-/// the burn map, w the feature bits ([`FEATURE_HEIGHT_BLEND`], [`FEATURE_ANTI_TILING`],
+/// for each layer that has a height map ([`TerrainLayers::height_bits`]), z bit 0 when it
+/// has the burn map and from bit [`DETAIL_KINDS_SHIFT`] the fine pictures' kinds
+/// ([`TerrainLayers::detail_kinds`]), w the feature bits ([`FEATURE_HEIGHT_BLEND`], [`FEATURE_ANTI_TILING`],
 /// [`FEATURE_PARALLAX`]); `tile` x [`TerrainLayers::tile`], y
 /// [`TerrainLayers::texture_repeat`]; `height` the start-up (depth, gain, source ID: global 0
 /// / local 1, reserved) [design, #2550]; `parallax` the march's scale
@@ -523,6 +526,17 @@ pub struct TerrainLayersUniform {
 
 /// Where the height-map bits start in `counts.y` ([`TerrainLayersUniform`]).
 pub const HEIGHT_BITS_SHIFT: u32 = 8;
+
+/// Where the fine pictures' kinds start in `counts.z` ([`TerrainLayersUniform`]): seven of four
+/// bits, up to the last.
+pub const DETAIL_KINDS_SHIFT: u32 = 4;
+
+/// The kinds of fine picture ([`nvf_assets::surface_detail`], numbered from 1, 0 none) of a
+/// base and of its folded layers in their order, as [`TerrainLayers::detail_kinds`] holds them:
+/// four bits each, the base's lowest.
+fn detail_kinds(base: u32, layers: impl Iterator<Item = u32>) -> u32 {
+    std::iter::once(base).chain(layers.take(FOLDED_LAYERS)).enumerate().fold(0, |all, (i, kind)| all | (kind & 15) << (4 * i))
+}
 
 /// Where the per-layer two-component normal-map bits start in `counts.y` ([`TerrainLayersUniform`]).
 pub const TWO_COMP_NORMAL_BITS_SHIFT: u32 = 16;
@@ -758,7 +772,7 @@ impl From<&TerrainLayers> for TerrainLayersUniform {
         let parallax = Vec4::new(l.parallax_scale() * grow, PARALLAX_LAYERS * grow, PARALLAX_FADE.0, PARALLAX_FADE.1);
         let d = l.layer_depths().map(|d| d * k);
         TerrainLayersUniform {
-            counts: UVec4::new(l.count.min(most as u32), bits, u32::from(l.burn.is_some()), features),
+            counts: UVec4::new(l.count.min(most as u32), bits, u32::from(l.burn.is_some()) | l.detail_kinds << DETAIL_KINDS_SHIFT, features),
             tile: Vec4::new(l.tile.max(0.0), repeat, l.parallax_contrast.strength(), 0.0),
             height: height_blend_params().uniform(),
             parallax,
@@ -817,6 +831,20 @@ fn parallax_def(descriptor: &mut RenderPipelineDescriptor, key: TerrainLayersKey
     }
 }
 
+/// The fine pictures' definition ([`nvf_assets::surface_detail::GROUND_DETAIL_DEF`]) on the
+/// ground's main pass, never on a bake copy. Only in a run with the layer (`on`): no other has
+/// its bindings in the view's layout.
+fn ground_detail_def(descriptor: &mut RenderPipelineDescriptor, key: TerrainLayersKey, on: bool) {
+    use bevy::shader::ShaderDefVal;
+    if !on || key.surface_bake || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        return;
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.push(nvf_assets::surface_detail::GROUND_DETAIL_DEF.into());
+        descriptor.vertex.shader_defs.push(nvf_assets::surface_detail::GROUND_DETAIL_DEF.into());
+    }
+}
+
 impl MaterialExtension for TerrainLayers {
     fn fragment_shader() -> ShaderRef {
         SHADER.into()
@@ -837,6 +865,7 @@ impl MaterialExtension for TerrainLayers {
         nvf_assets::depth_equal(descriptor, key.mesh_key);
         height_blend_def(descriptor, key.bind_group_data);
         parallax_def(descriptor, key.bind_group_data);
+        ground_detail_def(descriptor, key.bind_group_data, nvf_assets::surface_detail::enabled());
         if key.bind_group_data.anti_tiling {
             nvf_assets::terrain_sampling::anti_tiling_defs(descriptor, false);
         }
@@ -1603,13 +1632,23 @@ impl TerrainCtx<'_, '_, '_> {
         h
     }
 
+    /// The kind of fine picture ([`nvf_assets::surface_detail`]) of the ground texture `tex`;
+    /// 0 for none, and always in a run without the layer.
+    fn detail_kind(&self, tex: &str) -> u32 {
+        nvf_assets::surface_detail::table().map_or(0, |table| table.kind_of(&nvf_assets::texture::resolved_path(tex, |p| self.assets.data.vfs.exists(p))))
+    }
+
     /// Whether a quadrant of the base `tex` alone, without painted layers, is drawn by the
     /// folded material with no layers, so it can march over the base's height (#3846): the base
     /// has an authored height map, or no set and a diffuse of the layout whose alpha may be one
     /// (BC3, whatever the switch and the alpha, so the draws do not change with them). The
     /// game's own ground (DXT1, no sets) never: it keeps the separate landscape material. Told
-    /// once a texture and run.
+    /// once a texture and run. A base with a fine picture ([`Self::detail_kind`]) is drawn by
+    /// the folded material too: only that one has it, and it must not end at a quadrant's edge.
     fn base_may_march(&mut self, tex: Option<&str>) -> bool {
+        if tex.is_some_and(|tex| self.detail_kind(tex) != 0) {
+            return true;
+        }
         let Some(tex) = tex.filter(|_| nvf_assets::authored::enabled()) else { return false };
         if let Some(&known) = self.tm.cache.base_marches.get(tex) {
             return known;
@@ -1696,8 +1735,9 @@ impl TerrainCtx<'_, '_, '_> {
         let parallax = parallax_wanted(self.tm.graphics.as_deref());
         let parallax_depth = self.tm.parallax_depth.as_deref().copied().unwrap_or_default();
         let parallax_contrast = self.tm.parallax_contrast.as_deref().copied().unwrap_or_default();
+        let detail_kinds = detail_kinds(tex.as_deref().map_or(0, |t| self.detail_kind(t)), layers.iter().map(|l| self.detail_kind(l)));
         let extension = TerrainLayers {
-            count: layers.len() as u32, tile, height_blend, anti_tiling, texture_repeat, parallax, parallax_depths, base_depth, parallax_depth, parallax_contrast, alpha_heights, two_comp_normals,
+            detail_kinds, count: layers.len() as u32, tile, height_blend, anti_tiling, texture_repeat, parallax, parallax_depths, base_depth, parallax_depth, parallax_contrast, alpha_heights, two_comp_normals,
             diffuse0, normal0, diffuse1, normal1, diffuse2, normal2, diffuse3, normal3, diffuse4, normal4, diffuse5, normal5, burn,
             height0, height1, height2, height3, height4, height5, height_base, ..default()
         };
@@ -2966,6 +3006,46 @@ mod tests {
         assert_eq!(TerrainLayersUniform::from(&TerrainLayers { count: 9, ..default() }).counts.x, FOLDED_LAYERS_WITH_UV as u32);
         let six = TerrainLayersUniform::from(&TerrainLayers { count: 9, tile: 256.0, normal5: Some(image), ..default() });
         assert_eq!((six.counts, six.tile.x), (UVec4::new(FOLDED_LAYERS as u32, 1 << 5, 0, 0), 256.0));
+    }
+
+    /// The fine pictures' kinds lie beside the burn map's bit: without them the number is what
+    /// it was before there were any, and the shader looks at the burn map's bit alone.
+    #[test]
+    fn the_fine_pictures_kinds_leave_the_burn_maps_bit_alone() {
+        let z = |l: &TerrainLayers| TerrainLayersUniform::from(l).counts.z;
+        let burn = Some(Handle::<Image>::default());
+        assert_eq!((z(&TerrainLayers { count: 2, ..default() }), z(&TerrainLayers { count: 2, burn: burn.clone(), ..default() })), (0, 1));
+        let kinds = detail_kinds(3, [0, 7, 15].into_iter());
+        for (burn, bit) in [(None, 0), (burn, 1)] {
+            let layers = TerrainLayers { count: 3, burn, detail_kinds: kinds, ..default() };
+            assert_eq!(z(&layers) & 1, bit);
+            // As terrain.wesl and surface_detail.wesl `detail_ground` read them back.
+            assert_eq!([0u32, 1, 2, 3, 4, 5, 6].map(|j| (z(&layers) >> 4) >> (4 * j) & 15), [3, 0, 7, 15, 0, 0, 0]);
+            assert_eq!(TerrainLayersUniform::from(&layers).counts.truncate().truncate(), TerrainLayersUniform::from(&TerrainLayers { detail_kinds: 0, ..layers.clone() }).counts.truncate().truncate());
+        }
+        // Seven kinds fill the number to its last bit; an eighth has no place.
+        assert_eq!(detail_kinds(15, std::iter::repeat_n(15, 9)) << DETAIL_KINDS_SHIFT, !15);
+        let terrain = include_str!("terrain.wesl");
+        assert!(terrain.contains("    if (counts.z & 1u) != 0u {"), "terrain.wesl: the burn map's bit");
+        assert_eq!(terrain.matches("counts.z >> 4u").count(), 2, "terrain.wesl: DETAIL_KINDS_SHIFT");
+    }
+
+    #[test]
+    fn the_fine_pictures_are_the_main_passes_on_both_stages_and_only_in_a_run_with_them() {
+        let key = |surface_bake| TerrainLayersKey { height_blend: false, anti_tiling: false, surface_bake, parallax: false };
+        let defs = |prepass: bool, surface_bake: bool, on: bool| {
+            let mut d = RenderPipelineDescriptor { fragment: Some(default()), ..default() };
+            if prepass {
+                d.vertex.shader_defs.push("PREPASS_PIPELINE".into());
+            }
+            ground_detail_def(&mut d, key(surface_bake), on);
+            let has = |defs: &[bevy::shader::ShaderDefVal]| defs.contains(&nvf_assets::surface_detail::GROUND_DETAIL_DEF.into());
+            (has(&d.vertex.shader_defs), has(&d.fragment.unwrap().shader_defs))
+        };
+        assert_eq!(defs(false, false, true), (true, true));
+        assert_eq!(defs(false, false, false), (false, false), "off: the pipeline there always was");
+        assert_eq!(defs(true, false, true), (false, false), "the prepass and the shadows draw the same depth either way");
+        assert_eq!(defs(false, true, true), (false, false), "a bake copy keeps the plain colour");
     }
 
     // CPU mirror of terrain_weights.wesl, line for line (its constants are checked against
