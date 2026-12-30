@@ -39,8 +39,8 @@ use std::sync::OnceLock;
 use bevy::asset::uuid_handle;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    BufferInitDescriptor, BufferUsages, Extent3d, FilterMode, MipmapFilterMode, AddressMode, SamplerDescriptor, ShaderType, TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
-    TextureViewDimension, WgpuFeatures,
+    BufferInitDescriptor, BufferUsages, Extent3d, FilterMode, MipmapFilterMode, AddressMode, Sampler, SamplerDescriptor, ShaderType, TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
+    TextureView, TextureViewDimension, WgpuFeatures,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::{RenderApp, RenderStartup};
@@ -196,7 +196,7 @@ impl DetailTable {
             files.push(read(&format!("{FOLDER}{}", layer.file)).ok_or_else(|| format!("no {FOLDER}{}", layer.file))?);
         }
         let named: Vec<(&str, &[u8])> = layers.iter().map(|l| l.file.as_str()).zip(files.iter().map(Vec::as_slice)).collect();
-        let pictures = Pictures::from_files(&named, &mut notes)?;
+        let pictures = Pictures::from_files(&named, &mut |name, rgba| note_mean(name, rgba, &mut notes))?;
         Ok((Self { layers, surfaces, pictures }, notes))
     }
 
@@ -216,12 +216,12 @@ impl DetailTable {
 }
 
 /// Texture keys as they are compared: lower case, backslashes.
-fn fold(key: &str) -> String {
+pub(crate) fn fold(key: &str) -> String {
     key.trim().to_ascii_lowercase().replace('/', "\\")
 }
 
 /// The lines of a list with their numbers: neither empty ones nor comments (`#`).
-fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+pub(crate) fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.lines().enumerate().map(|(i, l)| (i + 1, l.trim_start_matches('\u{feff}').trim())).filter(|(_, l)| !l.is_empty() && !l.starts_with('#'))
 }
 
@@ -327,7 +327,7 @@ fn parse_kinds(spec: &str, layers: &[Layer], unserved: &mut Vec<String>) -> Resu
 /// The shared pictures as one texture of several layers, each with its whole chain of smaller
 /// copies in turn.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Pictures {
+pub(crate) struct Pictures {
     width: u32,
     height: u32,
     mips: u32,
@@ -341,7 +341,8 @@ struct Pictures {
 const MEAN_SLACK: f32 = 4.0;
 
 impl Pictures {
-    fn from_files(files: &[(&str, &[u8])], notes: &mut Vec<String>) -> Result<Self, String> {
+    /// `note` is told of a picture whose mean moves what it is laid over.
+    pub(crate) fn from_files(files: &[(&str, &[u8])], note: &mut impl FnMut(&str, &[u8])) -> Result<Self, String> {
         let mut out = Pictures::default();
         for (name, bytes) in files {
             let dds = Dds::parse(bytes).map_err(|e| format!("{name}: {e}"))?;
@@ -362,7 +363,7 @@ impl Pictures {
                 if top.len() != width as usize * height as usize * 4 {
                     return Err(format!("{name}: {} bytes for {width}x{height}", top.len()));
                 }
-                note_mean(name, &top, notes);
+                note(name, &top);
                 smaller_copies(width, height, top)
             };
             if out.layers == 0 {
@@ -376,6 +377,55 @@ impl Pictures {
         }
         Ok(out)
     }
+
+    /// The pictures on the graphics card as one array, stored values linear or sRGB. A card
+    /// without BC7 gets middle grey instead ([`Self::readable`]).
+    pub(crate) fn upload(&self, device: &RenderDevice, queue: &RenderQueue, label: &str, srgb: bool) -> TextureView {
+        let grey;
+        let pictures = if self.readable(device) {
+            self
+        } else {
+            grey = Pictures { width: 1, height: 1, mips: 1, layers: self.layers, bc7: false, data: vec![128; 4 * self.layers as usize] };
+            &grey
+        };
+        let format = if pictures.bc7 { TextureFormat::Bc7RgbaUnorm } else { TextureFormat::Rgba8Unorm };
+        let texture = device.create_texture_with_data(
+            queue,
+            &TextureDescriptor {
+                label: Some(label),
+                size: Extent3d { width: pictures.width, height: pictures.height, depth_or_array_layers: pictures.layers },
+                mip_level_count: pictures.mips,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: if srgb { format.add_srgb_suffix() } else { format },
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            TextureDataOrder::LayerMajor,
+            &pictures.data,
+        );
+        texture.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() })
+    }
+
+    /// Whether the card can read them as they are.
+    pub(crate) fn readable(&self, device: &RenderDevice) -> bool {
+        !self.bc7 || device.features().contains(WgpuFeatures::TEXTURE_COMPRESSION_BC)
+    }
+}
+
+/// The sampler of a shared picture: it repeats, between its texels and its smaller copies, and
+/// stays sharp on a surface seen at a slant.
+pub(crate) fn repeating_sampler(device: &RenderDevice, label: &str) -> Sampler {
+    device.create_sampler(&SamplerDescriptor {
+        label: Some(label),
+        address_mode_u: AddressMode::Repeat,
+        address_mode_v: AddressMode::Repeat,
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        mipmap_filter: MipmapFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..default()
+    })
 }
 
 fn note_mean(name: &str, rgba: &[u8], notes: &mut Vec<String>) {
@@ -473,28 +523,9 @@ fn make_bindings(mut commands: Commands, device: Res<RenderDevice>, queue: Res<R
     let Some(table) = table() else { return };
     // Every view layout has the bindings by now, so a device without BC7 gets pictures that
     // change nothing.
-    let neutral = Pictures { width: 1, height: 1, mips: 1, layers: table.pictures.layers, bc7: false, data: vec![128; 4 * table.pictures.layers as usize] };
-    let pictures = if table.pictures.bc7 && !device.features().contains(WgpuFeatures::TEXTURE_COMPRESSION_BC) {
+    if !table.pictures.readable(&device) {
         warn!("surface detail: the graphics card reads no BC7 pictures, so nothing is added");
-        &neutral
-    } else {
-        &table.pictures
-    };
-    let texture = device.create_texture_with_data(
-        &queue,
-        &TextureDescriptor {
-            label: Some("nvf surface detail"),
-            size: Extent3d { width: pictures.width, height: pictures.height, depth_or_array_layers: pictures.layers },
-            mip_level_count: pictures.mips,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: if pictures.bc7 { TextureFormat::Bc7RgbaUnorm } else { TextureFormat::Rgba8Unorm },
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-            view_formats: &[],
-        },
-        TextureDataOrder::LayerMajor,
-        &pictures.data,
-    );
+    }
     let mut bytes = bevy::render::render_resource::encase::UniformBuffer::new(Vec::<u8>::new());
     if let Err(e) = bytes.write(&table.uniform()) {
         error!("surface detail: {e}");
@@ -502,17 +533,8 @@ fn make_bindings(mut commands: Commands, device: Res<RenderDevice>, queue: Res<R
     }
     commands.insert_resource(bevy::pbr::NvfSurfaceDetailBindings {
         uniform: device.create_buffer_with_data(&BufferInitDescriptor { label: Some("nvf surface detail"), contents: &bytes.into_inner(), usage: BufferUsages::UNIFORM }),
-        texture: texture.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() }),
-        sampler: device.create_sampler(&SamplerDescriptor {
-            label: Some("nvf surface detail"),
-            address_mode_u: AddressMode::Repeat,
-            address_mode_v: AddressMode::Repeat,
-            mag_filter: FilterMode::Linear,
-            min_filter: FilterMode::Linear,
-            mipmap_filter: MipmapFilterMode::Linear,
-            anisotropy_clamp: 8,
-            ..default()
-        }),
+        texture: table.pictures.upload(&device, &queue, "nvf surface detail", false),
+        sampler: repeating_sampler(&device, "nvf surface detail"),
     });
 }
 
@@ -685,18 +707,18 @@ pub(crate) mod tests {
     fn the_pictures_become_one_texture_and_keep_their_mean() {
         let mut notes = Vec::new();
         let (a, b) = (dds(8, checks), dds(8, |_, _| [128; 4]));
-        let p = Pictures::from_files(&[("a", &a), ("b", &b)], &mut notes).unwrap();
+        let p = Pictures::from_files(&[("a", &a), ("b", &b)], &mut |n, t| note_mean(n, t, &mut notes)).unwrap();
         assert_eq!((p.width, p.height, p.mips, p.layers, p.bc7), (8, 8, 4, 2, false));
         let one = (64 + 16 + 4 + 1) * 4;
         assert_eq!(p.data.len(), 2 * one);
         assert_eq!(p.data[one - 4..one], [128; 4], "the smallest copy of a zero-mean picture changes nothing");
         assert_eq!(notes, Vec::<String>::new());
         let small = dds(4, checks);
-        assert!(Pictures::from_files(&[("a", &a), ("small", &small)], &mut notes).is_err());
+        assert!(Pictures::from_files(&[("a", &a), ("small", &small)], &mut |n, t| note_mean(n, t, &mut notes)).is_err());
         let dark = dds(8, |_, _| [90, 128, 128, 128]);
-        Pictures::from_files(&[("dark", &dark)], &mut notes).unwrap();
+        Pictures::from_files(&[("dark", &dark)], &mut |n, t| note_mean(n, t, &mut notes)).unwrap();
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(Pictures::from_files(&[("broken", b"DDS no")], &mut notes).is_err());
+        assert!(Pictures::from_files(&[("broken", b"DDS no")], &mut |n, t| note_mean(n, t, &mut notes)).is_err());
     }
 
     #[test]

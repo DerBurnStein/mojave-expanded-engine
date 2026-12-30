@@ -341,6 +341,50 @@ pub fn nvf_surface_detail_layout_entries(on: bool) -> Vec<(u32, BindGroupLayoutE
     ]
 }
 
+/// NVForever surfaces by place (2026-12-30, engine/vendor/README.md): the shared repeating
+/// pictures of nvf-assets `surface_place.rs`, the same for every view: bindings 65 (uniform),
+/// 66 and 67 (filterable float 2D arrays: colours and reliefs) and 68 (filtering sampler); 69 is
+/// kept for a height array. As [`NvfSurfaceDetailBindings`], in every mesh view layout of a run
+/// that asked for them ([`set_nvf_surface_place`]) and in none otherwise.
+#[derive(Resource, Clone)]
+pub struct NvfSurfacePlaceBindings {
+    pub uniform: Buffer,
+    pub colours: TextureView,
+    pub reliefs: TextureView,
+    pub sampler: Sampler,
+}
+
+static NVF_SURFACE_PLACE: AtomicBool = AtomicBool::new(false);
+
+/// NVForever surfaces by place: put bindings 65-68 into the mesh view layouts of this run. To
+/// be called before the renderer is built (the layouts are made once), then not again.
+pub fn set_nvf_surface_place(on: bool) {
+    NVF_SURFACE_PLACE.store(on, Ordering::Relaxed);
+}
+
+/// NVForever surfaces by place: whether the mesh view layouts have bindings 65-68.
+pub fn nvf_surface_place() -> bool {
+    NVF_SURFACE_PLACE.load(Ordering::Relaxed)
+}
+
+/// NVForever surfaces by place: the mesh view layout's entries (binding, entry) with the
+/// bindings `on`: 65-68, else none. Fragment stage only.
+pub fn nvf_surface_place_layout_entries(on: bool) -> Vec<(u32, BindGroupLayoutEntryBuilder)> {
+    if !on {
+        return Vec::new();
+    }
+    let pictures = || {
+        texture_2d_array(TextureSampleType::Float { filterable: true })
+            .visibility(ShaderStages::FRAGMENT)
+    };
+    vec![
+        (65, uniform_buffer_sized(false, None).visibility(ShaderStages::FRAGMENT)),
+        (66, pictures()),
+        (67, pictures()),
+        (68, sampler(SamplerBindingType::Filtering).visibility(ShaderStages::FRAGMENT)),
+    ]
+}
+
 impl MeshPipelineViewLayoutKey {
     /// Builds a unique label for each layout based on the flags
     pub fn label(&self) -> String {
@@ -904,6 +948,10 @@ fn layout_entries(
     for (binding, entry) in nvf_surface_detail_layout_entries(nvf_surface_detail()) {
         entries = entries.extend_with_indices(((binding, entry),));
     }
+    // NVForever surfaces by place ([`NvfSurfacePlaceBindings`]).
+    for (binding, entry) in nvf_surface_place_layout_entries(nvf_surface_place()) {
+        entries = entries.extend_with_indices(((binding, entry),));
+    }
 
     let mut binding_array_entries = DynamicBindGroupLayoutEntries::new(ShaderStages::FRAGMENT);
     if layout_key.contains(MeshPipelineViewLayoutKey::ENVIRONMENT_MAP) {
@@ -1304,11 +1352,13 @@ pub fn prepare_mesh_view_bind_groups(
         Res<FallbackImage>,
         Res<FallbackImageZero>,
     ),
-    (globals_buffer, mut bind_group_cache, nvf_detail): (
+    (globals_buffer, mut bind_group_cache, nvf_detail, nvf_place): (
         Res<GlobalsBuffer>,
         bevy_ecs::system::Local<MeshViewBindGroupCache>,
         // NVForever surface detail.
         Option<Res<NvfSurfaceDetailBindings>>,
+        // NVForever surfaces by place.
+        Option<Res<NvfSurfacePlaceBindings>>,
     ),
     tonemapping_luts: Res<TonemappingLuts>,
     light_probes_buffer: Res<LightProbesBuffer>,
@@ -1338,6 +1388,11 @@ pub fn prepare_mesh_view_bind_groups(
     // them no view can be bound.
     let nvf_detail = nvf_detail.filter(|_| nvf_surface_detail());
     if nvf_surface_detail() && nvf_detail.is_none() {
+        return;
+    }
+    // NVForever surfaces by place: the same for bindings 65-68.
+    let nvf_place = nvf_place.filter(|_| nvf_surface_place());
+    if nvf_surface_place() && nvf_place.is_none() {
         return;
     }
 
@@ -1654,6 +1709,15 @@ pub fn prepare_mesh_view_bind_groups(
                     (62, detail.uniform.as_entire_binding()),
                     (63, &detail.texture),
                     (64, &detail.sampler),
+                ));
+            }
+            // NVForever surfaces by place: in every layout of a run that has them.
+            if let Some(place) = nvf_place.as_deref() {
+                entries = entries.extend_with_indices((
+                    (65, place.uniform.as_entire_binding()),
+                    (66, &place.colours),
+                    (67, &place.reliefs),
+                    (68, &place.sampler),
                 ));
             }
 

@@ -85,6 +85,11 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
         );
     }
 
+    // NVForever surfaces by place: the two places are subtracted before the vertex is added
+    // (`mesh_from_eye`; without a place rest its rest is 0). No skinned mesh is drawn with it.
+@if(NVF_SURFACE_PLACE && VERTEX_POSITIONS)
+    out.from_eye = (mesh_functions::mesh_from_eye(vertex_no_morph.instance_index) * vec4<f32>(vertex.position, 1.0)).xyz;
+
 @if(VERTEX_UVS_A)
     out.uv = vertex.uv;
 @if(VERTEX_UVS_B)

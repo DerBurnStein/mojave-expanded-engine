@@ -469,12 +469,12 @@ pub struct NifSurfaceBlendColour {
     pub first_person: bool,
     pub add_linear: bool,
     pub pipboy_screen: bool,
-    /// The ordinary uniform's lanes: with [`Self::detail`] the shared fine picture's numbers.
+    /// The ordinary uniform's lanes: with a shared fine picture ([`Self::shared`]) its numbers.
     pub pipboy_a: Vec4,
     pub pipboy_b: Vec4,
-    /// The source is drawn with a shared fine picture (nif_material.rs
-    /// `NifSurface::detail_drawn`).
-    pub detail: bool,
+    /// The shared pictures the source is drawn with (nif_material.rs
+    /// `NifSurface::shared_pictures`).
+    pub shared: crate::nif_material::SharedPictures,
     /// The source's landscape anti-tiling values (nif_material.rs `NifSurface::
     /// terrain_repeat`, `anti_tiling`), as the ordinary type's uniform and key carry them.
     pub terrain_repeat: f32,
@@ -566,7 +566,7 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendKey {
             lod_terrain: false,
             skin: s.skin,
             foliage: s.foliage,
-            detail: s.detail,
+            shared: s.shared,
             eye: false,
             // Hair is never blended into the landscape.
             hair: false,
@@ -715,7 +715,7 @@ impl NifSurfaceBlendColour {
             pipboy_screen: source.pipboy_screen,
             pipboy_a,
             pipboy_b,
-            detail: source.detail_drawn().is_some(),
+            shared: source.shared_pictures(),
             terrain_repeat: source.terrain_repeat,
             anti_tiling: source.anti_tiling,
             metal_gain: source.metal_gain,

@@ -1038,6 +1038,18 @@ before. Why vendored: the view layout has no extension point, and the material's
 pinned (nif_material.rs `ordinary_surface_gpu_interface_matches_main`); no key bit, since
 `MeshPipelineKey` has one left and the state is one for a whole run.
 
+A third, each part marked `NVForever surfaces by place`, for nvf-assets' `surface_place`
+(docs/design/graphics-enhanced.md §3.31):
+
+- `src/render/mesh_view_bindings.rs`: as the surface detail above, the resource
+  `NvfSurfacePlaceBindings` (a uniform buffer, two 2D array textures, a sampler), the switch
+  `set_nvf_surface_place` and bindings 65-68; 69 is kept free for a height array.
+- `src/render/forward_io.wesl` and `mesh.wesl`: under the shader definition `NVF_SURFACE_PLACE`,
+  which nif_material.rs gives the pipelines of such surfaces in such a run, the vertex stage hands
+  over `from_eye` (location 8): the surface's place from the eye, both places subtracted before
+  the vertex is added (`mesh_from_eye`). `world_position` steps by 0.06 units at 700,000 units,
+  more than a texel of a fine picture. Without the definition the shaders are the same text.
+
 The thin surface buffer, slices S1 and S2 (#6151; docs/design/graphics-enhanced.md §3.28), each
 part marked `NVForever surface buffer` [design]; it takes no view binding and no texture of the
 budget:

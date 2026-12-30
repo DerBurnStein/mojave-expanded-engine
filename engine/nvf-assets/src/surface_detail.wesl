@@ -2,6 +2,8 @@
 // kind (stone, wood, ...), laid out in metres over a shape's own pictures and faded out some
 // metres from the camera. Read only by nif_material.wesl's main pass with NVF_SURFACE_DETAIL.
 
+@if(NVF_SURFACE_PLACE) import nvf_assets::surface_place::{PlaceFootprint, place_rest, place_along, place_down};
+
 // surface_detail.rs `MAX_LAYERS`.
 const LAYERS: u32 = 15u;
 // surface_detail.rs `MAX_REGIONS`, `REGION_STEPS`.
@@ -113,5 +115,50 @@ fn detail_surface(a: vec4<f32>, b: vec4<f32>, uv: vec2<f32>, footprint: DetailFo
     out.colour = max(1.0 + d.r * layer.strength.y * share, 0.0);
     out.normal = normalize(normal + along_dir * tilt.x + down_dir * tilt.y);
     out.roughness = clamp(roughness - 0.5 * d.b * layer.strength.w * share, 0.0, 1.0);
+    return out;
+}
+
+// The turn of the picture on a surface laid by place: cosine 4/5, sine 3/5. A turned picture
+// that repeats in the world must repeat along the world's axes too, or the camera's place could
+// not be taken less whole pictures; with this turn it does after five.
+@if(NVF_SURFACE_PLACE) const PLACE_TURN: vec2<f32> = vec2(0.8, 0.6);
+@if(NVF_SURFACE_PLACE) const PLACE_PICTURES: f32 = 5.0;
+
+// The layer on a surface laid by place (surface_place.wesl): by the same place, so that the
+// grain runs on through a joint as the surface does, and under the borders of its patches.
+// `shares` are the surface's sides. The kind is still that of the shape's own picture at `uv`.
+@if(NVF_SURFACE_PLACE)
+fn detail_surface_by_place(a: vec4<f32>, b: vec4<f32>, uv: vec2<f32>, shares: vec3<f32>, eye: vec3<f32>, from_eye: vec3<f32>, footprint: PlaceFootprint, fade: f32, mip_scale: f32, normal: vec3<f32>, roughness: f32) -> DetailSurface {
+    let slot = detail_slot(a, b, uv) & 15u;
+    if slot == 0u {
+        return DetailSurface(1.0, normal, roughness);
+    }
+    let index = min(slot - 1u, LAYERS - 1u);
+    let layer = detail.layers[index];
+    // Whole units, for `place_rest`.
+    let size = max(round(1.0 / layer.strength.x), 1.0);
+    let at = (place_rest(eye, PLACE_PICTURES * size) + from_eye) / size;
+    let dx = footprint.dx * (mip_scale / size);
+    let dy = footprint.dy * (mip_scale / size);
+    var d = vec2(0.0);
+    var tilt = vec3(0.0);
+    for (var side = 0u; side < 3u; side += 1u) {
+        let share = shares[side];
+        if share <= 0.0 {
+            continue;
+        }
+        // The turned picture's two directions in the world.
+        let u = place_along(side) * PLACE_TURN.x - place_down(side) * PLACE_TURN.y;
+        let v = place_along(side) * PLACE_TURN.y + place_down(side) * PLACE_TURN.x;
+        let texel = textureSampleGrad(detail_pictures, detail_sampler, vec2(dot(u, at), dot(v, at)), index, vec2(dot(u, dx), dot(v, dx)), vec2(dot(u, dy), dot(v, dy)));
+        let t = (texel * 255.0 - 128.0) / 127.0;
+        d += share * t.rb;
+        tilt += share * (u * t.a + v * t.g);
+    }
+    let strength = fade * smoothstep(0.2, 0.35, roughness);
+    var out: DetailSurface;
+    out.colour = max(1.0 + d.x * layer.strength.y * strength, 0.0);
+    out.normal = normalize(normal + tilt * layer.strength.z * strength);
+    out.roughness = clamp(roughness - 0.5 * d.y * layer.strength.w * strength, 0.0, 1.0);
     return out;
 }
