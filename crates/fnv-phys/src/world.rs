@@ -544,6 +544,8 @@ pub struct PhysWorld {
     /// The moving bodies' poses before the last step, for drawing between steps
     /// (`crate::drawn`).
     pub(crate) before: crate::drawn::Before,
+    /// References that may have moved, for the systems that ask (`crate::stirred`).
+    pub(crate) stirred: crate::stirred::Stirred,
     /// The volumes watched for loose objects crossing them (`crate::trap_zones`).
     pub(crate) zones: crate::trap_zones::Zones,
     /// Bodies and colliders rapier disabled for state that went NaN or infinite
@@ -642,6 +644,7 @@ impl PhysWorld {
             solver_ms: [0.0; 6],
             step_cores: Default::default(),
             before: Default::default(),
+            stirred: Default::default(),
             zones: Default::default(),
             quarantined: Default::default(),
             mod_grabs: BTreeMap::new(),
@@ -1732,6 +1735,8 @@ impl PhysWorld {
         }
         self.before.forget(b);
         self.mark_dirty(DirtyBy::Transform);
+        // Put there asleep, so no step would name it (`crate::stirred`).
+        self.stirred.note(form_id);
         true
     }
 
@@ -1768,6 +1773,12 @@ impl PhysWorld {
     /// Current state of each body of a reference, in object order.
     pub fn ref_bodies(&self, form_id: u32) -> Vec<BodyState> {
         self.refs.get(&form_id).into_iter().flatten().map(|&b| body_state(&self.w.bodies[b], self.k)).collect()
+    }
+
+    /// Current state of a reference's first body: [`PhysWorld::ref_bodies`]'s first, without
+    /// a list of them all (for the passes that look at every loose item).
+    pub fn first_body(&self, form_id: u32) -> Option<BodyState> {
+        self.refs.get(&form_id)?.first().map(|&b| body_state(&self.w.bodies[b], self.k))
     }
 
     /// Whether a reference has any body (collision) here.
@@ -1840,6 +1851,7 @@ impl PhysWorld {
         // The poses the coming step starts from, for drawing between steps (`crate::drawn`):
         // read only by the drawing.
         self.keep_poses_before();
+        self.note_stirred();
         {
             let _span = tracing::info_span!("phys::rapier_step").entered();
             let began = crate::step_cores::begin();
@@ -1861,6 +1873,8 @@ impl PhysWorld {
         self.hitvol_colliders_changed = false;
         self.new_bodies.clear();
         self.struck.clear();
+        // Woken by a contact in this step (`crate::stirred`).
+        self.note_stirred();
         // The positive step consumed the old changes. Keep any marks/new bodies
         // produced by quarantine remedies for the next query registration.
         if !self.w.quarantine().is_empty() {
@@ -2237,6 +2251,7 @@ impl PhysWorld {
             solver_ms: self.solver_ms,
             step_cores: self.step_cores,
             before: self.before.clone(),
+            stirred: self.stirred.clone(),
             zones: self.zones.clone(),
             quarantined: self.quarantined.clone(),
             mod_grabs: self.mod_grabs.clone(),
