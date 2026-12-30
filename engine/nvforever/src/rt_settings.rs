@@ -481,6 +481,83 @@ fn further_from(set: Option<&str>) -> u32 {
     set.and_then(|v| v.trim().parse::<u32>().ok()).map_or(0, |n| n.min(MOST_FURTHER))
 }
 
+/// How much of a cell's own ambient light a room's cube holds under Physical lighting, 0 to 4, and how
+/// much of that cube's light stays on surfaces where the bounce light runs, 0 to 1, from when the game
+/// starts, in every build [design; for comparing pictures]. Unset they are physical_ibl.rs
+/// `INDOOR_IBL_SCALE` and the look's floor ([`LOOKS`], or its aid). On surfaces in the bounce light's
+/// volume only the two's product counts; the reflections and what is outside the volume have the first alone.
+pub(crate) const ROOM_AMBIENT: &str = "NVF_PHYSICAL_ROOM_AMBIENT";
+pub(crate) const ROOM_FLOOR: &str = "NVF_PHYSICAL_ROOM_FLOOR";
+const MOST_ROOM_AMBIENT: f32 = 4.0;
+/// Test aid: `<seconds>:<ambient>:<floor>[,...]`, both of them from that time on (the world aids'
+/// clock, as `NVF_PLAY_TEST_LOOK`), so that one start of the game compares several.
+pub(crate) const ROOM_LIGHT_AID: &str = "NVF_PLAY_TEST_ROOM_LIGHT";
+
+/// What there is of a room's own ambient light under Physical lighting now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RoomLight {
+    pub(crate) ambient: f32,
+    /// In the place of the look's floor.
+    pub(crate) floor: Option<f32>,
+}
+
+static ROOM_LIGHT: std::sync::Mutex<Option<RoomLight>> = std::sync::Mutex::new(None);
+
+pub(crate) fn room_light() -> RoomLight {
+    *ROOM_LIGHT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| {
+        let light = room_light_from(|name| std::env::var(name).ok());
+        if light != room_light_from(|_| None) {
+            info!("under Physical lighting a room has {}", light.words());
+        }
+        light
+    })
+}
+
+/// A number from 0 to `most`; none for anything else.
+fn part(text: &str, most: f32) -> Option<f32> {
+    text.trim().parse::<f32>().ok().filter(|n| (0.0..=most).contains(n))
+}
+
+fn room_light_from(var: impl Fn(&str) -> Option<String>) -> RoomLight {
+    RoomLight {
+        ambient: var(ROOM_AMBIENT).and_then(|v| part(&v, MOST_ROOM_AMBIENT)).unwrap_or(crate::physical_ibl::INDOOR_IBL_SCALE),
+        floor: var(ROOM_FLOOR).and_then(|v| part(&v, 1.0)),
+    }
+}
+
+impl RoomLight {
+    fn words(self) -> String {
+        let floor = self.floor.map_or("the look's floor".to_string(), |f| format!("a floor of {f:.3}"));
+        format!("{:.3} of the cell's ambient light, and {floor} of that beside the bounce light", self.ambient)
+    }
+}
+
+/// [`ROOM_LIGHT_AID`]'s steps still to come, the first one first.
+#[derive(Resource, Debug, PartialEq)]
+struct RoomLightSteps(Vec<(f32, RoomLight)>);
+
+fn room_light_steps(text: &str) -> Result<RoomLightSteps, String> {
+    let step = |item: &str| {
+        let mut parts = item.split(':');
+        let (Some(at), Some(ambient), Some(floor), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return None };
+        let at = at.trim().parse::<f32>().ok().filter(|t| t.is_finite())?;
+        Some((at, RoomLight { ambient: part(ambient, MOST_ROOM_AMBIENT)?, floor: Some(part(floor, 1.0)?) }))
+    };
+    let items = text.split(',').filter(|i| !i.trim().is_empty());
+    let mut steps = items.map(|i| step(i).ok_or_else(|| format!("{i:?}: expected <seconds>:<ambient 0..{MOST_ROOM_AMBIENT}>:<floor 0..1>"))).collect::<Result<Vec<_>, _>>()?;
+    steps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Ok(RoomLightSteps(steps))
+}
+
+fn step_room_light(time: nvf_play::pause::AidTime, mut steps: ResMut<RoomLightSteps>) {
+    let Some(now) = time.world_secs() else { return };
+    let due = steps.0.partition_point(|(at, _)| *at <= now);
+    if let Some((_, light)) = steps.bypass_change_detection().0.drain(..due).next_back() {
+        info!("test aid {ROOM_LIGHT_AID}: a room has {}", light.words());
+        *ROOM_LIGHT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(light);
+    }
+}
+
 /// How many times the cell's brightness a room's fog may get, set when the game starts, in every
 /// build [design; off unless set, a settings row is to come]: under Physical lighting, with the
 /// Ray-traced bounce light on, the fog of a room is as bright as the light around along the line of
@@ -780,6 +857,14 @@ pub(crate) fn add_rows(app: &mut App, group: &'static str) {
         },
     );
     app.add_systems(Update, hear_known_crash);
+    if let Ok(text) = std::env::var(ROOM_LIGHT_AID) {
+        match room_light_steps(&text) {
+            Ok(steps) => {
+                app.insert_resource(steps).add_systems(Update, step_room_light);
+            }
+            Err(why) => warn!("{ROOM_LIGHT_AID}: {why}; ignored"),
+        }
+    }
     // All four are read once at the start ([`set`], the run's [`choice`]): a change takes effect
     // at the next start, as their notes say.
     for key in [BOUNCE_KEY, OUTDOORS_KEY, LOOK_KEY, LAMP_SHADOWS_KEY] {
@@ -854,6 +939,22 @@ mod tests {
     fn further_bounces_are_none_unless_asked_for() {
         for (set, many) in [(None, 0), (Some(""), 0), (Some("0"), 0), (Some("on"), 0), (Some("-1"), 0), (Some(" 3 "), 3), (Some("99"), MOST_FURTHER)] {
             assert_eq!(further_from(set), many, "{set:?}");
+        }
+    }
+
+    #[test]
+    fn a_rooms_own_light_is_as_it_was_unless_asked_for() {
+        let own = crate::physical_ibl::INDOOR_IBL_SCALE;
+        assert_eq!(room_light_from(vars(&[])), RoomLight { ambient: own, floor: None });
+        assert_eq!(room_light_from(vars(&[(ROOM_AMBIENT, " 1.2 "), (ROOM_FLOOR, "0.5")])), RoomLight { ambient: 1.2, floor: Some(0.5) });
+        for wrong in ["", "much", "-1", "NaN", "5"] {
+            assert_eq!(room_light_from(vars(&[(ROOM_AMBIENT, wrong), (ROOM_FLOOR, wrong)])), RoomLight { ambient: own, floor: None }, "{wrong:?}");
+        }
+        let light = |ambient, floor| RoomLight { ambient, floor: Some(floor) };
+        assert_eq!(room_light_steps("6:1:1, 2.5:0.45:0.1,").unwrap().0, [(2.5, light(0.45, 0.1)), (6.0, light(1.0, 1.0))], "by their time");
+        assert!(room_light_steps("").unwrap().0.is_empty());
+        for wrong in ["1:0.5", "1:0.5:0.5:0.5", "x:0.5:0.5", "1:0.5:2", "1:9:1", "2:0.4:0.1,1"] {
+            assert!(room_light_steps(wrong).is_err(), "{wrong:?}");
         }
     }
 

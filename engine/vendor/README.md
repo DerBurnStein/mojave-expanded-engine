@@ -1001,6 +1001,11 @@ the component only where something asks for a volume, which a developer aid alon
   its first seconds of steady frames after it (`entry/lost.rs` `SHOWN_SECS`, #8069); without
   the resource the command does nothing and draws are upstream's.
 
+- `src/render/pbr_functions.wesl`: `main_pass_post_lighting_processing` gives `apply_fog` the fog of
+  `nvf_fog_at`: `view_bindings::fog` as it is, but with `NVF_LIGHTS_PHYSICAL` and `NVF_RTGI_VOLUME`
+  its colour goes through nvforever's `nvf_rtgi_fog` (a room's fog in the room's light, off unless
+  asked for).
+
 Bevy inserts no such component; without it the layouts and shader defs are upstream's, and the
 pipeline keys are the same keys numbered differently. A meshlet view must not get it.
 
@@ -1344,7 +1349,6 @@ patchers made the same text at run time, in turn, by string anchors; they are re
 | The ambient occlusion, ssao_lighting/hook.rs `hook_patched` / `physical_hook_patched` | `NVF_LIGHTS_DISPLAY` / `NVF_LIGHTS_PHYSICAL`, then its own `NVF_AMBIENT_OCCLUSION` |
 | Subsurface scattering, sss/hook.rs `hook_patched` | `NVF_LIGHTS_SSS` (where the run has it), then `NVF_SKIN_SSS`, `NVF_FOLIAGE_SSS`, `NVF_HAIR`, `NVF_OUTFIT`, `NVF_EYE_GLINT` |
 | The bounce light, rtgi_volume/hook.rs `hook_patched` / `physical_hook_patched` | `NVF_LIGHTS_DISPLAY` / `NVF_LIGHTS_PHYSICAL`, then its own `NVF_RTGI_VOLUME` |
-| A room's fog in the bounce light (`nvf_fog_at`, which gives `apply_fog` its fog; `view_bindings::fog` as it is without the defs) | `NVF_LIGHTS_PHYSICAL`, then `NVF_RTGI_VOLUME` |
 | The RT lamp shadows, rt_shadows/hook.rs `hook_patched` (their aid's hard arm) | `NVF_LIGHTS_RT_SHADOWS` (display-value only), then `NVF_RT_SHADOWS` |
 | The reflection gate, lights/reflection_gate.rs `gate_patched` | `NVF_LIGHTS_DISPLAY`: both environment blocks under `NVF_PBR_REFLECT` |
 | The reflection pairing, lights/reflection_gate.rs `physical_pair_patched` | `NVF_LIGHTS_PAIRING` (Physical lighting with the reflection cube) |

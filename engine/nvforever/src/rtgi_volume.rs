@@ -580,7 +580,8 @@ struct RtgiVolumeUniform {
     physical: Vec4,
 }
 
-/// The physical hook's constants [design], fixed once for the run: the floor, the part of the
+/// The physical hook's constants [design], fixed once for the run but for a room's own floor (rt_settings.rs
+/// `ROOM_FLOOR`, which wins and which its test aid changes as the game runs): the floor, the part of the
 /// environment cube's diffuse light kept where the volume has support, and the gain on the
 /// volume's bounce, the Bounce light look's physical column (rt_settings.rs `LOOKS`: 0.1, and the
 /// gain 1, 2 or 4) or each one's developer aid where set (`NVF_PLAY_DEBUG_RTGI_PHYSICAL_FLOOR`
@@ -589,7 +590,7 @@ struct RtgiVolumeUniform {
 /// lighting the run says them once (the entry's start asks first).
 fn physical_look() -> Vec4 {
     static LOOK: std::sync::OnceLock<Vec4> = std::sync::OnceLock::new();
-    *LOOK.get_or_init(|| {
+    let mut look = *LOOK.get_or_init(|| {
         let (p, never_darker) = (crate::rt_settings::physical(), crate::rt_settings::never_darker());
         if light_source() == nvf_rtgi::Source::Physical {
             info!("{}", crate::rt_settings::physical_line(p));
@@ -598,7 +599,9 @@ fn physical_look() -> Vec4 {
             }
         }
         physical_row(p, never_darker, crate::rt_settings::outdoor_physical())
-    })
+    });
+    look.x = crate::rt_settings::room_light().floor.unwrap_or(look.x);
+    look
 }
 
 /// [`physical_look`]'s row of the uniform.
@@ -609,8 +612,8 @@ fn physical_row(p: crate::rt_settings::PhysicalLook, never_darker: bool, outdoor
 
 /// The row of the uniform for a room's fog [design]: `most` as asked for (rt_settings.rs `LIT_FOG`), 0
 /// the cell's fog; and what is left of the fog's own brightness where the volume has no light: the
-/// part of the room's ambient light that the surfaces keep there, `ambient` (physical_ibl.rs
-/// `INDOOR_IBL_SCALE`) of it in the cube, and of that the floor, or all of it where no surface may get
+/// part of the room's ambient light that the surfaces keep there, `ambient` (rt_settings.rs
+/// `RoomLight`) of it in the cube, and of that the floor, or all of it where no surface may get
 /// darker. So fog and surfaces fall into the dark together.
 fn fog_row(most: f32, ambient: f32, floor: f32, never_darker: bool) -> Vec2 {
     if most > 0.0 {
@@ -620,17 +623,15 @@ fn fog_row(most: f32, ambient: f32, floor: f32, never_darker: bool) -> Vec2 {
     }
 }
 
-/// [`fog_row`] for this run, said once where it is on.
+/// [`fog_row`] as it is now, said once where it is on.
 fn fog_look() -> Vec2 {
-    static LOOK: std::sync::OnceLock<Vec2> = std::sync::OnceLock::new();
-    *LOOK.get_or_init(|| {
-        let look = physical_look();
-        let row = fog_row(crate::rt_settings::lit_fog(), crate::physical_ibl::INDOOR_IBL_SCALE, look.x, look.z > 0.5);
-        if row.x > 0.0 && light_source() == nvf_rtgi::Source::Physical {
-            info!("rtgi: a room's fog is lit by the light around it, {:.3} to {:.1} times the cell's ({})", row.y, row.x, crate::rt_settings::LIT_FOG);
-        }
-        row
-    })
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let look = physical_look();
+    let row = fog_row(crate::rt_settings::lit_fog(), crate::rt_settings::room_light().ambient, look.x, look.z > 0.5);
+    if row.x > 0.0 && light_source() == nvf_rtgi::Source::Physical {
+        SAID.call_once(|| info!("rtgi: a room's fog is lit by the light around it, {:.3} to {:.1} times the cell's ({})", row.y, row.x, crate::rt_settings::LIT_FOG));
+    }
+    row
 }
 
 impl RtgiVolumeUniform {

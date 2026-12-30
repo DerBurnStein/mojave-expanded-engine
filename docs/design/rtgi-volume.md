@@ -268,6 +268,13 @@ none brighter than the brighter of the two, a lit one is as it was to the bit, a
 cube's light. It compares light on one surface, not the room's mean, so the contrast between lit and unlit places
 stays; among the unlit ones the light is as even as the cube's. The arithmetic and its tests are nvf-rtgi's beside.rs.
 
+**The room's own ambient light** [design]. What stays of it in the dark is two numbers: how much of the cell's ambient
+the room's cube holds (`INDOOR_IBL_SCALE`, 0.45) and the floor. `NVF_PHYSICAL_ROOM_AMBIENT` (0..4) and
+`NVF_PHYSICAL_ROOM_FLOOR` (0..1, over the look's and its aid's) set them when the game starts, in every build, and the
+test aid `NVF_PLAY_TEST_ROOM_LIGHT=<seconds>:<ambient>:<floor>[,...]` while it runs, so that one start compares
+several. On surfaces in the volume only their product counts (0.045 unset); the cube's reflections and what is outside
+the volume have the first alone. The flat ambient of a fragment that reads no cube takes the floor, not the first.
+
 **The room's fog** [design], off unless `NVF_RT_LIT_FOG=<n>` is set when the game starts (every build; a settings row
 is to come). A cell stores its fog as one colour, blended in by the distance alone, so it is as bright in an unlit
 corner as beside a lamp, and under Physical lighting, whose dark places are darker than the original's, it seems to
@@ -287,7 +294,7 @@ fog    = F mix(1, times, here)         here: the share, and less where fewer tha
   is at least as bright as the cell's fog. So a dark cave stays dark, and in a lit room the fog stays or grows brighter,
   up to n times. n = 1 only darkens.
 - `least` is the part of the room's own ambient light that surfaces keep where there is no bounce: the ambient's share in
-  the cube (`INDOOR_IBL_SCALE`) times the floor, or all of that share with `NVF_RT_NEVER_DARKER=1` (`fog_row`). Fog and
+  the cube times the floor (both above), or all of that share with `NVF_RT_NEVER_DARKER=1` (`fog_row`). Fog and
   surfaces fall into the dark together.
 - A room's fog grows evenly with the distance between near and far, whatever power the cell stores, so the even mean is
   that of the light the fog sends on. Six places are 25 % off very many at worst, and 10 % where the light falls off

@@ -113,6 +113,8 @@ pub(crate) struct PhysicalIblState {
     sun_dir: Vec4,
     cam_pos: Vec3,
     outdoors: bool,
+    /// The share of the cell's ambient light in the last build ([`IblParams::with_room_ambient`]).
+    room_ambient: Option<f32>,
     /// Incremented on every in-place rebuild after initial `Image` asset creation.
     sent: u64,
     /// Incremented on every rebuild including initial creation (drives `base_sky_tex` upload).
@@ -185,6 +187,20 @@ impl IblParams {
                 Self::Indoors { ambient: a2, dir_color: d2, dir_to_light: l2 },
             ) => (a1 - a2).abs().max_element() > 0.008 || (d1 - d2).abs().max_element() > 0.008 || l1.dot(l2) < 0.9985,
             _ => true,
+        }
+    }
+}
+
+impl IblParams {
+    /// With `share` of a cell's ambient light in a room's cube in the place of [`INDOOR_IBL_SCALE`]
+    /// (rt_settings.rs `ROOM_AMBIENT`), of its directional fill too; at that scale, and outdoors, as it is.
+    fn with_room_ambient(self, share: f32) -> Self {
+        match self {
+            Self::Indoors { ambient, dir_color, dir_to_light } => {
+                let times = share / INDOOR_IBL_SCALE;
+                Self::Indoors { ambient: ambient * times, dir_color: dir_color * times, dir_to_light }
+            }
+            outdoors => outdoors,
         }
     }
 }
@@ -1441,12 +1457,15 @@ fn update_physical_ibl(
     world: Query<&GlobalTransform, (With<Camera3d>, With<FlyCam>)>,
 ) {
     let daylight = emittance.as_deref().map_or(0.0, |e| e.weather_daylight_luma);
-    let params = IblParams::from_sky_with_daylight(&sky, daylight);
+    let room_ambient = crate::rt_settings::room_light().ambient;
+    let params = IblParams::from_sky_with_daylight(&sky, daylight).with_room_ambient(room_ambient);
     if let Some(tf) = world.iter().next() {
         state.cam_pos = tf.translation();
     }
-    if params.needs_rebuild(state.last) {
+    // Another share is a rebuild however dim the room is (`needs_rebuild` passes small steps over).
+    if params.needs_rebuild(state.last) || state.room_ambient.is_some_and(|last| last != room_ambient) {
         let state = &mut *state;
+        state.room_ambient = Some(room_ambient);
         let initial = state.diffuse.is_none() || state.specular.is_none();
         let (sun_color, sun_dir, outdoors) = write_cubemap_bytes_with_base(
             params,
@@ -2029,6 +2048,21 @@ mod tests {
         let day_irr = convolve_diffuse(&CompiledEnvironment::new(day), Vec3::Y);
         assert!(day_irr.x > night_irr.x * 1.4, "day={day_irr} night={night_irr}");
     }
+    /// A room's share of its cell's ambient light: at the default the same parameters to the bit, at twice that twice
+    /// the light on every side; the sky takes none of it.
+    #[test]
+    fn a_rooms_share_of_the_ambient_scales_its_cube_alone() {
+        let room = IblParams::Indoors { ambient: Vec3::new(0.2, 0.18, 0.12), dir_color: Vec3::new(0.5, 0.4, 0.3), dir_to_light: Vec3::Y };
+        assert_eq!(room.with_room_ambient(INDOOR_IBL_SCALE), room);
+        let (one, two) = (CompiledEnvironment::new(room), CompiledEnvironment::new(room.with_room_ambient(2.0 * INDOOR_IBL_SCALE)));
+        for side in [Vec3::Y, Vec3::NEG_Y, Vec3::X] {
+            let (one, two) = (convolve_diffuse(&one, side), convolve_diffuse(&two, side));
+            assert!((two - one * 2.0).abs().max_element() < 1e-5, "{side}: {one}, {two}");
+        }
+        let sky = clear_sky(0.6, Vec3::splat(0.3));
+        assert_eq!(sky.with_room_ambient(3.0), sky);
+    }
+
     /// A clear outdoor sky under the physical model at sun height `sun_y` (sun toward -Z).
     fn clear_sky(sun_y: f32, ambient: Vec3) -> IblParams {
         IblParams::Outdoors {
