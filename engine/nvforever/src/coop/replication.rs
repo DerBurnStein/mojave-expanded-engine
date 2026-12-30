@@ -1389,6 +1389,10 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     // A script that moves the host again and again to the same spot (14
                     // moves in a second) is one trip for the guests: one summon, one
                     // loading screen.
+                    // A story scene's move may be skipped here too: a guest that this leaves
+                    // out (it joined since the first move) is summoned as soon as a greeting
+                    // waits for it ([`scene_summons`]), and with no greeting waiting it
+                    // holds nobody.
                     if !r.summoned.is_empty() && r.summoned.values().all(|(at, last)| now - at < SUMMON_SAME && same_summon(last, &summon)) {
                         return None;
                     }
