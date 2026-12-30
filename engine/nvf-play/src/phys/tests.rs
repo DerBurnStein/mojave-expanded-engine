@@ -12,6 +12,7 @@ use fnv_world::WorldIndex;
 use prepare::{Entry, RefShapes};
 
 mod stirred;
+mod together;
 mod travel;
 
 fn sim() -> SimState {

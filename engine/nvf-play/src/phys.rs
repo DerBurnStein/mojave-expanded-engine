@@ -47,6 +47,7 @@ pub mod step_lift;
 pub mod stirred;
 #[cfg(test)]
 mod tests;
+pub mod together;
 mod trace;
 
 use fnv_extender::traits::*;
@@ -59,7 +60,7 @@ use bevy::prelude::*;
 use cells::{PhysCell, Space};
 use fnv_collide::{Iso, Motion};
 use drawn::DrawnFloors;
-use fnv_phys::{Arrival, Character, CharacterInput, CharacterParams, Filter, Owner, PhysParams, PhysWorld, RayHit, RefPose, Stepper, WaterArea};
+use fnv_phys::{Arrival, Character, CharacterInput, CharacterParams, Filter, Owner, PhysParams, PhysWorld, PreparedRef, RayHit, RefPose, Stepper, WaterArea};
 use fnv_sim::{FormId, World};
 use fnv_world::reach::ReachIndex;
 use fnv_world::transform::{max_diff, ref_angles, ref_rotation};
@@ -160,6 +161,9 @@ pub struct PhysState {
     pub followed: u64,
     /// Which loose items the settle write-backs and the knocks look at ([`stirred`]).
     pub walks: stirred::Walks,
+    /// Dropped items given their collision at once, and at rest again where they lay
+    /// ([`together`]).
+    pub together: together::Together,
     /// Placed clutter and dropped items drawn between physics steps this frame
     /// ([`PhysState::drawn_ref_pose`]).
     pub between: DrawnBetween,
@@ -332,6 +336,7 @@ impl PhysState {
             follow_only: BTreeSet::new(),
             followed: 0,
             walks: stirred::Walks::default(),
+            together: together::Together::default(),
             between: DrawnBetween::default(),
             doors: BTreeMap::new(),
             animated: BTreeMap::new(),
@@ -1921,20 +1926,18 @@ impl PhysState {
         }
         // Dropped items: the simulation's created references standing in this cell
         // (FormIDs above every placed one, so the order stays by FormID).
-        let (space, world) = (self.space, self.worldspace);
-        let created: Vec<u32> = ctx
-            .sim
-            .world
-            .created()
-            .filter(|(_, s)| dropped::present(s) && !fnv_game::ai::is_actor_base(ctx.sim.world.forms, s.base) && dropped::phys_cell(d.index, world, space, s) == Some(cell))
-            .map(|(id, _)| id.0)
-            .collect();
-        for r in created {
+        let created = self.created_in(ctx, cell);
+        for &r in &created {
             self.ref_cell.insert(r, cell);
             self.bump_ref_cell_or_created();
-            with_collision += self.add_created(ctx, r) as usize;
-            ids.push(r);
+            if !self.together.on {
+                with_collision += self.add_created(ctx, r) as usize;
+            }
         }
+        if self.together.on {
+            with_collision += self.add_created_many(ctx, &created);
+        }
+        ids.extend(created);
         let n = ids.len();
         self.cells.insert(cell, LoadedCell { refs: ids, surface });
         let insert_ms = ms_since(t0);
@@ -2092,10 +2095,11 @@ impl PhysState {
                 }
                 self.held.remove(&r);
             }
-            self.world.remove_ref(r);
-            if self.created.remove(&r).is_some() {
+            if let Some(c) = self.created.remove(&r) {
+                self.keep_rest(r, &c);
                 self.bump_ref_cell_or_created();
             }
+            self.world.remove_ref(r);
             self.placed_dynamic.remove(&r);
             self.doors.remove(&r);
             self.animated.remove(&r);
@@ -2404,6 +2408,7 @@ impl PhysState {
     pub fn forget_created(&mut self, id: u32) {
         self.static_piles.remove(&id);
         self.pile_grounds.retain(|g| g.0 != id);
+        self.forget_rest(id);
         self.world.remove_ref(id);
         if self.created.remove(&id).is_some() {
             self.bump_ref_cell_or_created();
@@ -2451,7 +2456,21 @@ impl PhysState {
     /// pose, scale 1. Returns whether it now has collision. A model whose collision is
     /// several dynamic bodies falls as one ([`one_dynamic_body`]).
     pub fn add_created(&mut self, ctx: &LoadCtx, id: u32) -> bool {
-        let Some(s) = ctx.sim.world.peek(FormId(id)).filter(|s| dropped::present(s)) else { return false };
+        let Some(p) = self.created_parts(ctx, id) else { return false };
+        let from = p.dropped_from;
+        if !self.insert_created(p, false, false) {
+            return false;
+        }
+        if self.created.get(&id).is_some_and(|c| c.dynamic) {
+            self.settle_in(id, from);
+        }
+        true
+    }
+
+    /// What [`PhysState::add_created`] puts in the world for item `id`; `None` when it gets no
+    /// collision (or its model could not be read).
+    fn created_parts(&mut self, ctx: &LoadCtx, id: u32) -> Option<together::CreatedParts> {
+        let s = ctx.sim.world.peek(FormId(id)).filter(|s| dropped::present(s))?;
         let counts = &mut self.stats.counts;
         // An ash or goo pile stays where it is made: no body, no collision (#5909).
         if dropped::is_static_pile(ctx.sim.forms.get(s.base).as_deref().and_then(|b| b.edid.as_deref())) {
@@ -2464,18 +2483,18 @@ impl PhysState {
                     self.pile_grounds.push((id, pos, rot));
                 }
             }
-            return false;
+            return None;
         }
         // The model it is drawn with: a missing mod-combination model leaves the plain one (#6087).
         let original = ctx.sim.world.temporary_scene_base(s.base).map_or(s.base, |b| b.original);
         let mods = ctx.data.map_or(s.extra.mods, |data| dropped::drawn_mods(ctx.d, original, s.extra.mods, |p| data.vfs.exists(p)));
         let Some(path) = dropped::created_model_path(ctx.d, &ctx.sim.world, s.base, Some(FormId(id)), mods) else {
             *counts.entry("created_no_model").or_default() += 1;
-            return false;
+            return None;
         };
         let Some(data) = ctx.data else {
             *counts.entry("awaiting_collision").or_default() += 1;
-            return false;
+            return None;
         };
         let mut times = LoadTimes::default();
         let read = self.models.objects(data, &path, &mut times);
@@ -2484,7 +2503,7 @@ impl PhysState {
             Ok(o) if !o.is_empty() => o,
             _ => {
                 *self.stats.counts.entry("created_without_collision").or_default() += 1;
-                return false;
+                return None;
             }
         };
         // The drinking contest's bill and bottle (`fnv_game::drink_table`) stay where they were
@@ -2525,9 +2544,19 @@ impl PhysState {
         let still = !objects.iter().any(|o| o.motion == Motion::Dynamic);
         let scale = if still { s.scale.unwrap_or(1.0) } else { 1.0 };
         let pose = RefPose { form_id: id, position: s.pos, rotation: ref_rotation(s.rot), scale };
+        Some(together::CreatedParts { id, pose, objects, joined: joined.map(|(n, _)| n), dropped_from: s.dropped_from, path })
+    }
+
+    /// Put a dropped item in the world: awake, or `asleep` where it lay ([`together`]). `many`:
+    /// one of a group, which has a line of its own. Whether it has collision now.
+    fn insert_created(&mut self, p: together::CreatedParts, asleep: bool, many: bool) -> bool {
+        let together::CreatedParts { id, pose, objects, joined, path, .. } = p;
+        let params = self.world.params;
         // A panic converting or adding the bodies (`nvf_assets::guard`): no collision for
         // this reference, and nothing of it left in the world.
-        let rep = match nvf_assets::guard::guarded(|| Ok(self.world.add_ref(&pose, &objects))) {
+        let rep = match nvf_assets::guard::guarded(|| {
+            Ok(if asleep { self.world.insert_ref(PreparedRef::new(&params, &pose, &objects).asleep()) } else { self.world.add_ref(&pose, &objects) })
+        }) {
             Ok(rep) => rep,
             Err(e) => {
                 warn!("collision of dropped 0x{id:08X} not added ({e}): {path}");
@@ -2543,26 +2572,38 @@ impl PhysState {
         *self.stats.counts.entry("created_with_collision").or_default() += 1;
         let local = (objects.len() == 1 && rep.bodies == 1).then(|| objects[0].node_transform.compose(&objects[0].body_transform));
         let dynamic = objects.iter().any(|o| o.motion == Motion::Dynamic);
-        info!(
-            "collision of dropped 0x{id:08X} added: {path}, {} bodies ({}), at ({:.1}, {:.1}, {:.1}){}",
-            rep.bodies,
-            if dynamic { "dynamic" } else { "not dynamic" },
-            s.pos[0],
-            s.pos[1],
-            s.pos[2],
-            joined.map_or_else(String::new, |(n, _)| format!(": the model's {n} dynamic bodies joined into one"))
-        );
-        if dynamic {
-            if let Some(from) = s.dropped_from {
-                self.pull_back_from_wall(id, from);
-            }
-            self.lift_onto_support(id);
-            self.lift_out_of_terrain(id);
+        let at = pose.position;
+        let line = || {
+            format!(
+                "collision of dropped 0x{id:08X} added: {path}, {} bodies ({}), at ({:.1}, {:.1}, {:.1}){}",
+                rep.bodies,
+                if dynamic { "dynamic" } else { "not dynamic" },
+                at[0],
+                at[1],
+                at[2],
+                joined.map_or_else(String::new, |n| format!(": the model's {n} dynamic bodies joined into one"))
+            )
+        };
+        if many {
+            debug!("{}", line());
+        } else {
+            info!("{}", line());
         }
         let added_at = self.world.stepped_secs();
-        self.created.insert(id, CreatedBody { local, dynamic, start: s.pos, added_at, settled: false, marks: 0, rested_at: None, sank: false });
+        let (marks, rested_at) = if asleep { (CREATED_MARKS.len(), Some(added_at)) } else { (0, None) };
+        self.created.insert(id, CreatedBody { local, dynamic, start: at, added_at, settled: asleep, marks, rested_at, sank: false });
         self.bump_ref_cell_or_created();
         true
+    }
+
+    /// Bring a dynamic item just put in the world clear of walls, of what it rests on and of
+    /// the terrain.
+    fn settle_in(&mut self, id: u32, dropped_from: Option<[f32; 3]>) {
+        if let Some(from) = dropped_from {
+            self.pull_back_from_wall(id, from);
+        }
+        self.lift_onto_support(id);
+        self.lift_out_of_terrain(id);
     }
 
     /// A dropped item still where the drop put it ([`fnv_sim::world::RefState::dropped_from`]) is
@@ -3443,6 +3484,7 @@ impl PhysState {
     pub fn swap_place(&mut self, staged: &mut PhysState, a: SwapArrival) -> [f32; 3] {
         std::mem::swap(self, staged);
         self.walk_all_again();
+        std::mem::swap(&mut self.together, &mut staged.together);
         std::mem::swap(&mut self.stepper, &mut staged.stepper);
         std::mem::swap(&mut self.player_sink, &mut staged.player_sink);
         std::mem::swap(&mut self.sinks_owed, &mut staged.sinks_owed);
