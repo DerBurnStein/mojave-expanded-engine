@@ -1327,6 +1327,77 @@ mod tests {
         assert_eq!(texture_path("\\Characters\\Male\\HeadHumanOld.dds"), "textures\\characters\\male\\headhumanold.dds");
     }
 
+    /// A race whose hands were given another picture draws its hands and the hand skin of what
+    /// it wears with it, and nothing else changes.
+    #[test]
+    fn repainted_hands_go_for_the_hands_and_for_worn_hand_skin() {
+        use crate::records::{Npc, Race, RacePart};
+        let part = |index, model: &str, icon: &str| RacePart { index, model: Some(model.into()), icon: Some(icon.into()) };
+        let body = |own: &str| vec![part(0, "made\\body.nif", "made\\body.dds"), part(1, "made\\left.nif", own), part(2, "made\\right.nif", own)];
+        let (plain, scaled, npc) = (FormId(0x10), FormId(0x11), FormId(0x7));
+        let race = |id, own: &str| Race {
+            id,
+            edid: None,
+            name: None,
+            playable: true,
+            child: false,
+            height: [1.0, 1.0],
+            body: [body(own), body(own)],
+            head: [vec![part(0, "made\\head.nif", "made\\hand.dds")], vec![]],
+            default_hair: [None, None],
+            facegen: [None, None],
+            hairs: vec![],
+            eyes: vec![],
+            older: None,
+            younger: None,
+            voices: [None, None],
+        };
+        let mut actors = ActorForms::default();
+        actors.races.insert(plain, race(plain, "made\\hand.dds"));
+        actors.races.insert(scaled, race(scaled, "made\\scales.dds"));
+        actors.npcs.insert(
+            npc,
+            Npc {
+                id: npc,
+                edid: None,
+                name: None,
+                race: Some(plain),
+                female: false,
+                chargen_preset: false,
+                height: None,
+                skeleton: None,
+                hair: None,
+                hair_length: None,
+                hair_color: None,
+                eyes: None,
+                head_parts: vec![],
+                facegen: None,
+                template: None,
+                template_flags: 0,
+            },
+        );
+        let forms = FormStore::default();
+        let look = |actors: &ActorForms| Resolver { actors, forms: &forms }.resolve_changed(npc, FormId::PLAYER_REF, Some(&[]), None, Change::default()).unwrap();
+        let before = look(&actors);
+        let changed = actors.repaint_hands(|t| (t == "made\\hand.dds").then(|| "made\\hand_1st.dds".to_string()));
+        assert_eq!(changed, [(plain, "made\\hand.dds".to_string(), "made\\hand_1st.dds".to_string())], "one line for two hands of two sexes, none for the other race");
+        let after = look(&actors);
+
+        let large = Some("textures\\made\\hand_1st.dds");
+        assert_eq!(after.hand_texture.as_deref(), large);
+        assert_eq!(after.worn_skin_texture(Some("textures\\characters\\male\\handmale.dds")), large, "a sleeve's hand skin");
+        assert_eq!(after.body_texture, before.body_texture);
+        assert_eq!(after.parts.len(), before.parts.len());
+        for (a, b) in after.parts.iter().zip(&before.parts) {
+            if a.role.ends_with("_hand") {
+                assert_eq!((a.texture.as_deref(), b.texture.as_deref()), (large, Some("textures\\made\\hand.dds")), "{}", a.role);
+            } else {
+                assert_eq!(a.texture, b.texture, "{} keeps its own, by whatever name", a.role);
+            }
+        }
+        assert_eq!(after.parts.iter().filter(|p| p.role.ends_with("_hand")).count(), 2);
+    }
+
     #[test]
     fn set_pc_young_forces_default_hair_and_skips_head_parts() {
         use crate::records::{Choosable, FaceGen, Hair, HeadPart, Npc, Race};

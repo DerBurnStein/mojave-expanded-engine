@@ -591,6 +591,25 @@ impl ActorForms {
         }
     }
 
+    /// Every race's hands take the skin picture `other` names in place of their own (body parts
+    /// 1 and 2, both sexes; `None` keeps it): each (race, old picture, new picture), in order,
+    /// once. The hands a race draws, the hand skin a sleeve or an open glove shows and what is
+    /// read ahead for them all go by these records, so they agree ([`crate::resolve`]).
+    pub fn repaint_hands(&mut self, other: impl Fn(&str) -> Option<String>) -> Vec<(FormId, String, String)> {
+        let mut changed = Vec::new();
+        for (&id, race) in &mut self.races {
+            for part in race.body.iter_mut().flatten().filter(|p| matches!(p.index, 1 | 2)) {
+                let Some(new) = part.icon.as_deref().and_then(&other) else { continue };
+                if let Some(old) = part.icon.replace(new.clone()) {
+                    changed.push((id, old, new));
+                }
+            }
+        }
+        changed.sort();
+        changed.dedup();
+        changed
+    }
+
     /// [`Weapon::forget_missing_mod_models`] for every weapon: each (weapon, path)
     /// forgotten, in order, once (a combination's first-person form may name the same
     /// file as its third-person model).
