@@ -817,7 +817,7 @@ impl NavGraph {
     /// Set (or clear) a door's lock: the game calls this when a door is unlocked or
     /// locked at run time.
     pub fn set_door_lock(&mut self, door: u32, lock: Option<DoorLock>) {
-        self.ways_changed();
+        self.doors_changed();
         match lock {
             Some(l) => self.door_locks.insert(door, l),
             None => self.door_locks.remove(&door),
@@ -839,7 +839,7 @@ impl NavGraph {
         let changed = now != self.minimal_use_doors;
         self.minimal_use_doors = now;
         if changed {
-            self.ways_changed();
+            self.doors_changed();
         }
         changed
     }
@@ -877,7 +877,7 @@ impl NavGraph {
             }
         }
         if !out.is_empty() {
-            self.ways_changed();
+            self.doors_changed();
         }
         out
     }
@@ -910,7 +910,7 @@ impl NavGraph {
             }
         }
         if !out.is_empty() {
-            self.ways_changed();
+            self.doors_changed();
         }
         out
     }

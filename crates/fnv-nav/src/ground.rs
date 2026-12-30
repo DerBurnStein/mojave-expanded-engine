@@ -78,6 +78,13 @@ fn root(of: &mut [u32], mut i: u32) -> u32 {
     i
 }
 
+/// The place of triangle `n` in `tris` (ascending, each once), given the one at `i`: as far
+/// from it as their numbers are, unless triangles between them are of another space.
+pub(crate) fn place_of(tris: &[u32], i: usize, n: u32) -> Option<usize> {
+    let near = (i + n as usize).checked_sub(tris[i] as usize);
+    near.filter(|&j| tris.get(j) == Some(&n)).or_else(|| tris.binary_search(&n).ok())
+}
+
 impl NavGraph {
     /// Whether the ground around `goal` is provably apart from that around `start`, both in
     /// `space`, for an actor of `p`'s kind. `false` when a way may exist. Doors that open in
@@ -185,7 +192,7 @@ impl NavGraph {
                 if !joins || self.too_narrow(t, e, p.radius) {
                     continue;
                 }
-                let Ok(j) = tris.binary_search(&n) else { continue };
+                let Some(j) = place_of(tris, i, n) else { continue };
                 if of[j] != NONE {
                     let (a, b) = (root(&mut of, i as u32), root(&mut of, j as u32));
                     of[a.max(b) as usize] = a.min(b);
@@ -233,6 +240,12 @@ impl NavGraph {
     pub(crate) fn ways_changed(&mut self) {
         self.grounds.get_mut().unwrap_or_else(PoisonError::into_inner).clear();
         *self.by_patches.get_mut().unwrap_or_else(PoisonError::into_inner) = ByPatches::default();
+        self.doors_changed();
+    }
+
+    /// Only a door's lock, presence or Minimal Use has changed: a new
+    /// [`NavGraph::ways_stamp`], but the grounds still hold, as they take every door for open.
+    pub(crate) fn doors_changed(&mut self) {
         self.ways_stamp = crate::obstacles::next_stamp();
     }
 
