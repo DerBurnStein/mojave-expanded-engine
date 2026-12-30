@@ -43,11 +43,27 @@ fn a_far_bank_out_of_reach_is_searched_for_once() {
     // The river's near side, and an actor that swims, are found as before.
     assert!(spent(&g, Place { space: W, pos: [2_050.0, 2_030.0, 0.0] }, &dry).0.is_ok());
     assert!(spent(&g, to, &PathParams::default()).0.is_ok());
+    // A door's lock is another state for searches that failed, but the ground is the same.
+    let stamp = g.ways_stamp();
+    g.set_door_lock(7, Some(crate::graph::DoorLock { level: 25, key: None }));
+    assert_ne!(g.ways_stamp(), stamp);
+    assert_eq!(spent(&g, to, &dry), (Err(PathError::Unreachable { expanded: 0 }), 0));
     // Another state of the ground is looked at anew.
     let stamp = g.ways_stamp();
     assert!(g.set_enabled(3, false) && g.set_enabled(3, true));
     assert_ne!(g.ways_stamp(), stamp);
     assert!(spent(&g, to, &dry).1 > 0);
+}
+
+#[test]
+fn a_triangles_place_is_found_past_gaps_too() {
+    // As where other spaces' navmeshes lie between.
+    let tris = [3, 4, 5, 9, 10, 40, 41];
+    for i in 0..tris.len() {
+        for n in 0..50 {
+            assert_eq!(crate::ground::place_of(&tris, i, n), tris.binary_search(&n).ok(), "{n} from {i}");
+        }
+    }
 }
 
 /// What the grounds say against A* itself, on meshes with water, steep ground, ground
