@@ -2249,8 +2249,6 @@ impl Plugin for NifMaterialPlugin {
         load_internal_asset!(app, crate::terrain_sampling::SAMPLING_SHADER, "terrain_sampling.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_sampling.wesl"));
         load_internal_asset!(app, crate::terrain_sampling::PBR_SHADER, "terrain_pbr.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_pbr.wesl"));
         load_internal_asset!(app, crate::terrain_macro::MACRO_SHADER, "terrain_macro.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_macro.wesl"));
-        // Imported by nif_material.wesl only with NVF_SURFACE_DETAIL.
-        load_internal_asset!(app, crate::surface_detail::DETAIL_SHADER, "surface_detail.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/surface_detail.wesl"));
         // Every 3D camera gets the view transmission texture, as each one had before Bevy
         // 0.20 made `ScreenSpaceTransmission` opt-in: the refraction here and the water
         // (nvforever water.rs) read it, and their shaders bind it unconditionally.
@@ -2272,6 +2270,8 @@ impl Plugin for NifMaterialPlugin {
         crate::authored::metal_gain_override();
         crate::reflection_cube::enabled();
         app.add_plugins(crate::reflection_cube::ReflectionCubePlugin);
+        // Imported by nif_material.wesl only with NVF_SURFACE_DETAIL.
+        load_internal_asset!(app, crate::surface_detail::DETAIL_SHADER, "surface_detail.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/surface_detail.wesl"));
         app.add_plugins(crate::surface_detail::SurfaceDetailPlugin);
         app.add_systems(Last, crate::authored::report);
         crate::bc5_field::install(app);
