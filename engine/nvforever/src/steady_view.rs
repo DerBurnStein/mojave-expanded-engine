@@ -171,6 +171,8 @@ mod tests {
     }
 
     fn world() -> World {
+        // The propagation runs on Bevy's thread pool, which an app would have started.
+        bevy::tasks::ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
         let mut world = World::new();
         world.init_resource::<bevy::transform::StaticTransformOptimizations>();
         world
