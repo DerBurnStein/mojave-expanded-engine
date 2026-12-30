@@ -676,6 +676,17 @@ fn eye_glint_def(on: bool, scattering: &[&str]) -> &'static [&'static str] {
     }
 }
 
+/// The def of a shape that lets light in or through ([`crate::soft_materials`]): only under
+/// Physical lighting (`physical`), and not where the shape has skin's, an eye's or hair's own
+/// shading.
+fn soft_material_def(physical: bool, key: &NifSurfaceKey) -> &'static [&'static str] {
+    if physical && key.foliage && !(key.eye || key.skin || key.hair) {
+        &[crate::soft_materials::DEF]
+    } else {
+        &[]
+    }
+}
+
 /// Select wet ground independently after the material has chosen its bounce path.
 pub fn surface_weather_opt_in(descriptor: &mut RenderPipelineDescriptor) {
     surface_weather_def(descriptor, SURFACE_WEATHER_REFUSED.load(std::sync::atomic::Ordering::Relaxed));
@@ -1174,8 +1185,9 @@ pub struct NifSurface {
     /// The shape uses the game's skin shader (`fnv_pbr::shape::SHADER_SKIN`). CPU only; enables
     /// `NVF_SKIN_SSS` when `NVF_SSS=1`.
     pub skin: bool,
-    /// The shape is placed NIF foliage (`nif_spawn::is_foliage_shape`). CPU only;
-    /// enables `NVF_FOLIAGE_SSS` when `NVF_SSS=1` and foliage shadow thickening.
+    /// The shape has a soft material: a leaf, or cloth, fruit and the like
+    /// ([`crate::soft_materials`], whose numbers lie in the base material). CPU only; enables
+    /// `NVF_SOFT_MATERIAL` under Physical lighting and takes the place of an outfit's class.
     pub foliage: bool,
     /// The shape is an eye (`nif_spawn::is_eye_shape`). CPU only; enables `NVF_EYE` (iris
     /// depth and limbal ring, nif_material.wesl) when `NVF_SSS=1`.
@@ -1683,6 +1695,7 @@ impl MaterialExtension for NifSurface {
             &key.bind_group_data,
         );
         let glint_def = eye_glint_def(crate::authored::eye_glint(), sss_def);
+        let soft_def = soft_material_def(crate::authored::physical_pbr(), &key.bind_group_data);
         // Outfits and armour without an authored set, by material class, under Physical lighting.
         let outfit_def: &[&str] = if crate::authored::physical_pbr()
             && key.bind_group_data.outfit
@@ -1705,9 +1718,9 @@ impl MaterialExtension for NifSurface {
             &[]
         };
         let view_defs = crate::authored::view().shader_defs();
-        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && soft_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(glint_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
+                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(glint_def).chain(soft_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
             }
         }
         if skin_split_applies(crate::authored::screen_sss_enabled(), descriptor, key.mesh_key, &key.bind_group_data, view_defs.is_empty()) {
@@ -3167,6 +3180,13 @@ mod tests {
         assert!(!NifSurfaceKey::from(&NifSurface::default()).lod_terrain);
         assert!(NifSurfaceKey::from(&NifSurface { skin: true, ..default() }).skin);
         assert!(NifSurfaceKey::from(&NifSurface { foliage: true, ..default() }).foliage);
+        // Its def: under Physical lighting, on no skin, eye or hair.
+        let soft = |s: NifSurface| soft_material_def(true, &NifSurfaceKey::from(&s));
+        assert_eq!(soft(NifSurface { foliage: true, ..default() }), [crate::soft_materials::DEF]);
+        assert!(soft_material_def(false, &NifSurfaceKey::from(&NifSurface { foliage: true, ..default() })).is_empty());
+        for other in [NifSurface::default(), NifSurface { foliage: true, skin: true, ..default() }, NifSurface { foliage: true, eye: true, ..default() }, NifSurface { foliage: true, hair: true, ..default() }] {
+            assert!(soft(other).is_empty());
+        }
         assert!(NifSurfaceKey::from(&NifSurface { eye: true, ..default() }).eye);
         assert!(NifSurfaceKey::from(&NifSurface { outfit_kind: 1.0, ..default() }).outfit);
         assert_eq!(NifSurfaceUniform::min_size().get(), 176);
