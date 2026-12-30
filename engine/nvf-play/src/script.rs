@@ -1475,7 +1475,7 @@ impl Runtime {
     fn snapshot_inventory(&mut self) {
         let w = &self.game.world;
         self.inventory = InvView::of(w.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()));
-        self.created_seen = w.created().map(|(id, _)| id).last().or(self.created_seen);
+        self.created_seen = w.last_created().or(self.created_seen);
     }
 
     /// Inventory changes since the last script run (menus): OnAdd for items added,
