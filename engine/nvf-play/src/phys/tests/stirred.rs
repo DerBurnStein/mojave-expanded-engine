@@ -329,3 +329,39 @@ fn an_item_that_was_missed_is_put_right_by_the_net() {
     assert!((0..3).all(|k| (p.at(CLUTTER + 40)[k] - was[k]).abs() < 0.01), "{:?} {was:?}", p.at(CLUTTER + 40));
     assert_eq!(p.p.walks.missed, 1);
 }
+
+/// With the moved listed for those who draw them, the same is written, and the created
+/// items count as changed only when one came to another square: the one it is drawn under.
+#[test]
+fn a_listed_item_is_counted_only_over_the_edge_of_a_square() {
+    // No cell for the square to the east: the reference keeps its own there.
+    let mut ix = WorldIndex::default();
+    ix.cells.insert(0x200, fnv_world::Cell { form_id: 0x200, world: Some(0x3C), grid: Some((0, 0)), ..Default::default() });
+    let mut ws = fnv_world::Worldspace { form_id: 0x3C, ..Default::default() };
+    ws.grid.insert((0, 0), 0x200);
+    ix.worldspaces.insert(0x3C, ws);
+    let start = [CELL_SIZE - 90.0, 500.0, 200.0];
+    let place = |mode| {
+        let mut p = Place::new(mode, &[], &[start]);
+        p.sim.world.get(FormId(DROPPED)).expect("made").cell = Some(FormId(0x200));
+        assert_eq!(p.p.world.set_ref_velocity_vec(DROPPED, [300.0, 0.0, 0.0]), 1);
+        p
+    };
+    let (mut all, mut listed) = (place(Mode::All), place(Mode::Stirred));
+    let drawn = |p: &Place| crate::dropped::Placed::wanted(&ix, p.sim.world.non_actor_created())[&DROPPED].cell;
+    let (mut counted, mut crossed) = (0, 0);
+    for f in 0..50 {
+        let (gen, cell) = (listed.sim.world.non_actor_created_gen(), drawn(&listed));
+        for (p, l) in [(&mut all, false), (&mut listed, true)] {
+            p.p.world.step();
+            assert_eq!(p.p.settle_created_as(&ix, 0x3C, &mut p.sim.world, l), [DROPPED], "frame {f}");
+        }
+        let of = |p: &Place| p.sim.world.peek(FormId(DROPPED)).map(|s| (s.pos, s.rot, s.cell, s.dropped_from));
+        assert_eq!(of(&all), of(&listed), "frame {f}");
+        let (now, over) = (listed.sim.world.non_actor_created_gen() != gen, drawn(&listed) != cell);
+        assert_eq!(now, over, "frame {f}");
+        counted += now as u32;
+        crossed += over as u32;
+    }
+    assert_eq!((counted, crossed), (1, 1));
+}

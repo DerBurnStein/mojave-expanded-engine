@@ -80,6 +80,9 @@ pub struct Walks {
     /// The loose bodies that stirred, for the knocks: how many lists there have been, and
     /// the last one (`None`: listen to them all).
     knocks: (u64, Option<Vec<u32>>),
+    /// The dropped items the last frame's write-back moved, for `crate::dropped`, and how
+    /// many such lists there have been.
+    moved: (u64, Vec<u32>),
     /// `PhysState::ref_cell_or_created_rev` when all dropped items were last looked at for
     /// ash piles.
     piles_rev: Option<u64>,
@@ -92,7 +95,7 @@ pub struct Walks {
 
 impl Default for Walks {
     fn default() -> Self {
-        Walks { mode: Mode::from_env(), placed: BTreeSet::new(), created: BTreeSet::new(), placed_net: 0, created_net: 0, piles_net: 0, knocks: (0, None), piles_rev: None, missed: 0, frames: 0, named: 0 }
+        Walks { mode: Mode::from_env(), placed: BTreeSet::new(), created: BTreeSet::new(), placed_net: 0, created_net: 0, piles_net: 0, knocks: (0, None), moved: (0, Vec::new()), piles_rev: None, missed: 0, frames: 0, named: 0 }
     }
 }
 
@@ -156,6 +159,29 @@ impl Walks {
     /// The list for the knocks and its number; `None`: listen to every loose body.
     pub(crate) fn for_knocks(&self) -> (u64, Option<&[u32]>) {
         (self.knocks.0, self.knocks.1.as_deref())
+    }
+
+    /// Whether the dropped items moved are listed for those who draw them.
+    pub(super) fn lists_moves(&self) -> bool {
+        self.mode != Mode::All
+    }
+
+    /// This frame's dropped items moved.
+    pub(super) fn list_moved(&mut self, moved: Vec<u32>) {
+        if self.lists_moves() {
+            self.moved = (self.moved.0 + 1, moved);
+        }
+    }
+
+    /// The dropped items moved since a reader last asked, which had seen list `seen` then;
+    /// `None` when it missed one and has to look at them all.
+    pub(crate) fn moved_since(&self, seen: &mut u64) -> Option<&[u32]> {
+        let (number, had) = (self.moved.0, std::mem::replace(seen, self.moved.0));
+        if number == had {
+            Some(&[])
+        } else {
+            (number == had + 1).then_some(&self.moved.1[..])
+        }
     }
 
     /// The exit report's line; `None` when every item is looked at.
