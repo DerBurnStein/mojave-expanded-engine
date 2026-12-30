@@ -350,9 +350,9 @@ pub fn stage(
     if staged.transition != settings.transition {
         staged.transition = settings.transition;
     }
-    let made = pipelines.as_deref().and_then(|p| p.0);
-    if staged.made != made {
-        staged.made = made;
+    let (made, patient) = (pipelines.as_deref().and_then(|p| p.0), pipelines.is_some());
+    if (staged.made, staged.patient) != (made, patient) {
+        (staged.made, staged.patient) = (made, patient);
     }
     let pair = staged.place.as_ref().map(|s| (s.link.door, s.link.partner));
     match pair {

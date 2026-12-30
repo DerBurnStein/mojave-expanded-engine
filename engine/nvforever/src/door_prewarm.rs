@@ -11,8 +11,12 @@
 //!
 //! `NVF_DOOR_FIRST_CUT=1` (off by default) reports a staged place once every pipeline asked
 //! for here is made ([`Batch::made`]): nvf-play then cuts into it at its first visit instead
-//! of holding black (`nvf_play::seamless::StagedPipelines`). A place with a mesh or material
-//! that never arrived is not reported. What this module does not ask for (its notes above) is
+//! of holding black (`nvf_play::seamless::StagedPipelines`), and a door taken too early waits
+//! for it with no black (`Crossing::patient`). A place with a mesh or material
+//! that never arrived is not reported. A room's bounce light (rtgi_volume) is bound only
+//! after the crossing and gives every main pipeline another key, so with the switch on both
+//! kinds are asked for, once a view of this run has carried it ([`room_views`]) [observed:
+//! 10 of the 17 pipelines the Prospector Saloon asked for after E were of that kind]. What this module does not ask for (its notes above) is
 //! still missing in the first frames; from `seamless::fade::LATE_BLACK_FROM` pipelines on the
 //! crossing turns black as any cut does [design].
 
@@ -57,6 +61,10 @@ pub struct DoorPrewarmPlugin;
 // Normal drawing will request any remaining variants on first use.
 const READY_ATTEMPTS: u8 = 8;
 
+// [design] The same where a place is reported once made: a door may wait for it, so what is
+// still being uploaded is waited for longer.
+const REPORT_ATTEMPTS: u8 = 240;
+
 /// The render world's answer, shared with the main world: the staged place whose pipelines
 /// are all made ([`Batch::made`]).
 #[derive(Resource, Clone, Default)]
@@ -80,6 +88,14 @@ fn report(batch: Res<Batch>, cache: Res<PipelineCache>, made: Res<Made>) {
     }
 }
 
+/// Remember that a view of this run has carried a room's bounce light: the device and the
+/// settings allow it, so the next room's views will too.
+fn note_bounce(views: Res<ViewKeyCache>, mut batch: ResMut<Batch>) {
+    if views.values().any(|key| key.contains(Key::NVF_RTGI_VOLUME)) {
+        batch.bounce = true;
+    }
+}
+
 impl Plugin for DoorPrewarmPlugin {
     fn build(&self, app: &mut App) {
         let first_cut = std::env::var("NVF_DOOR_FIRST_CUT").is_ok_and(|v| v == "1");
@@ -90,11 +106,13 @@ impl Plugin for DoorPrewarmPlugin {
         }
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render
-                .init_resource::<Batch>()
+                .insert_resource(Batch { reports: first_cut, ..default() })
                 .add_systems(ExtractSchedule, collect)
                 .add_systems(Render, submit.in_set(RenderSystems::Queue).run_if(has_work));
             if first_cut {
-                render.insert_resource(made).add_systems(Render, report.in_set(RenderSystems::Cleanup));
+                render
+                    .insert_resource(made)
+                    .add_systems(Render, (report, note_bounce.run_if(|batch: Res<Batch>| !batch.bounce)).in_set(RenderSystems::Cleanup));
             }
         }
     }
@@ -116,6 +134,10 @@ struct Batch {
     attempts: u8,
     complete: bool,
     submitted: HashSet<Shape>,
+    /// The place is reported once made (`NVF_DOOR_FIRST_CUT`): [`REPORT_ATTEMPTS`].
+    reports: bool,
+    /// A view of this run has carried a room's bounce light ([`note_bounce`]).
+    bounce: bool,
     /// The pipelines asked for this target.
     ids: HashSet<CachedRenderPipelineId>,
     /// A shape's mesh or material never arrived, or has no such pipeline: what it needs is
@@ -128,7 +150,8 @@ fn target(stage: &Staged, slots: &PlaceSlots) -> Option<(Location, Slot)> {
     let dest = place.link.dest;
     let slot = slots.staged?;
     (stage.on
-        && !stage.crossing()
+        // A door taken too early waits for its pipelines with the place left still drawn.
+        && (!stage.crossing() || stage.opening())
         && dest.interior.is_some()
         && !stage.seen.contains(&dest)
         && slot != Slot::A
@@ -167,8 +190,9 @@ impl Batch {
 
     fn finish_attempt(&mut self) {
         if self.complete {
-            self.attempts += 1;
-            if self.attempts >= READY_ATTEMPTS {
+            self.attempts = self.attempts.saturating_add(1);
+            let most = if self.reports { REPORT_ATTEMPTS } else { READY_ATTEMPTS };
+            if self.attempts >= most {
                 self.missed |= !self.pending.is_empty();
                 self.pending.clear();
             }
@@ -253,6 +277,13 @@ struct Job {
     depth: bool,
 }
 
+/// The view keys a room is drawn with, from the player's now: as it is, and with the bounce
+/// light where the room gets it a few frames after the crossing.
+fn room_views(view: Key, bounce: bool) -> impl Iterator<Item = Key> {
+    let lit = view | Key::NVF_RTGI_VOLUME;
+    std::iter::once(view).chain((bounce && lit != view).then_some(lit))
+}
+
 /// Match bevy_pbr's forward, prepass and sun-shadow specialization for NIFs.
 /// No lightmaps or morph targets are used by these meshes.
 fn keys(shape: Shape, mesh: Key, material: &MaterialProperties, view: Key, prepass: Option<Key>, sun: bool) -> [Option<Key>; 3] {
@@ -302,11 +333,13 @@ fn submit(world: &mut World) {
         let materials = world.resource::<ErasedRenderAssets<PreparedMaterial>>();
         let mut unique = HashSet::new();
         let mut jobs = Vec::new();
+        let bounce = batch.bounce;
         batch.pending.retain(|&shape| {
             let Some(mesh) = meshes.get(shape.mesh) else { return true };
             let Some(mat) = materials.get(shape.material) else { return true };
             let mesh_key = Key::from_bits_retain(mesh.key_bits.bits());
-            for (pass, key) in keys(shape, mesh_key, &mat.properties, view, prepass, sun).into_iter().enumerate() {
+            let all = room_views(view, bounce).flat_map(|view| keys(shape, mesh_key, &mat.properties, view, prepass, sun).into_iter().enumerate());
+            for (pass, key) in all {
                 let Some(key) = key else { continue };
                 let depth = pass != 0;
                 let key = ErasedMaterialPipelineKey {
@@ -407,6 +440,28 @@ mod tests {
         assert_eq!(stage.cross(link, 0.0), SwapMode::Held);
         assert_eq!(target(&stage, &slots), None);
         assert!(!stage.seen.contains(&link.dest));
+    }
+
+    #[test]
+    fn a_door_waited_for_goes_on_being_prepared_until_its_swap() {
+        let (mut stage, slots, link) = fixture();
+        stage.patient = true;
+        assert_eq!(stage.cross(link, 0.0), SwapMode::Cut);
+        assert_eq!(target(&stage, &slots), Some((link.dest, Slot::B)));
+        stage.crossing.as_mut().unwrap().swapped = Some(0.4);
+        assert_eq!(target(&stage, &slots), None);
+    }
+
+    #[test]
+    fn a_place_to_report_waits_longer_for_its_uploads() {
+        let mut batch = Batch { reports: true, complete: true, ..default() };
+        batch.pending.push(shape());
+        for _ in 1..REPORT_ATTEMPTS {
+            batch.finish_attempt();
+        }
+        assert!(!batch.pending.is_empty() && !batch.missed);
+        batch.finish_attempt();
+        assert!(batch.pending.is_empty() && batch.missed);
     }
 
     fn shape() -> Shape {
@@ -524,6 +579,19 @@ mod tests {
         assert!(!pre.unwrap().contains(Key::NVF_SURFACE_BUFFER));
         assert!(sun.unwrap().contains(Key::MAY_DISCARD | Key::VIEW_PROJECTION_ORTHOGRAPHIC));
         assert!(!sun.unwrap().intersects(Key::HAS_PREVIOUS_SKIN | Key::VISIBILITY_RANGE_DITHER));
+    }
+
+    #[test]
+    fn a_room_is_asked_for_with_its_bounce_light_too_where_the_run_has_it() {
+        let outside = Key::DEPTH_PREPASS | Key::NVF_SURFACE_BUFFER;
+        let lit = outside | Key::NVF_RTGI_VOLUME;
+        assert_eq!(room_views(outside, false).collect::<Vec<_>>(), [outside]);
+        assert_eq!(room_views(outside, true).collect::<Vec<_>>(), [outside, lit]);
+        assert_eq!(room_views(lit, true).collect::<Vec<_>>(), [lit], "from another room: once");
+        // The depth and shadow pipelines are the same with it.
+        let of = |view| keys(shape(), Key::NONE, &mat(AlphaMode::Opaque), view, Some(Key::DEPTH_PREPASS), true);
+        let ([a, pre_a, sun_a], [b, pre_b, sun_b]) = (of(outside), of(lit));
+        assert!(a != b && pre_a == pre_b && sun_a == sun_b);
     }
 
     #[test]

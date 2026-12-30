@@ -13,6 +13,13 @@
 //!   long that takes. The swap goes out at full black (the player lands on the door's XTEL
 //!   with its heading, standing still, the pitch kept).
 //!
+//! Where nvforever says which staged places have their pipelines made
+//! ([`super::StagedPipelines`]), a door taken too early under Instant is a cut that waits
+//! ([`Crossing::patient`]): the current place stays on the screen and goes on, the player
+//! standing still but free to look ([`OPENING`]), and the swap goes out the frame the far
+//! side is in and whole. After [`WAIT_OPEN`] it becomes a held black, its time counted from
+//! there [design].
+//!
 //! The crossing's transition ([`DoorTransition`], the `seamless-door-transition` row at E
 //! [design, #8227]) says how it looks, its mode above only whether the far side was ready
 //! at E ([`PlaceSwap.mode`] keeps that): Instant is as above. Fade fades every crossing, a
@@ -118,6 +125,13 @@ pub const LATE_BLACK_FROM: u32 = 8;
 /// view, the Pip-Boy and the prompt. Not fighting, POV or sneaking, whose locks would put the
 /// weapon away, go back to first person or stand the player up.
 pub const HELD: ControlLocks = ControlLocks { movement: true, pipboy: true, fighting: false, pov: false, looking: true, rollover: true, sneaking: false };
+
+/// Seconds a door taken too early keeps the current place on the screen before its black
+/// comes up [design: longer, and the door seems not to work].
+pub const WAIT_OPEN: f32 = 1.5;
+
+/// The control groups held meanwhile: as [`HELD`], but the view turns freely [design].
+pub const OPENING: ControlLocks = ControlLocks { looking: false, ..HELD };
 
 /// System sets for the crossing's control-lock bracket around [`PlaySet::Scripts`]:
 /// inner holds (such as the player's drink, `nvforever` `idles.rs`) release after
@@ -238,7 +252,12 @@ pub fn watchdog_due(waited: f32, told: f32) -> bool {
 
 /// `own` with the crossing's groups held too.
 fn with_held(own: ControlLocks) -> ControlLocks {
-    let (own, held) = (own.flags(), HELD.flags());
+    with_groups(own, HELD)
+}
+
+/// `own` with `groups` held too.
+fn with_groups(own: ControlLocks, groups: ControlLocks) -> ControlLocks {
+    let (own, held) = (own.flags(), groups.flags());
     ControlLocks::from_flags(std::array::from_fn(|i| own[i] || held[i]))
 }
 
@@ -295,6 +314,7 @@ pub fn arrival_line(c: &Crossing, now: f32) -> String {
         };
         return format!("{head}: faded ({}), black {} ms: {} ms to the swap, then {} ms {after}{rule}", c.why, ms(now - c.began), ms(swapped - c.began), ms(now - swapped));
     }
+    let head = if c.patient { format!("{head}: waited {} ms with no black ({})", ms(swapped - c.began), c.why) } else { head };
     match c.late {
         Some(late) => format!("{head}: cut, then black {} ms {after}", ms(now - late)),
         None if c.most.0 > 0 => format!("{head}: cut, drawn at once but for pipelines {} compiling ({} frames after E)", c.most.0, c.frames),
@@ -374,11 +394,19 @@ pub fn run(
     mut black: Query<(Entity, &mut BackgroundColor, &mut GlobalZIndex), With<Black>>,
 ) {
     let now = time.elapsed_secs();
-    let Staged { place, crossing, .. } = &mut *staged;
+    let Staged { place, crossing, seen, made, .. } = &mut *staged;
     let frame = match crossing.as_mut() {
         None => Frame::Over,
         Some(c) => {
             c.frames += 1;
+            let ready = place.as_ref().is_some_and(|p| p.link.door == c.link.door && p.phase == Phase::Ready);
+            // A door taken too early waits for the whole place, for a while.
+            let whole = ready && (!c.patient || seen.contains(&c.link.dest) || *made == Some(c.link.dest));
+            if c.patient && c.swapped.is_none() && !whole && now - c.began >= WAIT_OPEN {
+                info!("seamless: door 0x{:08X} is not ready {:.1} s after E ({}): black until it is", c.link.door, now - c.began, if ready { "its pipelines to make" } else { "its far side still loading" });
+                (c.patient, c.mode, c.began) = (false, SwapMode::Held, now);
+            }
+            let whole = whole || (ready && !c.patient);
             let (t, l) = (now - c.began, c.link);
             let clear = clear_secs(c);
             match (c.swapped, c.drawn) {
@@ -422,14 +450,15 @@ pub fn run(
                     }
                 }
                 (None, _) => {
-                    let ready = place.as_ref().is_some_and(|p| p.link.door == l.door && p.phase == Phase::Ready);
                     if ready && c.ready_at.is_none() {
                         c.ready_at = Some(now);
                     }
-                    if ready && t >= earliest_swap(c) {
+                    if whole && t >= earliest_swap(c) {
                         swaps.write(PlaceSwap { from: *location, to: l.dest, door: l.door, partner: l.partner, cell: l.cell, feet: l.arrival.0, heading_deg: l.arrival.1, mode: c.mode });
                         (c.swapped, c.swap_frames) = (Some(now), wait.as_deref().map_or(0, |w| w.frames));
                         if c.black() { Frame::Black(1.0) } else { Frame::Clear }
+                    } else if c.patient {
+                        Frame::Clear
                     } else {
                         if watchdog_due(t, c.told) {
                             c.told = t;
@@ -481,7 +510,7 @@ pub fn hold_controls(staged: Res<Staged>, mut held: ResMut<Held>, mut locks: Res
     }
     let own = *locks;
     held.0 = Some(own);
-    let both = with_held(own);
+    let both = if staged.opening() { with_groups(own, OPENING) } else { with_held(own) };
     if both != own {
         *locks = both;
     }
@@ -688,6 +717,84 @@ mod tests {
         }
         assert_eq!(black(&mut app), None, "cleared");
         assert!(crossing(&app).is_none() && swaps(&mut app).is_empty());
+    }
+
+    /// A door taken too early with the wait on: the place stays on the screen with no black
+    /// until the far side is in and its pipelines are made, then it cuts in that frame.
+    #[test]
+    fn a_door_taken_too_early_keeps_the_place_on_the_screen_until_it_cuts() {
+        let mut app = app(Duration::from_millis(50));
+        counts(&mut app, 7, 0, 0);
+        app.world_mut().resource_mut::<Staged>().patient = true;
+        assert_eq!(press_e(&mut app, Phase::Loading), SwapMode::Cut);
+        app.world_mut().resource_mut::<Staged>().seen.clear();
+        for _ in 0..4 {
+            app.update();
+            assert_eq!((black(&mut app), swaps(&mut app).len()), (None, 0), "loading");
+        }
+        app.world_mut().resource_mut::<Staged>().place.as_mut().expect("staged").phase = Phase::Ready;
+        app.update();
+        assert_eq!((black(&mut app), swaps(&mut app).len()), (None, 0), "in, its pipelines to make");
+        app.world_mut().resource_mut::<Staged>().made = Some(SALOON);
+        app.update();
+        assert_eq!(swaps(&mut app).iter().map(|w| (w.door, w.mode)).collect::<Vec<_>>(), [(DOOR, SwapMode::Cut)]);
+        let line = arrival_line(&crossing(&app).expect("crossing"), 1.0);
+        assert!(line.contains("waited") && line.contains("its far side still loading"), "{line}");
+        counts(&mut app, 7 + COUNT_LAG, 0, 0);
+        app.update();
+        app.update();
+        assert!(black(&mut app).is_none() && crossing(&app).is_none(), "drawn at once, never black");
+    }
+
+    /// Not ready after [`WAIT_OPEN`]: the black comes up from there, its line from the start,
+    /// and goes on as a held one, swapped when the far side is in though its pipelines are not.
+    #[test]
+    fn a_door_not_ready_after_its_wait_goes_black() {
+        let mut app = app(Duration::from_millis(50));
+        counts(&mut app, 7, 0, 0);
+        app.world_mut().resource_mut::<Staged>().patient = true;
+        press_e(&mut app, Phase::Loading);
+        app.world_mut().resource_mut::<Staged>().seen.clear();
+        for _ in 0..(WAIT_OPEN / 0.05) as u32 - 1 {
+            app.update();
+        }
+        assert_eq!(black(&mut app), None, "still waiting");
+        for _ in 0..3 {
+            app.update();
+        }
+        let first = black(&mut app).expect("the black comes up");
+        assert!(first > 0.0 && first < 1.0, "from the start of its line: {first}");
+        assert!(crossing(&app).is_some_and(|c| c.mode == SwapMode::Held && !c.patient && c.holds_world()));
+        app.world_mut().resource_mut::<Staged>().place.as_mut().expect("staged").phase = Phase::Ready;
+        // Read every frame: a message is gone after two.
+        let mut sent = Vec::new();
+        for _ in 0..6 {
+            app.update();
+            for swap in swaps(&mut app) {
+                assert_eq!(black(&mut app), Some(1.0), "at full black");
+                sent.push(swap.mode);
+            }
+        }
+        assert_eq!(sent, [SwapMode::Held]);
+        assert_eq!(black(&mut app), Some(1.0));
+    }
+
+    /// While a door taken too early is waited for, the player stands still but can look.
+    #[test]
+    fn a_door_waited_for_leaves_the_view_free() {
+        let mut app = App::new();
+        app.init_resource::<Held>().init_resource::<ControlLocks>().init_resource::<Staged>().add_systems(Update, hold_controls);
+        let saloon = link(DOOR, SALOON);
+        let mut s = app.world_mut().resource_mut::<Staged>();
+        (s.patient, s.on) = (true, true);
+        s.cross(saloon, 0.0);
+        app.update();
+        let locks = *app.world().resource::<ControlLocks>();
+        assert!(locks.movement && locks.pipboy && !locks.looking);
+        app.world_mut().resource_mut::<Staged>().crossing.as_mut().expect("crossing").swapped = Some(0.5);
+        *app.world_mut().resource_mut::<ControlLocks>() = ControlLocks::default();
+        app.update();
+        assert!(app.world().resource::<ControlLocks>().looking, "from the swap on as any crossing");
     }
 
     /// #5771: the place entered is drawn once the render world's counts are its own

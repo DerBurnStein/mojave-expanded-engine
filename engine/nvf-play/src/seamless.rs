@@ -254,11 +254,15 @@ pub struct Crossing {
     /// Under a faded transition the black is full [`fade::FADE_QUICK`] after it at the
     /// latest [design, #8227; the owner, 2026-12-20: a ready door's fade is quick].
     pub ready_at: Option<f32>,
+    /// A cut whose far side was not in and whole at E: the current place stays on the screen
+    /// and goes on until it is, [`fade::WAIT_OPEN`] at most, then the black comes up as for a
+    /// held crossing ([`Staged::patient`]) [design].
+    pub patient: bool,
 }
 
 impl Crossing {
     fn new(link: DoorLink, mode: SwapMode, why: &'static str, now: f32) -> Crossing {
-        Crossing { link, mode, why, began: now, frames: 0, swapped: None, swap_frames: 0, drawn: None, late: None, most: (0, 0), told: 0.0, completed: false, transition: DoorTransition::Cut, ajar: false, ready_at: None }
+        Crossing { link, mode, why, began: now, frames: 0, swapped: None, swap_frames: 0, drawn: None, late: None, most: (0, 0), told: 0.0, completed: false, transition: DoorTransition::Cut, ajar: false, ready_at: None, patient: false }
     }
 
     /// Whether the screen is black for it: a held crossing, every crossing under a faded
@@ -307,6 +311,10 @@ pub struct Staged {
     /// [`stage::stage`] writes it every frame): a cut into it shows it whole at its first
     /// visit too [design].
     pub made: Option<Location>,
+    /// Doors taken too early wait with no black ([`Crossing::patient`]): on where nvforever
+    /// says which staged places are made ([`StagedPipelines`], [`stage::stage`] writes it
+    /// every frame), so that the wait knows its end [design].
+    pub patient: bool,
     /// The places nvforever reported it does not draw ahead ([`StagedRender::declined`]): never
     /// staged again in this run; their doors travel behind black ([`stage::declined`]).
     pub declined: std::collections::HashSet<Location>,
@@ -358,14 +366,31 @@ impl Staged {
         self.seen.contains(&dest) || self.made == Some(dest)
     }
 
+    /// Whether a door into `dest` taken too early waits with no black ([`Staged::patient`]):
+    /// under Instant only, a faded crossing covers the wait itself; and only for a place that
+    /// can be found whole, drawn before or an interior, whose pipelines alone nvforever makes
+    /// ahead.
+    fn waits_for(&self, dest: Location) -> bool {
+        self.patient && !self.transition.faded() && (dest.interior.is_some() || self.seen.contains(&dest))
+    }
+
+    /// A door taken too early is waited for with no black ([`Crossing::patient`]), its swap
+    /// still to come.
+    pub fn opening(&self) -> bool {
+        self.crossing.as_ref().is_some_and(|c| c.patient && c.swapped.is_none())
+    }
+
     /// E took `link.door`, its teleport deferred: a cut when its far side is staged and ready
     /// and shows whole at once ([`Staged::shows_whole`]), else the black held until it
     /// is in and drawn ([`stage::stage`] stages it at once). `now`: `Time<Real>::elapsed_secs`.
     /// The crossing remembers [`Staged::transition`] now, its door ajar only under
     /// `FadeAjar` [design, #8227].
     pub fn cross(&mut self, link: DoorLink, now: f32) -> SwapMode {
-        let mode = if self.ready_door(link.door) && self.shows_whole(link.dest) { SwapMode::Cut } else { SwapMode::Held };
+        let at_once = self.ready_door(link.door) && self.shows_whole(link.dest);
+        let patient = !at_once && self.waits_for(link.dest);
+        let mode = if at_once || patient { SwapMode::Cut } else { SwapMode::Held };
         let mut c = Crossing::new(link, mode, self.why_held(link.door, link.dest), now);
+        c.patient = patient;
         (c.transition, c.ajar, c.ready_at) = (self.transition, self.transition.ajar(), self.ready_door(link.door).then_some(now));
         self.crossing = Some(c);
         mode
@@ -385,7 +410,10 @@ impl Staged {
         if !self.ready_door(link.door) {
             return None;
         }
+        // The game's player stands in the far place already: the place left must not go on.
+        let patient = std::mem::replace(&mut self.patient, false);
         let mode = self.cross(link, now);
+        self.patient = patient;
         if let Some(c) = self.crossing.as_mut() {
             c.completed = true;
         }
@@ -629,7 +657,7 @@ mod tests {
     /// `link`'s far side staged in `phase`, every place drawn before.
     fn staged(link: DoorLink, phase: Phase) -> Staged {
         let seen = [OUTSIDE, SALOON, SHACK].into_iter().collect();
-        Staged { on: true, transition: DoorTransition::Cut, place: Some(StagedPlace { link, phase, since: 0.0, away_since: None }), crossing: None, seen, made: None, declined: default() }
+        Staged { on: true, transition: DoorTransition::Cut, place: Some(StagedPlace { link, phase, since: 0.0, away_since: None }), crossing: None, seen, made: None, patient: false, declined: default() }
     }
 
     /// #5771: after a crossing the place left is staged through the door arrived at: the
@@ -685,6 +713,41 @@ mod tests {
         assert_eq!(first(Phase::Loading, Some(SALOON)), ("its far side still loading", SwapMode::Held));
         assert_eq!(first(Phase::Ready, Some(SHACK)), ("not drawn before this run: its pipelines to make", SwapMode::Held));
         assert_eq!(first(Phase::Ready, None), ("not drawn before this run: its pipelines to make", SwapMode::Held));
+    }
+
+    /// A door taken too early waits as a cut with no black and the world going on, where that
+    /// is on: into an interior or a place drawn before. An exterior never drawn, a faded
+    /// transition and a door a script took hold black as without it, and a ready door cuts
+    /// with nothing to wait for.
+    #[test]
+    fn a_door_taken_too_early_waits_with_no_black_where_that_is_on() {
+        let saloon = link(0x10, SALOON);
+        let take = |phase, edit: &dyn Fn(&mut Staged)| {
+            let mut s = staged(saloon, phase);
+            s.patient = true;
+            edit(&mut s);
+            let to = s.place.map_or(saloon, |p| p.link);
+            let mode = s.cross(to, 3.0);
+            (mode, s.opening(), s.crossing.is_some_and(|c| c.black() || c.holds_world()))
+        };
+        let waits = (SwapMode::Cut, true, false);
+        let held = (SwapMode::Held, false, true);
+        assert_eq!(take(Phase::Loading, &|_| ()), waits, "still loading");
+        assert_eq!(take(Phase::Loading, &|s| s.patient = false), held, "the switch off");
+        assert_eq!(take(Phase::Ready, &|_| ()), (SwapMode::Cut, false, false), "ready: nothing to wait for");
+        assert_eq!(take(Phase::Ready, &|s| s.seen.clear()), waits, "its pipelines to make");
+        assert_eq!(take(Phase::Loading, &|s| s.transition = DoorTransition::Fade), held, "a fade covers the wait");
+        let street = |s: &mut Staged| s.place.as_mut().expect("staged").link = link(0x50, OUTSIDE);
+        assert_eq!(take(Phase::Loading, &street), waits, "an exterior drawn before");
+        let unseen = |s: &mut Staged| {
+            street(s);
+            s.seen.clear();
+        };
+        assert_eq!(take(Phase::Loading, &unseen), held, "an exterior never drawn");
+        let mut s = staged(saloon, Phase::Ready);
+        (s.patient, s.seen) = (true, default());
+        assert_eq!(s.cross_scripted(saloon, true, 3.0), Some(SwapMode::Held), "a script took it");
+        assert!(s.patient && !s.opening());
     }
 
     /// #5771: E on a building's other door into the place staged and ready behind its first
