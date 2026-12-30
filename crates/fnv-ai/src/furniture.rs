@@ -167,6 +167,13 @@ impl Eligibility {
         self.facts = Some(facts);
     }
 
+    /// `actor` is no longer looked after ([`crate::Ai::forget`]).
+    pub(crate) fn forget(&mut self, actor: FormId) {
+        self.reported.retain(|(who, _, _)| *who != actor);
+        self.standing.remove(&actor);
+        self.stood.remove(&actor);
+    }
+
     fn note(&mut self, actor: FormId, furniture: FormId, decision: Decision) {
         let (key, decision, reason) = match decision {
             Decision::Allowed => return,
@@ -326,6 +333,25 @@ impl Eligibility {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forgotten_actor_is_told_of_again_and_the_others_are_not() {
+        let (gone, stays, spot) = (FormId(0x100), FormId(0x101), FormId(0x200));
+        let mut e = Eligibility::default();
+        for who in [gone, stays] {
+            e.note(who, spot, Decision::Excluded("a reason"));
+            e.standing.insert(who, (spot, "a reason"));
+            e.stood.insert(who, spot);
+        }
+        e.forget(gone);
+        assert_eq!(e.standing.keys().copied().collect::<Vec<_>>(), [stays]);
+        assert_eq!(e.stood.keys().copied().collect::<Vec<_>>(), [stays]);
+        e.notes.clear();
+        for who in [gone, stays] {
+            e.note(who, spot, Decision::Excluded("a reason"));
+        }
+        assert_eq!(e.notes.iter().map(|n| n.actor).collect::<Vec<_>>(), [gone]);
+    }
 
     struct Table(Fit, Option<Vec<u8>>);
 

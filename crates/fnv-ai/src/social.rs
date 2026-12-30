@@ -277,6 +277,21 @@ impl Default for Social {
     }
 }
 
+impl Social {
+    /// `actor` is no longer looked after ([`Ai::forget`]).
+    pub(crate) fn forget(&mut self, actor: FormId) {
+        self.greeted.remove(&actor);
+        self.turned.remove(&actor);
+        self.looks.remove(&actor);
+        for until in [&mut self.next_chat, &mut self.quiet, &mut self.observed, &mut self.fleeing] {
+            until.remove(&actor);
+        }
+        if self.sighted == Some(actor) {
+            self.sighted = None;
+        }
+    }
+}
+
 /// Whether a package allows a Fallout behaviour (`fallout::HELLOS_TO_PLAYER`,
 /// `fallout::RANDOM_CONVERSATIONS`): see the module notes.
 pub fn allows(def: &PackageDef, behaviour: u16) -> bool {
@@ -1014,6 +1029,33 @@ mod sleeping_sandbox_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_forgotten_actor_leaves_every_list_and_the_others_stay() {
+        let (gone, stays) = (FormId(0x100), FormId(0x101));
+        let mut social = Social::default();
+        for who in [gone, stays] {
+            social.greeted.insert(who);
+            social.turned.insert(who);
+            social.looks.insert(who, (FormId(0x14), LookTurn::Facing, 0.0));
+            for until in [&mut social.next_chat, &mut social.quiet, &mut social.observed, &mut social.fleeing] {
+                until.insert(who, 1.0);
+            }
+        }
+        social.sighted = Some(gone);
+        social.forget(gone);
+        let only = BTreeSet::from([stays]);
+        assert_eq!(social.greeted, only);
+        assert_eq!(social.turned, only);
+        assert_eq!(social.looks.keys().copied().collect::<BTreeSet<_>>(), only);
+        for until in [&social.next_chat, &social.quiet, &social.observed, &social.fleeing] {
+            assert_eq!(until.keys().copied().collect::<BTreeSet<_>>(), only);
+        }
+        assert_eq!(social.sighted, None);
+        social.sighted = Some(stays);
+        social.forget(gone);
+        assert_eq!(social.sighted, Some(stays), "the one in the sights is somebody else");
+    }
 
     fn def(ty: PackageType, general: u32, behaviour: u16, specific: u16) -> PackageDef {
         PackageDef { ty, flags: general, fallout_flags: behaviour, type_flags: specific, ..PackageDef::default() }
