@@ -15,8 +15,10 @@
 use fnv_world::land::{SIDE, SPACING};
 use fnv_world::land_surface::{grid_height_at, grid_triangles, Surface};
 use fnv_world::CELL_SIZE;
-use rapier3d::geometry::{ColliderBuilder, TriMeshFlags};
-use rapier3d::math::Vector;
+use rapier3d::geometry::{ColliderBuilder, SharedShape, TriMeshFlags};
+use rapier3d::math::{Pose, Rotation, Vector};
+use rapier3d::parry::shape::{HeightField, HeightFieldCellStatus, HeightFieldFlags};
+use rapier3d::parry::utils::Array2;
 
 /// Triangles of the LAND grid as stored, counter-clockwise seen from above (+z).
 pub fn triangles() -> Vec<[u32; 3]> {
@@ -45,6 +47,25 @@ pub fn collider_surface(grid: (i32, i32), surface: &Surface, k: f32) -> Collider
     ColliderBuilder::trimesh_with_flags(vertices, surface.triangles(), TriMeshFlags::FIX_INTERNAL_EDGES)
         .expect("the landscape grid is a valid mesh")
         .translation(origin)
+}
+
+/// The same surface as [`collider_surface`] as a height field: the same triangles, without
+/// the mesh's search tree, triangle numbers and edge normals, which take nearly all of the
+/// mesh's build time and memory. Not used by the game yet [design, physics.md §3].
+///
+/// parry's height field stands on its local x-z plane with y up; its rows run along z and
+/// its columns along x. Turned by a third about (1, 1, 1) its x, y, z are the world's y, z,
+/// x, so rows run along world x and columns along world y, and parry's zig-zag split is the
+/// south-west to north-east diagonal of the other surfaces here.
+pub fn height_field_surface(grid: (i32, i32), surface: &Surface, k: f32) -> ColliderBuilder {
+    let side = surface.side();
+    // parry stores columns one after the other: world x runs fastest, as in the surface.
+    let heights = Array2::new(side, side, surface.heights().iter().map(|h| h * k).collect());
+    let size = CELL_SIZE * k;
+    let mut field = HeightField::with_flags(heights, Vector::new(size, 1.0, size), HeightFieldFlags::FIX_INTERNAL_EDGES);
+    field.cells_statuses_mut().data_mut().fill(HeightFieldCellStatus::ZIGZAG_SUBDIVISION);
+    let middle = Vector::new((grid.0 as f32 + 0.5) * CELL_SIZE, (grid.1 as f32 + 0.5) * CELL_SIZE, 0.0) * k;
+    ColliderBuilder::new(SharedShape::new(field)).position(Pose::from_parts(middle, Rotation::from_xyzw(0.5, 0.5, 0.5, 0.5)))
 }
 
 /// Terrain height at (`x`, `y`) relative to the cell's south-west corner, on the surface

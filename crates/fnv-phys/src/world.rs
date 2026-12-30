@@ -374,6 +374,12 @@ impl PreparedTerrain {
         PreparedTerrain { grid, collider: crate::terrain::collider_surface(grid, surface, 1.0 / params.units_per_metre) }
     }
 
+    /// As [`PreparedTerrain::from_surface`], held as a height field instead of a mesh
+    /// (`crate::terrain::height_field_surface`). Not used by the game yet [design].
+    pub fn height_field(params: &PhysParams, grid: (i32, i32), surface: &fnv_world::land_surface::Surface) -> PreparedTerrain {
+        PreparedTerrain { grid, collider: crate::terrain::height_field_surface(grid, surface, 1.0 / params.units_per_metre) }
+    }
+
     fn build(k: f32, grid: (i32, i32), heights: &[f32]) -> PreparedTerrain {
         PreparedTerrain { grid, collider: crate::terrain::collider(grid, heights, k) }
     }
