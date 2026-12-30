@@ -171,12 +171,22 @@ pub fn due(frame: u64, id: u32, interval: u32) -> bool {
     interval <= 1 || (frame + u64::from(id)).is_multiple_of(u64::from(interval))
 }
 
+/// One node of [`Steps`].
+#[derive(Clone, Copy, Debug)]
+struct Node {
+    /// What was drawn when the newest pose came.
+    from: Bone,
+    /// Where it goes: its place in the newest pose that names it.
+    to: Bone,
+    /// Whether it is drawn: named by the newest pose, or still on its way.
+    drawn: bool,
+}
+
 /// An actor's last two poses, and what is drawn between them.
 #[derive(Clone, Debug, Default)]
 pub struct Steps {
-    /// By node: what was drawn when the newest pose came, and that pose. None: a node no
-    /// clip has moved yet.
-    nodes: Vec<Option<(Bone, Bone)>>,
+    /// By node. None: a node no pose has named yet.
+    nodes: Vec<Option<Node>>,
     /// The frame the newest pose came, and the frames it is reached in.
     at: Option<(u64, u32)>,
 }
@@ -195,24 +205,26 @@ impl Steps {
         self.at.is_none_or(|(at, n)| frame.saturating_sub(at) > u64::from(n))
     }
 
-    /// Take the pose sampled on `frame`, the next one being due in `interval` frames. Nodes
-    /// it does not name stay as they are. After a gap there is nothing to blend from: it is
-    /// drawn at once, and the next pose is wanted on the next frame, to have a way to go.
+    /// Take the pose sampled on `frame`, the next one being due in `interval` frames. A node it
+    /// does not name goes to the end of its way and is then left alone, for whoever else moves
+    /// it. After a gap there is nothing to blend from: the pose is drawn at once, and the next
+    /// one is wanted on the next frame, to have a way to go.
     pub fn push(&mut self, frame: u64, interval: u32, pose: &[(usize, Bone)]) {
         let gap = self.missed(frame);
         // What was drawn last is where the way to the new pose begins, also when the rate
         // has just changed: so nothing jumps.
         let f = self.share(frame.saturating_sub(1));
-        for (a, b) in self.nodes.iter_mut().flatten() {
-            let drawn = a.blend(b, f);
-            (*a, *b) = (drawn, drawn);
+        for n in self.nodes.iter_mut().flatten() {
+            n.from = n.from.blend(&n.to, f);
+            // After a gap the end of its way was perhaps never drawn: once more, then.
+            n.drawn &= gap || n.from != n.to;
         }
         for &(i, bone) in pose {
             if i >= self.nodes.len() {
                 self.nodes.resize(i + 1, None);
             }
-            let from = self.nodes[i].filter(|_| !gap).map_or(bone, |(a, _)| a);
-            self.nodes[i] = Some((from, bone));
+            let from = self.nodes[i].filter(|_| !gap).map_or(bone, |n| n.from);
+            self.nodes[i] = Some(Node { from, to: bone, drawn: true });
         }
         self.at = Some((frame, if gap { 1 } else { interval.max(1) }));
     }
@@ -225,10 +237,16 @@ impl Steps {
     /// The bones to draw on `frame`, by node, added to `out`.
     pub fn drawn(&self, frame: u64, out: &mut Vec<(usize, Bone)>) {
         let f = self.share(frame);
-        out.extend(self.nodes.iter().enumerate().filter_map(|(i, n)| n.as_ref().map(|(a, b)| (i, a.blend(b, f)))));
+        out.extend(self.nodes.iter().enumerate().filter_map(|(i, n)| n.as_ref().filter(|n| n.drawn).map(|n| (i, n.from.blend(&n.to, f)))));
     }
 
-    /// Forget the poses: the next one is drawn at once (another body, a leap in place).
+    /// Have the next pose drawn at once, as after a gap: there is no way from the last one to it
+    /// (a node hangs from another one now).
+    pub fn leap(&mut self) {
+        self.at = None;
+    }
+
+    /// Forget the poses, the nodes too (another body).
     pub fn forget(&mut self) {
         *self = Self::default();
     }
@@ -416,15 +434,70 @@ mod tests {
         assert_eq!(drawn(&s, 50), [(0, at(50.0))]);
     }
 
+    /// The nodes themselves: what is drawn on `frame` written to them.
+    fn write(s: &Steps, frame: u64, nodes: &mut [f32]) {
+        for (i, b) in drawn(s, frame) {
+            nodes[i] = b.translation[0];
+        }
+    }
+
     #[test]
     fn a_node_a_pose_does_not_name_stays() {
-        let mut s = Steps::default();
+        let (mut s, mut nodes) = (Steps::default(), [0.0; 3]);
         s.push(0, 2, &[(0, at(1.0)), (2, at(5.0))]);
+        write(&s, 0, &mut nodes);
         s.push(1, 2, &[(0, at(3.0))]);
-        assert_eq!(drawn(&s, 1), [(0, at(2.0)), (2, at(5.0))]);
-        assert_eq!(drawn(&s, 2), [(0, at(3.0)), (2, at(5.0))]);
+        write(&s, 1, &mut nodes);
+        assert_eq!(nodes, [2.0, 0.0, 5.0]);
+        // Something else moves it from now on: that is not written over.
+        nodes[2] = 9.0;
+        write(&s, 2, &mut nodes);
+        assert_eq!(nodes, [3.0, 0.0, 9.0]);
+        // Named again it sets off from where the poses left it.
+        s.push(3, 2, &[(0, at(3.0)), (2, at(7.0))]);
+        write(&s, 3, &mut nodes);
+        assert_eq!(nodes, [3.0, 0.0, 6.0]);
         s.forget();
         assert!(drawn(&s, 4).is_empty() && s.wants(5, 0, 4));
+    }
+
+    #[test]
+    fn a_node_left_on_its_way_gets_to_the_end_of_it() {
+        let (mut s, mut nodes) = (Steps::default(), [0.0; 2]);
+        s.push(0, 4, &[(0, at(0.0)), (1, at(0.0))]);
+        s.push(1, 4, &[(0, at(4.0)), (1, at(8.0))]);
+        write(&s, 1, &mut nodes);
+        assert_eq!(nodes, [1.0, 2.0]);
+        // The rate changes on the way, and the new pose does not name node 1 any more.
+        s.push(2, 2, &[(0, at(5.0))]);
+        write(&s, 2, &mut nodes);
+        assert_eq!(nodes, [3.0, 5.0]);
+        write(&s, 3, &mut nodes);
+        assert_eq!(nodes, [5.0, 8.0]);
+        s.push(4, 2, &[(0, at(5.0))]);
+        assert_eq!(drawn(&s, 4), [(0, at(5.0))], "there, and left alone");
+    }
+
+    #[test]
+    fn a_node_left_on_its_way_gets_to_the_end_of_it_over_a_gap_and_a_leap() {
+        for leap in [false, true] {
+            let (mut s, mut nodes) = (Steps::default(), [0.0; 2]);
+            s.push(0, 4, &[(0, at(0.0)), (1, at(0.0))]);
+            s.push(1, 4, &[(0, at(4.0)), (1, at(8.0))]);
+            write(&s, 1, &mut nodes);
+            assert_eq!(nodes, [1.0, 2.0]);
+            // Nothing is drawn for a while, or the actor leaps on the next frame.
+            let next = if leap { 2 } else { 50 };
+            if leap {
+                s.leap();
+            }
+            assert!(s.wants(next, 1, 4));
+            s.push(next, 4, &[(0, at(9.0))]);
+            write(&s, next, &mut nodes);
+            assert_eq!(nodes, [9.0, 8.0], "leap {leap}");
+            s.push(next + 1, 4, &[(0, at(9.0))]);
+            assert_eq!(drawn(&s, next + 1).len(), 1);
+        }
     }
 
     #[test]

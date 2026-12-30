@@ -182,6 +182,7 @@ mod aerial;
 mod fly;
 mod foot_ik;
 mod npc_diagonal;
+mod pose_pace;
 mod upright;
 mod foreign_modules;
 mod anti_lag;
@@ -2277,6 +2278,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(PreUpdate, (world::take_cell_work, world::respecialize_late_meshes).chain())
     .add_systems(Last, world::report)
     .add_systems(Update, (locomotion::walk_test, locomotion::script_turns, locomotion::turn_to, locomotion::drive, weapons::reparent).chain())
+    // Fewer new poses for people far away (off unless NVF_ACTOR_POSE_RATE=1).
+    .add_plugins(pose_pace::PosePacePlugin)
     .add_plugins(actor_materials::plugin)
     .add_systems(Update, timelapse.after(sky::update_sky))
     // Only the sun's casters that can shade the view's slice of each cascade (#1378).
@@ -2832,6 +2835,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                     100.0 * c.blend_frames as f64 / c.actor_frames.max(1) as f64,
                     c.tracks as f64 / c.actor_frames as f64
                     );
+                    if c.paced_frames > 0 {
+                        info!("pose rate: {:.1}% of {} actor frames blended between two poses, nothing sampled", 100.0 * c.between_frames as f64 / c.paced_frames as f64, c.paced_frames);
+                    }
                     info!("actor turns: {} actor frames playing a turn-on-the-spot clip", c.turn_frames);
                     info!("actor idle under movement: {} actor frames with the idle laid under another clip", c.under_frames);
                     info!("actor moves without a clip: {} actor frames moving with no movement clip showing; {} actor frames of a creature's blow on its head and neck over its run", c.clipless_frames, c.head_blow_frames);

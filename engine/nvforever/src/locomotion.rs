@@ -1165,6 +1165,10 @@ pub struct ActorAnimCost {
     pub dead_tracks: u64,
     /// Frames in which a creature's blow showed on its head and neck only, over its run.
     pub head_blow_frames: u64,
+    /// Frames of actors posed at a rate of their own (`pose_pace.rs`), summed over actors,
+    /// and the part of them on which nothing was sampled: their bones were blended.
+    pub paced_frames: u64,
+    pub between_frames: u64,
     pub peak: usize,
 }
 
@@ -1183,6 +1187,7 @@ type ActorAnimParts = (
     Option<&'static crate::talk_clips::TalkClip>,
     Option<&'static crate::limbs::ActorRig>,
     Has<crate::coop::Remote>,
+    Option<&'static mut crate::pose_pace::Paced>,
 );
 
 /// Actors posed in one task of [`drive`] on the compute pool.
@@ -1242,7 +1247,7 @@ type ActorAnimItem<'w, 's> = bevy::ecs::query::QueryItem<'w, 's, ActorAnimParts>
 /// one. Only the actor's own components are touched.
 #[allow(clippy::too_many_arguments)]
 fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32, target_scale: Option<(u32, f32)>, scratch: &mut Vec<(usize, Transform)>, out: &mut Vec<(Entity, Transform)>, cost: &mut ActorAnimCost) {
-    let (lo, player, weapon, dying, flinch, seated, idle, pose, creature, name, talk, rig, remote) = item;
+    let (lo, player, weapon, dying, flinch, seated, idle, pose, creature, name, talk, rig, remote, paced) = item;
     let (flinch, seated, idle, name, talk, rig) = (*flinch, *seated, *idle, *name, *talk, *rig);
     let dt = match (target_scale, rig) {
         (Some((target, scale)), Some(rig)) if rig.reference == target => dt * scale,
@@ -1305,7 +1310,7 @@ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32,
         if let Some(i) = idle {
             i.layers(player);
         }
-        cost.tracks += player.sample_into(scratch, out) as u64;
+        sample(player, paced.as_deref_mut(), weapon.as_deref(), scratch, out, cost);
         cost.actor_frames += 1;
         return;
     }
@@ -1401,8 +1406,23 @@ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32,
     let layers = player.layers.iter().flatten().count() as u64 + u64::from(under);
     cost.layer_frames += layers;
     cost.blend_frames += u64::from(layers > 1);
-    cost.tracks += player.sample_into(scratch, out) as u64;
+    sample(player, paced.as_deref_mut(), weapon.as_deref(), scratch, out, cost);
     cost.actor_frames += 1;
+}
+
+/// Sample the layers laid on `player` into `out`: on every frame, or for an actor with a rate
+/// of its own (`pose_pace.rs`) on its turns, with its bones blended in between.
+fn sample(player: &mut BlendPlayer, paced: Option<&mut crate::pose_pace::Paced>, weapon: Option<&crate::weapons::WeaponHold>, scratch: &mut Vec<(usize, Transform)>, out: &mut Vec<(Entity, Transform)>, cost: &mut ActorAnimCost) {
+    let tracks = match paced {
+        None => Some(player.sample_into(scratch, out)),
+        Some(p) => {
+            cost.paced_frames += 1;
+            let sampled = p.sample_into(player, weapon.and_then(|w| w.parent_node()), scratch, out);
+            cost.between_frames += u64::from(sampled.is_none());
+            sampled
+        }
+    };
+    cost.tracks += tracks.unwrap_or(0) as u64;
 }
 
 impl ActorAnimCost {
@@ -1423,6 +1443,8 @@ impl ActorAnimCost {
         self.finished_sampled_frames += o.finished_sampled_frames;
         self.dead_tracks += o.dead_tracks;
         self.head_blow_frames += o.head_blow_frames;
+        self.paced_frames += o.paced_frames;
+        self.between_frames += o.between_frames;
     }
 }
 
