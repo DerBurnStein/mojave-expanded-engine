@@ -339,16 +339,37 @@ pub fn fnv1a(bytes: &[u8], mut h: u64) -> u64 {
 }
 pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 
+/// Whether `res` is a texture size the generator takes.
+pub fn check_res(res: usize) -> Result<(), String> {
+    if (16..=4096).contains(&res) && res.is_power_of_two() {
+        Ok(())
+    } else {
+        Err(format!("{res}: expected a power of two from 16 to 4096"))
+    }
+}
+
+/// The plugin files of the mod folders among `layers`, the folders loose files come from
+/// (`Vfs::loose_roots`), by lower-case name, found as the start finds the ones it opens
+/// (`layered_plugin_files`: also deeper in a mod's folder). It walks those folders whole.
+pub fn mod_plugins(data_dir: &Path, layers: &[PathBuf]) -> HashMap<String, PathBuf> {
+    let mods: Vec<PathBuf> = layers.iter().filter(|l| *l != data_dir).cloned().collect();
+    fnv_install::plugins::layered_plugin_files(&mods, None)
+}
+
 /// Cache key over the generator version, parameters, worldspace and load order (file
 /// name, size and modification time of each plugin), plus a human-readable manifest.
-pub fn cache_key(params: &GenParams, world: &str, data_dir: &Path, plugins: &[String]) -> (String, String) {
+/// `layered`: the mods' plugins ([`mod_plugins`]). They are not in `data_dir`; looked for
+/// there alone they counted as size 0, so a mod's new version kept the ground made from its
+/// old one.
+pub fn cache_key(params: &GenParams, world: &str, data_dir: &Path, layered: &HashMap<String, PathBuf>, plugins: &[String]) -> (String, String) {
     let mut manifest = format!(
         "NVForever generated LOD (docs/design/generated-lod.md). Game-derived: do not share.\n\
          generator {GENERATOR_VERSION}\nres {}\ntile {}\nworld {world}\n",
         params.res, params.tile
     );
     for p in plugins {
-        let meta = std::fs::metadata(fnv_install::child_ci(data_dir, p).unwrap_or_else(|| data_dir.join(p))).ok();
+        let file = layered.get(&p.to_ascii_lowercase()).cloned();
+        let meta = std::fs::metadata(file.or_else(|| fnv_install::child_ci(data_dir, p)).unwrap_or_else(|| data_dir.join(p))).ok();
         let size = meta.as_ref().map_or(0, |m| m.len());
         let mtime = meta
             .and_then(|m| m.modified().ok())
@@ -403,6 +424,13 @@ impl GenCache {
         std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
     }
+
+    /// Keep a baked chunk for the next start. One that cannot be written (a full disk) is
+    /// drawn all the same and baked again next time.
+    fn keep(&self, chunk: (i32, i32), diffuse: &[u8], normals: &[u8]) -> Result<(), String> {
+        self.write(&self.file(chunk, "diffuse"), diffuse)?;
+        self.write(&self.file(chunk, "normals"), normals)
+    }
 }
 
 /// A decoded level, or `None` when the texture could not be read.
@@ -456,6 +484,37 @@ fn decode_level(bytes: &[u8], target: usize) -> Option<Mip> {
     Some(Mip { w, h, px })
 }
 
+/// How finely a chunk is baked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Detail {
+    /// By [`GenJob::params`].
+    Fine,
+    /// By [`FarGround::params`].
+    Far,
+}
+
+/// A chunk (its south-west cell) and how finely to bake it.
+pub type Bake = ((i32, i32), Detail);
+
+/// [`GenJob::detail`] with far chunks beginning `beyond` squares away (`None`: nowhere).
+fn detail_at(beyond: Option<i32>, squares: i32, now: Option<Detail>) -> Detail {
+    let kept = if now == Some(Detail::Fine) { 2 } else { 0 };
+    match beyond {
+        Some(beyond) if squares > beyond + kept => Detail::Far,
+        _ => Detail::Fine,
+    }
+}
+
+/// How chunks far from the camera are baked, where a mod's settings tell them from the
+/// near ones (world_lod.rs).
+#[derive(Clone)]
+pub struct FarGround {
+    /// Chunks more than this many squares from the camera's.
+    pub beyond: i32,
+    pub params: GenParams,
+    pub cache: Option<GenCache>,
+}
+
 /// Everything a bake task needs; cheap to clone per chunk.
 #[derive(Clone)]
 pub struct GenJob {
@@ -466,6 +525,8 @@ pub struct GenJob {
     pub data: GameData,
     pub params: GenParams,
     pub cache: Option<GenCache>,
+    /// `None`: every chunk is [`Detail::Fine`].
+    pub far: Option<FarGround>,
     pub mips: Arc<MipStore>,
     /// Generate even where a mod ships its own distant ground (`--lodgen-over-mods`).
     pub over_mods: bool,
@@ -484,7 +545,7 @@ pub fn mods_own_ground(vfs: &fnv_vfs::Vfs, world: &str, chunk: (i32, i32)) -> bo
 }
 
 /// Whether the VFS source `source` (an archive's file name, or `loose`) is one the game ships.
-fn is_game_source(source: &str) -> bool {
+pub(crate) fn is_game_source(source: &str) -> bool {
     let lower = source.to_ascii_lowercase();
     let Some(stem) = lower.strip_suffix(".bsa") else { return false };
     let owner = stem.split(" - ").next().unwrap_or(stem);
@@ -510,11 +571,28 @@ impl GenJob {
         let world = self.index.worldspaces.get(&self.index.lod_world(self.world)).and_then(|w| w.edid.as_deref());
         world.is_some_and(|w| mods_own_ground(&self.data.vfs, &w.to_ascii_lowercase(), chunk))
     }
+
+    /// The parameters and cache of chunks baked at `detail`.
+    pub fn at(&self, detail: Detail) -> (&GenParams, Option<&GenCache>) {
+        match &self.far {
+            Some(far) if detail == Detail::Far => (&far.params, far.cache.as_ref()),
+            _ => (&self.params, self.cache.as_ref()),
+        }
+    }
+
+    /// How finely the chunk `squares` from the camera's is to be baked, given what is drawn
+    /// there now. A fine one is kept until it is well outside, so walking to and fro
+    /// over the border does not bake again.
+    pub fn detail(&self, squares: i32, now: Option<Detail>) -> Detail {
+        detail_at(self.far.as_ref().map(|f| f.beyond), squares, now)
+    }
+
     /// Gather, bake (or read from the cache) one chunk. `Ok(None)`: no LAND in it.
-    pub fn run(&self, chunk: (i32, i32)) -> Result<Option<Baked>, String> {
-        let cached = self.cache.as_ref().and_then(|c| c.read(chunk));
+    pub fn run(&self, (chunk, detail): Bake) -> Result<Option<Baked>, String> {
+        let (params, cache) = self.at(detail);
+        let cached = cache.and_then(|c| c.read(chunk));
         let parts = if cached.is_some() { LandParts::HEIGHTS } else { LandParts::ALL };
-        let cells = self.gather(chunk, parts);
+        let cells = self.gather(chunk, parts, params);
         if cells.iter().all(Option::is_none) {
             return Ok(None);
         }
@@ -522,21 +600,20 @@ impl GenJob {
         if let Some((diffuse, normals)) = cached {
             return Ok(Some(Baked { heights, diffuse, normals, baked: false }));
         }
-        let res = self.params.res;
+        let res = params.res;
         let origin = Vec2::new(chunk.0 as f32 * CELL_SIZE, chunk.1 as f32 * CELL_SIZE);
-        let diffuse = encode_dds_bc1(&diffuse_rgba(mip_chain(bake_diffuse(&cells, res, self.params.tile, origin), res, false)));
+        let diffuse = encode_dds_bc1(&diffuse_rgba(mip_chain(bake_diffuse(&cells, res, params.tile, origin), res, false)));
         let normals = encode_dds_bc1(&normal_rgba(mip_chain(bake_normals(&cells, res / 2), res / 2, true)));
-        if let Some(c) = &self.cache {
-            c.write(&c.file(chunk, "diffuse"), &diffuse)?;
-            c.write(&c.file(chunk, "normals"), &normals)?;
+        if let Some(Err(e)) = cache.map(|c| c.keep(chunk, &diffuse, &normals)) {
+            bevy::log::warn_once!("generated LOD: made, but not kept for the next start: {e}");
         }
         Ok(Some(Baked { heights, diffuse, normals, baked: true }))
     }
 
-    fn gather(&self, chunk: (i32, i32), parts: LandParts) -> ChunkCells {
+    fn gather(&self, chunk: (i32, i32), parts: LandParts, params: &GenParams) -> ChunkCells {
         let grid = self.index.worldspaces.get(&self.world).map(|w| &w.grid);
         // Bake texels per texture repeat: pick the texture level closest above it.
-        let target = ((self.params.tile * self.params.res as f32 / CHUNK_SIZE).ceil() as usize).max(1);
+        let target = ((params.tile * params.res as f32 / CHUNK_SIZE).ceil() as usize).max(1);
         let mut ltex: HashMap<u32, Option<String>> = HashMap::new();
         let mut cells = Vec::with_capacity(16);
         for cy in 0..CHUNK_CELLS {
@@ -595,7 +672,7 @@ impl GenJob {
 }
 
 /// A finished bake: the chunk and what [`GenJob::run`] returned for it.
-pub type BakeResult = ((i32, i32), Result<Option<Baked>, String>);
+pub type BakeResult = (Bake, Result<Option<Baked>, String>);
 
 /// Bake threads of their own, at the lowest thread priority, so generated terrain only
 /// uses cores the frame leaves free. Bakes on Bevy's async compute pool held a frame until
@@ -613,26 +690,37 @@ struct BakerShared {
 #[derive(Default)]
 struct BakerQueue {
     /// Chunks waiting, the next to bake first.
-    waiting: std::collections::VecDeque<(i32, i32)>,
+    waiting: std::collections::VecDeque<Bake>,
     /// Finished bakes, oldest first.
     done: std::collections::VecDeque<BakeResult>,
+    /// Bake threads that started.
+    threads: usize,
     closed: bool,
 }
 
 impl Baker {
     pub fn new(job: GenJob, threads: usize) -> Baker {
+        Self::with(threads.max(1), move |chunk| job.run(chunk))
+    }
+
+    /// `threads` threads that `run` the waiting chunks. Every chunk scheduled gets a result:
+    /// what stands on one's ground waits for it (lod.rs `AwaitedGround`), so a bake that
+    /// panics has failed, and so has every one when no thread could be started.
+    fn with(threads: usize, run: impl Fn(Bake) -> Result<Option<Baked>, String> + Clone + Send + 'static) -> Baker {
         let shared = Arc::new(BakerShared { state: Mutex::new(BakerQueue::default()), wake: Default::default() });
-        for i in 0..threads.max(1) {
-            let (shared, job) = (shared.clone(), job.clone());
+        for i in 0..threads {
+            let (thread_shared, run) = (shared.clone(), run.clone());
             let spawned = std::thread::Builder::new().name(format!("lodgen {i}")).spawn(move || {
                 lowest_thread_priority();
-                while let Some(chunk) = shared.next() {
-                    let result = job.run(chunk);
-                    shared.state.lock().unwrap().done.push_back((chunk, result));
+                while let Some(chunk) = thread_shared.next() {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(chunk)));
+                    let result = result.unwrap_or_else(|_| Err("its bake panicked".into()));
+                    thread_shared.state.lock().unwrap().done.push_back((chunk, result));
                 }
             });
-            if let Err(e) = spawned {
-                warn!("generated LOD: cannot start a bake thread: {e}");
+            match spawned {
+                Ok(_) => shared.state.lock().unwrap().threads += 1,
+                Err(e) => warn!("generated LOD: cannot start a bake thread: {e}"),
             }
         }
         Baker { shared }
@@ -642,14 +730,18 @@ impl Baker {
     /// handed to the baker whose results have not been taken; chunks in it that are being
     /// baked or are done are not queued again, and waiting chunks left out of `want`
     /// leave it.
-    pub fn schedule(&self, want: &[(i32, i32)], pending: &mut HashSet<(i32, i32)>) {
+    pub fn schedule(&self, want: &[Bake], pending: &mut HashSet<Bake>) {
         let mut s = self.shared.state.lock().unwrap();
-        let was: HashSet<(i32, i32)> = s.waiting.drain(..).collect();
+        let was: HashSet<Bake> = s.waiting.drain(..).collect();
         for c in &was {
             pending.remove(c);
         }
         s.waiting = want.iter().copied().filter(|c| was.contains(c) || !pending.contains(c)).collect();
         pending.extend(s.waiting.iter().copied());
+        if s.threads == 0 {
+            let left = std::mem::take(&mut s.waiting);
+            s.done.extend(left.into_iter().map(|c| (c, Err("no bake thread could be started".into()))));
+        }
         self.shared.wake.notify_all();
     }
 
@@ -668,7 +760,7 @@ impl Drop for Baker {
 
 impl BakerShared {
     /// The next chunk to bake, waiting for one; `None` once the baker is dropped.
-    fn next(&self) -> Option<(i32, i32)> {
+    fn next(&self) -> Option<Bake> {
         let mut s = self.state.lock().unwrap();
         loop {
             if s.closed {
@@ -850,11 +942,97 @@ mod tests {
     fn cache_key_depends_on_inputs() {
         let p = GenParams { res: 1024, step: 2, tile: 682.0 };
         let dir = Path::new("does-not-exist");
-        let a = cache_key(&p, "WastelandNV", dir, &["A.esm".into()]).0;
-        assert_ne!(a, cache_key(&GenParams { res: 512, ..p.clone() }, "WastelandNV", dir, &["A.esm".into()]).0);
-        assert_ne!(a, cache_key(&p, "Other", dir, &["A.esm".into()]).0);
-        assert_ne!(a, cache_key(&p, "WastelandNV", dir, &["A.esm".into(), "B.esm".into()]).0);
-        assert_eq!(a, cache_key(&p, "WastelandNV", dir, &["A.esm".into()]).0);
+        let none = HashMap::new();
+        let a = cache_key(&p, "WastelandNV", dir, &none, &["A.esm".into()]).0;
+        assert_ne!(a, cache_key(&GenParams { res: 512, ..p.clone() }, "WastelandNV", dir, &none, &["A.esm".into()]).0);
+        assert_ne!(a, cache_key(&p, "Other", dir, &none, &["A.esm".into()]).0);
+        assert_ne!(a, cache_key(&p, "WastelandNV", dir, &none, &["A.esm".into(), "B.esm".into()]).0);
+        assert_eq!(a, cache_key(&p, "WastelandNV", dir, &none, &["A.esm".into()]).0);
+    }
+
+    #[test]
+    fn cache_key_follows_a_plugin_in_a_mod_folder() {
+        let p = GenParams { res: 1024, step: 2, tile: 682.0 };
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+        let (data, low, high) = (folder("Data"), folder("low"), folder("high"));
+        let plugins = ["Game.esm".to_string(), "Mod.esm".to_string()];
+        let key = |layers: &[PathBuf]| cache_key(&p, "World", &data, &mod_plugins(&data, layers), &plugins);
+        std::fs::write(data.join("Game.esm"), b"game").unwrap();
+        // Without mod folders the key is what it always was.
+        assert_eq!(key(&[]), key(std::slice::from_ref(&data)));
+        let layers = [data.clone(), low.clone(), high.clone()];
+        let absent = key(&layers);
+        assert_eq!(absent, key(&[]), "no plugin in them: nothing to follow");
+        std::fs::write(low.join("mod.esm"), b"one").unwrap();
+        let first = key(&layers);
+        assert_ne!(first.0, absent.0);
+        assert!(first.1.contains("plugin Mod.esm 3 "), "{}", first.1);
+        // A new version of it, then a higher folder's own.
+        std::fs::write(low.join("mod.esm"), b"three").unwrap();
+        assert!(key(&layers).1.contains("plugin Mod.esm 5 "));
+        std::fs::write(high.join("Mod.esm"), b"longest").unwrap();
+        assert!(key(&layers).1.contains("plugin Mod.esm 7 "));
+        // One that lies deeper in its mod's folder, as the launcher lists it.
+        std::fs::remove_file(high.join("Mod.esm")).unwrap();
+        std::fs::create_dir_all(high.join("Main files")).unwrap();
+        std::fs::write(high.join("Main files").join("Mod.esm"), b"deeper one").unwrap();
+        assert!(key(&layers).1.contains("plugin Mod.esm 10 "));
+    }
+
+    /// Every result of `want`, however long the threads take to give it.
+    fn results(baker: &Baker, want: &[Bake]) -> Vec<BakeResult> {
+        let mut pending = HashSet::new();
+        baker.schedule(want, &mut pending);
+        assert_eq!(pending.len(), want.len());
+        let mut out = Vec::new();
+        while out.len() < want.len() {
+            match baker.try_recv() {
+                Some(r) => out.push(r),
+                None => std::thread::yield_now(),
+            }
+        }
+        out.sort_by_key(|(bake, _)| *bake);
+        out
+    }
+
+    #[test]
+    fn a_bake_that_panics_or_that_no_thread_takes_has_failed() {
+        let want = [((0, 0), Detail::Fine), ((4, 0), Detail::Fine)];
+        let one = Baker::with(1, |(chunk, _)| if chunk == (0, 0) { panic!("a made-up fault") } else { Ok(None) });
+        let got = results(&one, &want);
+        assert!(got[0].1.is_err(), "its square must not stay awaited");
+        assert!(matches!(got[1].1, Ok(None)), "the thread goes on with the next one");
+        let none = Baker::with(0, |_| Ok(None));
+        assert!(results(&none, &want).iter().all(|(_, r)| r.is_err()));
+    }
+
+    #[test]
+    fn a_chunk_that_cannot_be_kept_says_so_and_no_more() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("in the way");
+        std::fs::write(&file, b"x").unwrap();
+        let cache = |dir: PathBuf| GenCache { dir, manifest: "m".into(), game: None };
+        assert!(cache(file.join("lod")).keep((0, 0), b"d", b"n").is_err());
+        cache(tmp.path().join("lod")).keep((0, 0), b"d", b"n").unwrap();
+        assert_eq!(std::fs::read(tmp.path().join("lod").join("x0.y0.normals.dds")).unwrap(), b"n");
+    }
+
+    #[test]
+    fn far_chunks_are_coarse_and_near_ones_fine() {
+        // One detail for all: today's.
+        assert_eq!(detail_at(None, 40, None), Detail::Fine);
+        assert_eq!(detail_at(Some(4), 4, None), Detail::Fine);
+        assert_eq!(detail_at(Some(4), 5, None), Detail::Far);
+        // Walking off, a fine one stays two squares longer; coming back, it is baked at 4.
+        assert_eq!(detail_at(Some(4), 6, Some(Detail::Fine)), Detail::Fine);
+        assert_eq!(detail_at(Some(4), 7, Some(Detail::Fine)), Detail::Far);
+        assert_eq!(detail_at(Some(4), 5, Some(Detail::Far)), Detail::Far);
+        assert_eq!(detail_at(Some(4), 4, Some(Detail::Far)), Detail::Fine);
     }
 
     #[test]

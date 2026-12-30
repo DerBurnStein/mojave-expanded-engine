@@ -64,6 +64,45 @@ A chunk whose level-4 diffuse texture comes from a mod (a loose file, or an arch
 game does not ship, as a modlist's LODGen output) is not generated: the mod's chunk is
 drawn there (from forever-sunset 67bb0db74). `--lodgen-over-mods` generates it anyway.
 
+### Settings a mod ships
+
+[design] The game's distant ground files show the game's own landscape. A mod that rebuilds
+a worldspace, or makes it larger, has other ground: beyond the generated chunks the old hills
+would stand, or nothing. The mod can say for one worldspace how far and how finely its
+ground is generated (`engine/nvforever/src/world_lod.rs`):
+
+```
+<mod folder>\lodsettings\<worldspace editor ID>.nvforever.json
+```
+
+```json
+{
+  "near_distance": 250000,
+  "radius": 16,
+  "resolution": 1024,
+  "far_resolution": 256,
+  "game_ground": false
+}
+```
+
+| Key | What it sets | Left out |
+|---|---|---|
+| `near_distance` | the finest level within this many game units, as `--lod-near-distance` | 50,000 |
+| `radius` | ground is generated within this many squares of 4 x 4 cells, 0 to 64, as `--lodgen-radius` | as many as `near_distance` reaches; 4 without that |
+| `resolution` | texels per square's side, a power of two from 16 to 4096, as `--lodgen-res` | 1024 |
+| `far_resolution` | the same for squares more than 4 away, whose mesh then has a vertex every 4 landscape steps (512 units) | `resolution`, and the mesh of the near squares |
+| `game_ground` | `false`: the game's own distant ground files are never drawn there, also not while a square is being generated; files a mod ships are. Object blocks and trees appear with the ground under them, not before it | `true` |
+
+The file lies beside the game's `lodsettings\<worldspace>.dlodsettings`, which the original
+game reads and which this one does not replace. It is read like any other file of the data (loose, or in a
+mod's archive), at the start and at each change of worldspace. It counts for the worldspace
+of that name alone, not for one that shows its distant files (`Use LOD Data`). Without
+the file nothing differs from the rules above. A start option given wins over the file; with
+`--no-lodgen` the file is not read. A file that cannot be used is named in the log and
+counts as none; keys not known are named and the rest is used, so that a mod can use later
+keys. Ground reaches to 250,000 units by default (`--lod-terrain-distance`), so that
+`near_distance` leaves no coarser level anywhere.
+
 ## 3. Cache layout
 
 ```
@@ -74,9 +113,12 @@ drawn there (from forever-sunset 67bb0db74). `--lodgen-over-mods` generates it a
 ```
 
 `<key>` is a 64-bit FNV-1a hash (hex) of: generator version, `res`, the terrain tile size,
-the worldspace, and each plugin's file name, size and modification time in load order.
+the worldspace, and each plugin's file name, size and modification time in load order (the
+file the start finds among the mod folders, also deeper in one of them, else the one in
+`Data`).
 Files are written to a temporary name and renamed, so a crash never leaves a truncated
-entry under the final name. About 1 MB per chunk; WastelandNV's playable area is roughly
+entry under the final name. A chunk that cannot be written (a full disk) is drawn all the
+same and baked again at the next start; the log says so once. About 1 MB per chunk; WastelandNV's playable area is roughly
 250 MB if every chunk is visited.
 
 ## 4. Runtime
@@ -86,7 +128,9 @@ not Bevy's async compute pool, whose render-pipeline compiles a frame can wait o
 streaming-hitches.md §3), nearest chunks first; chunks the camera left behind are taken
 off the queue (one being baked finishes). A chunk shows the game's LOD until its bake (or
 cache read) is ready; finished bakes are uploaded two a frame and only their chunks are
-rebuilt. Decoded layer textures (one mip level each) are shared between the threads. The overlay reports generated
+rebuilt. A bake that panics counts as failed, and so do all of them if no thread can be started:
+where a mod turned the game's ground off, blocks and trees wait for their ground, and must not
+wait for ever. Decoded layer textures (one mip level each) are shared between the threads. The overlay reports generated
 chunks drawn and still baking; `--run-seconds` logs frames per second and chunks baked
 or read from the cache; `--screenshot` waits until no chunk is baking.
 

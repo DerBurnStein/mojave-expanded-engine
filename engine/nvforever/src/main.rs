@@ -415,6 +415,7 @@ mod window_icon;
 mod window_mode;
 mod keep_awake;
 mod world;
+mod world_lod;
 mod worldspace;
 mod zones;
 
@@ -470,39 +471,61 @@ fn parse_vec<const N: usize>(s: &str) -> Option<[f32; N]> {
     v.try_into().ok()
 }
 
-/// The distant LOD distances from the command line (lod.rs).
-fn lod_settings(args: &Args) -> lod::LodSettings {
+/// The distant LOD distances from the command line (lod.rs) and the mod's own for the
+/// world (world_lod.rs).
+fn lod_settings(args: &Args, own: &world_lod::WorldLod) -> lod::LodSettings {
     lod::LodSettings {
         far: args.lod_distance.max(0.0),
         terrain_far: args.lod_terrain_distance.max(0.0),
-        near: args.lod_near_distance.max(0.0),
+        near: own.near(args.lod_near_distance).max(0.0),
         split: args.lod_split.max(0.0),
         trees: args.tree_distance.max(0.0),
     }
 }
 
+/// The settings a mod ships for the distant ground of the world drawn (world_lod.rs): none
+/// with generated ground off, which they are about.
+fn world_lod(args: &Args, world: &WorldData, game: &GameData) -> world_lod::WorldLod {
+    match &world.index.worldspaces[&world.world].edid {
+        Some(name) if !args.no_lodgen => world_lod::WorldLod::of(game, name),
+        _ => Default::default(),
+    }
+}
+
+/// The generated terrain's state for a world, by the command line and the mod's own
+/// settings for it.
+fn generated_ground(args: &Args, world: &WorldData, game: &GameData, own: &world_lod::WorldLod) -> Result<lod::GenState, String> {
+    Ok(lod::GenState::new(lodgen_job(args, world, game, own)?, own.squares(args.lodgen_radius).max(0)))
+}
+
 /// The generated-terrain job: parameters, cache folder (NVForever's home, never the game's
 /// folder) and shared data (docs/design/generated-lod.md).
-fn lodgen_job(args: &Args, world: &WorldData, game: &GameData) -> Result<lodgen::GenJob, String> {
-    let (res, step) = (args.lodgen_res, args.lodgen_step);
-    if !(16..=4096).contains(&res) || !res.is_power_of_two() {
-        return Err(format!("--lodgen-res {res}: expected a power of two from 16 to 4096"));
-    }
+fn lodgen_job(args: &Args, world: &WorldData, game: &GameData, own: &world_lod::WorldLod) -> Result<lodgen::GenJob, String> {
+    // The mod folders are the run's; walking them again for each worldspace would hold it up.
+    static MOD_PLUGINS: std::sync::OnceLock<std::collections::HashMap<String, std::path::PathBuf>> = std::sync::OnceLock::new();
+    let mod_plugins = MOD_PLUGINS.get_or_init(|| lodgen::mod_plugins(args.data(), game.vfs.loose_roots()));
+    let step = args.lodgen_step;
+    lodgen::check_res(args.lodgen_res).map_err(|e| format!("--lodgen-res {e}"))?;
     if step == 0 || 32 % step != 0 {
         return Err(format!("--lodgen-step {step}: expected 1, 2, 4, 8, 16 or 32"));
     }
-    let params = lodgen::GenParams { res, step, tile: args.terrain_tile };
+    let (params, far_params) = own.params(lodgen::GenParams { res: args.lodgen_res, step, tile: args.terrain_tile });
     let world_name = world.index.worldspaces[&world.world].edid.clone().unwrap_or_default();
-    let cache = fnv_install::EngineHome::user().map(|home| {
-        let (key, manifest) = lodgen::cache_key(&params, &world_name, args.data(), &args.plugins);
-        let dir = home.cache().join("lod").join(world_name.to_ascii_lowercase()).join(key);
-        info!("generated LOD cache: {}", dir.display());
-        lodgen::GenCache { dir, manifest, game: fnv_install::GameInstall::open(args.data()).ok() }
-    });
+    let cache_for = |params: &lodgen::GenParams| {
+        fnv_install::EngineHome::user().map(|home| {
+            let (key, manifest) = lodgen::cache_key(params, &world_name, args.data(), mod_plugins, &args.plugins);
+            let dir = home.cache().join("lod").join(world_name.to_ascii_lowercase()).join(key);
+            info!("generated LOD cache: {}", dir.display());
+            lodgen::GenCache { dir, manifest, game: fnv_install::GameInstall::open(args.data()).ok() }
+        })
+    };
+    let cache = cache_for(&params);
     if cache.is_none() {
         warn!("no NVForever home folder: generated LOD is not cached");
     }
+    let far = far_params.map(|params| lodgen::FarGround { beyond: world_lod::FINE_SQUARES, cache: cache_for(&params), params });
     Ok(lodgen::GenJob {
+        far,
         lo: world.lo,
         schema: world.schema,
         index: world.index,
@@ -1524,11 +1547,12 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // (world::travel), with generated terrain for the start worldspace. Also with
     // --no-lod: the settings page can switch distant LOD on.
     let t0 = std::time::Instant::now();
+    let own_lod = world_lod(&args, &world, &game);
     let lodgen = if args.no_lodgen {
         None
     } else {
-        match lodgen_job(&args, &world, &game) {
-            Ok(job) => Some(lod::GenState::new(job, args.lodgen_radius.max(0))),
+        match generated_ground(&args, &world, &game, &own_lod) {
+            Ok(gen) => Some(gen),
             Err(e) => return fail(e),
         }
     };
@@ -2086,7 +2110,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .insert_resource(sky_state)
     .insert_resource(screen_modifiers)
     .insert_resource(fly::AutoFly(args.auto_fly))
-    .insert_resource(lod::LodState::new(&world, lod_settings(&args), !args.no_lod && interior.is_none(), lodgen).with_grids(lod_grids))
+    .insert_resource(lod::LodState::new(&world, lod_settings(&args, &own_lod), !args.no_lod && interior.is_none(), lodgen).with_grids(lod_grids).with_game_ground(own_lod.game_ground.unwrap_or(true)))
     // What each object block holds by cell (#3014, the distant objects read it).
     .init_resource::<lod::BlockContents>()
     .insert_resource(TerrainSettings { tile: args.terrain_tile })
@@ -3777,7 +3801,7 @@ fn advance_animations(
 /// exit.
 #[allow(clippy::too_many_arguments)]
 fn screenshot_and_exit(
-    mut frames: Local<u32>,
+    mut taken: Local<bool>,
     mut elapsed: Local<f32>,
     mut ready_at: Local<Option<f32>>,
     time: Res<Time>,
@@ -3789,7 +3813,6 @@ fn screenshot_and_exit(
     lod: Res<lod::LodState>,
     mut commands: Commands,
 ) {
-    *frames += 1;
     *elapsed += time.delta_secs();
     let side = (2 * streamer.radius + 1) as usize;
     let want = if streamer.interior.is_some() { 1 } else { side * side };
@@ -3803,7 +3826,7 @@ fn screenshot_and_exit(
     }
     let Some(r) = *ready_at else { return };
     // Pipelines compile during the first seconds; give them time after the last load.
-    if *frames < 10_000 && *elapsed >= r + args.screenshot_delay.max(0.0) {
+    if !*taken && *elapsed >= r + args.screenshot_delay.max(0.0) {
         if let Some(path) = &args.screenshot {
             for f in models.failures.iter().take(20) {
                 warn!("model: {f}");
@@ -3812,6 +3835,7 @@ fn screenshot_and_exit(
                 warn!("texture: {f}");
             }
             info!("models failed {}, textures failed {}", models.failures.len(), textures.failures.len());
+            info!("distant LOD at the picture: {}; {}", lod.describe(), lod.describe_ground());
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path.clone()));
             if let Some(fj) = &args.frame_json {
                 if let Err(e) = write_frame_json(fj, path, &args, &sky) {
@@ -3819,9 +3843,9 @@ fn screenshot_and_exit(
                 }
             }
         }
-        *frames = 10_000;
+        *taken = true;
         *ready_at = Some(*elapsed);
-    } else if *frames >= 10_000 && *elapsed >= r + 3.0 {
+    } else if *taken && *elapsed >= r + 3.0 {
         commands.write_message(AppExit::Success);
     }
 }

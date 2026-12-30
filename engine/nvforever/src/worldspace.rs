@@ -26,7 +26,7 @@
 //! Oasis, Paradise Falls and the DC roof worlds set more.
 
 use fnv_extender::traits::*;
-use crate::lod::{GenState, LodState};
+use crate::lod::LodState;
 use crate::sky::{self, CloudLayer, MoonDisc, SkyDome, SkyState, Stars, Sun};
 use crate::water::DistantWater;
 use crate::world::WorldData;
@@ -265,11 +265,12 @@ pub(crate) fn switch_to<S: Into<Option<SkyState>>>(
 
     lod.set_enabled(commands, false);
     // Also with --no-lod: the settings page can switch distant LOD on later.
+    let own = crate::world_lod(args, world, game);
     let gen = if args.no_lodgen {
         None
     } else {
-        match crate::lodgen_job(args, world, game) {
-            Ok(job) => Some(GenState::new(job, args.lodgen_radius.max(0))),
+        match crate::generated_ground(args, world, game, &own) {
+            Ok(gen) => Some(gen),
             Err(e) if strict => return Err(format!("generated LOD for {name}: {e}")),
             Err(e) => {
                 warn!("render: generated LOD for {name}: {e}");
@@ -277,7 +278,9 @@ pub(crate) fn switch_to<S: Into<Option<SkyState>>>(
             }
         }
     };
-    *lod = LodState::new(world, crate::lod_settings(args), !args.no_lod, gen).with_grids(crate::lod::lod_grids(game, world));
+    *lod = LodState::new(world, crate::lod_settings(args, &own), !args.no_lod, gen)
+        .with_grids(crate::lod::lod_grids(game, world))
+        .with_game_ground(own.game_ground.unwrap_or(true));
 
     water.clear(commands);
     Ok(())
