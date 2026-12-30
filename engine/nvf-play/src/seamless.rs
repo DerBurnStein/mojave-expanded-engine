@@ -200,7 +200,8 @@ pub struct StagedPlace {
 /// How a crossing goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SwapMode {
-    /// The door's far side was staged and ready at E, into a place drawn before in this run:
+    /// The door's far side was staged and ready at E, into a place drawn before in this run
+    /// or with its pipelines made ahead ([`Staged::shows_whole`]):
     /// no black, the place entered shows in the next frame.
     Cut,
     /// It was not: the screen goes black and stays black until the place entered is in and
@@ -302,6 +303,10 @@ pub struct Staged {
     /// [observed 2026-12-05: 47 pipelines asked as the Prospector Saloon first showed, the
     /// view one colour for over a second; 86 out of the General Store, 2.5 s].
     pub seen: std::collections::HashSet<Location>,
+    /// The staged place whose pipelines are all made ahead ([`StagedPipelines`],
+    /// [`stage::stage`] writes it every frame): a cut into it shows it whole at its first
+    /// visit too [design].
+    pub made: Option<Location>,
     /// The places nvforever reported it does not draw ahead ([`StagedRender::declined`]): never
     /// staged again in this run; their doors travel behind black ([`stage::declined`]).
     pub declined: std::collections::HashSet<Location>,
@@ -347,13 +352,19 @@ impl Staged {
         self.place.as_ref().is_some_and(|p| swap::stands_in(world, actor, p.link.dest) == Some(true))
     }
 
+    /// Whether the first frame after a cut into `dest` shows it whole: it was drawn before in
+    /// this run ([`Staged::seen`]), or its pipelines are made ahead ([`Staged::made`]).
+    pub fn shows_whole(&self, dest: Location) -> bool {
+        self.seen.contains(&dest) || self.made == Some(dest)
+    }
+
     /// E took `link.door`, its teleport deferred: a cut when its far side is staged and ready
-    /// and a place drawn before in this run ([`Staged::seen`]), else the black held until it
+    /// and shows whole at once ([`Staged::shows_whole`]), else the black held until it
     /// is in and drawn ([`stage::stage`] stages it at once). `now`: `Time<Real>::elapsed_secs`.
     /// The crossing remembers [`Staged::transition`] now, its door ajar only under
     /// `FadeAjar` [design, #8227].
     pub fn cross(&mut self, link: DoorLink, now: f32) -> SwapMode {
-        let mode = if self.ready_door(link.door) && self.seen.contains(&link.dest) { SwapMode::Cut } else { SwapMode::Held };
+        let mode = if self.ready_door(link.door) && self.shows_whole(link.dest) { SwapMode::Cut } else { SwapMode::Held };
         let mut c = Crossing::new(link, mode, self.why_held(link.door, link.dest), now);
         (c.transition, c.ajar, c.ready_at) = (self.transition, self.transition.ajar(), self.ready_door(link.door).then_some(now));
         self.crossing = Some(c);
@@ -404,7 +415,8 @@ impl Staged {
             None => "nothing staged",
             Some(s) if s.link.door != door => "another door staged",
             Some(s) if s.phase != Phase::Ready => "its far side still loading",
-            _ if !self.seen.contains(&dest) => "not drawn before this run: its pipelines to make",
+            _ if !self.shows_whole(dest) => "not drawn before this run: its pipelines to make",
+            _ if !self.seen.contains(&dest) => "staged, ready and its pipelines made",
             _ => "staged, ready and drawn before",
         }
     }
@@ -463,6 +475,13 @@ pub struct StagedRender {
 /// or `None`: nothing to wait for.
 #[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
 pub struct StagedArrivals(pub Option<Location>);
+
+/// The staged place whose pipelines nvforever has made ahead, every one it knows to ask for:
+/// a first visit then cuts as a later one does ([`Staged::shows_whole`]). Written by nvforever
+/// only, and only where its switch for it is on; absent or `None`: not known, so a first
+/// visit holds black [design].
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq)]
+pub struct StagedPipelines(pub Option<Location>);
 
 /// What the renderer still draws of the current place, from nvforever each frame
 /// (`world::loading_gate`, the counts a loading screen waits for): a crossing's black waits
@@ -610,7 +629,7 @@ mod tests {
     /// `link`'s far side staged in `phase`, every place drawn before.
     fn staged(link: DoorLink, phase: Phase) -> Staged {
         let seen = [OUTSIDE, SALOON, SHACK].into_iter().collect();
-        Staged { on: true, transition: DoorTransition::Cut, place: Some(StagedPlace { link, phase, since: 0.0, away_since: None }), crossing: None, seen, declined: default() }
+        Staged { on: true, transition: DoorTransition::Cut, place: Some(StagedPlace { link, phase, since: 0.0, away_since: None }), crossing: None, seen, made: None, declined: default() }
     }
 
     /// #5771: after a crossing the place left is staged through the door arrived at: the
@@ -644,10 +663,28 @@ mod tests {
         s.seen.remove(&SALOON);
         assert_eq!((s.why_held(0x10, SALOON), s.cross(saloon, 3.0)), ("not drawn before this run: its pipelines to make", SwapMode::Held));
         let mut s = staged(saloon, Phase::Ready);
+        s.made = Some(SHACK);
         let shack = link(0x30, SHACK);
         assert_eq!((s.why_held(0x30, SHACK), s.cross(shack, 3.0)), ("another door staged", SwapMode::Held));
         let mut s = Staged { on: true, ..default() };
         assert_eq!((s.why_held(0x10, SALOON), s.cross(saloon, 3.0)), ("nothing staged", SwapMode::Held));
+    }
+
+    /// A first visit cuts once the staged place's pipelines are made ahead: not while it still
+    /// loads, and not for another place's pipelines.
+    #[test]
+    fn a_first_visit_cuts_when_its_pipelines_are_made_ahead() {
+        let saloon = link(0x10, SALOON);
+        let first = |phase, made| {
+            let mut s = staged(saloon, phase);
+            s.seen.remove(&SALOON);
+            s.made = made;
+            (s.why_held(0x10, SALOON), s.cross(saloon, 3.0))
+        };
+        assert_eq!(first(Phase::Ready, Some(SALOON)), ("staged, ready and its pipelines made", SwapMode::Cut));
+        assert_eq!(first(Phase::Loading, Some(SALOON)), ("its far side still loading", SwapMode::Held));
+        assert_eq!(first(Phase::Ready, Some(SHACK)), ("not drawn before this run: its pipelines to make", SwapMode::Held));
+        assert_eq!(first(Phase::Ready, None), ("not drawn before this run: its pipelines to make", SwapMode::Held));
     }
 
     /// #5771: E on a building's other door into the place staged and ready behind its first

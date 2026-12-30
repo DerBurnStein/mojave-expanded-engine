@@ -43,7 +43,7 @@
 //!
 //! Every rule and constant here is NVForever's own [design, #5771].
 
-use super::{DoorLink, Phase, SeamlessSettings, StageEvent, Staged, StagedArrivals, StagedRender};
+use super::{DoorLink, Phase, SeamlessSettings, StageEvent, Staged, StagedArrivals, StagedPipelines, StagedRender};
 use crate::activate::outcome::heading_deg;
 use crate::loading::{Loading, TravelRequest};
 use crate::lobby::{Hosting, Joining, LobbyState};
@@ -333,7 +333,7 @@ pub fn stage(
     time: Res<Time<Real>>,
     (settings, state, loading, d): (Res<SeamlessSettings>, Res<State<PlayState>>, Option<Res<Loading>>, Res<PlayWorld>),
     (player, location, sim, mut phys): (Option<Res<Player>>, Option<Res<Location>>, Res<SimState>, ResMut<PhysState>),
-    (staged_phys, render, arrivals, script, lobby): (Option<Res<StagedPhys>>, Res<StagedRender>, Option<Res<StagedArrivals>>, Option<Res<ScriptState>>, Option<Res<LobbyState>>),
+    (staged_phys, render, arrivals, pipelines, script, lobby): (Option<Res<StagedPhys>>, Res<StagedRender>, Option<Res<StagedArrivals>>, Option<Res<StagedPipelines>>, Option<Res<ScriptState>>, Option<Res<LobbyState>>),
     mut changed: MessageReader<RefChanged>,
     (mut staged, mut events): (ResMut<Staged>, MessageWriter<StageEvent>),
     mut st: Local<Selector>,
@@ -349,6 +349,10 @@ pub fn stage(
     }
     if staged.transition != settings.transition {
         staged.transition = settings.transition;
+    }
+    let made = pipelines.as_deref().and_then(|p| p.0);
+    if staged.made != made {
+        staged.made = made;
     }
     let pair = staged.place.as_ref().map(|s| (s.link.door, s.link.partner));
     match pair {
