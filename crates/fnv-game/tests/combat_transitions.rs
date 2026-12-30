@@ -703,6 +703,46 @@ fn an_actor_with_its_ai_off_hears_no_event() {
 }
 
 #[test]
+fn who_ignores_events_of_an_owner_is_alarmed_by_none_of_them() {
+    // The engine leaves such an actor out before it measures: the answer must be the one
+    // `hear_event` gives for the loudest event, and nothing may be written.
+    use fnv_game::awareness::{DetectionEvent, EventType};
+    let f = fixture_with_gmsts(&[]);
+    let (raider, watchman, player) = (FormId(RAIDER_REF), FormId(WATCHMAN_REF), FormId::PLAYER_REF);
+    let heard = Detection { value: 100.0, band: Band::Detected, ..Detection::default() };
+    let mut answers = [0; 2];
+    for case in 0..3 {
+        for owner in [player, raider, watchman] {
+            for hearer in [raider, watchman] {
+                if hearer == owner {
+                    continue;
+                }
+                let mut g = game(&f);
+                match case {
+                    0 => {}
+                    1 => g.extra.entry(hearer).or_default().ai_off = true,
+                    // The watchman has nothing against the player: it hears the fight of another.
+                    _ => fight(&mut g, raider, player),
+                }
+                let ignores = g.ignores_events_of(hearer, owner);
+                answers[usize::from(ignores)] += 1;
+                let shown = |g: &Game| (g.awareness.state(hearer), g.awareness.get(hearer).map(|a| (a.alarms.len(), a.targets.len())), g.detection.pairs.len());
+                let before = shown(&g);
+                for scripted in [false, true] {
+                    let ev = DetectionEvent { owner, at: [500.0, 0.0, 0.0], level: 100.0, kind: EventType::Bullet, scripted };
+                    let alarmed = g.hear_event(hearer, &ev, &heard);
+                    if ignores {
+                        assert!(!alarmed, "case {case}: {hearer:?} hears {owner:?}");
+                        assert_eq!(shown(&g), before, "case {case}: {hearer:?}, {owner:?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(answers.iter().all(|n| *n > 0), "both answers must occur: {answers:?}");
+}
+
+#[test]
 fn an_events_owner_sneaks_by_its_own_state() {
     // #7363 [design]: a sneaking NPC's event is measured as sneaking, as the player's is;
     // the player by its own sneak state (`Game::sneaks` does not answer for it).
