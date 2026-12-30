@@ -1,0 +1,13 @@
+[[scenario]]
+name = "rivers-of-a-mod"
+source = "[design] docs/design/graphics-enhanced.md §3.8.2, Rivers a mod ships: a mod folder with nvforever/river-flow/wastelandnv.json says which cells' water flows, in place of the built-in reaches of that worldspace"
+note = "the mod folder is tools/smoke/fixtures/mod-river-flow, which holds that one file: the water at Cottonwood Cove flows north, against the built-in reach"
+areas = ["renderer", "graphics", "water"]
+paths = ["crates/fnv-world/src/river_flow.rs", "engine/nvforever/src/river_flow.rs", "engine/nvforever/src/water.rs", "tools/smoke/fixtures/mod-river-flow/**"]
+args = ["--explore", "--pos=70250,-90750,-2100", "--heading", "140", "--pitch=-25", "--hour", "12", "--graphics-only", "water-effects", "--mod-layer", "{repo}/tools/smoke/fixtures/mod-river-flow"]
+run_seconds = 20
+expect = [
+  { re = 'rivers of WastelandNV: 1 reaches from nvforever\\river-flow\\wastelandnv\.json', label = "the mod's file is read" },
+  "water caustics and river flow",
+]
+manual = "in a recording from this place the pattern on the water travels away from the south, upstream; without --mod-layer it travels south"

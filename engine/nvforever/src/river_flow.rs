@@ -4,9 +4,12 @@
 //! when a water plane is created, using its own position (never the camera). They
 //! are restricted to a worldspace editor ID and water elevation; no load-order
 //! FormIDs, nearest-world fallback, or extrapolation across a whole worldspace.
+//!
+//! A mod whose map has its rivers elsewhere ships its own reaches
+//! ([`fnv_world::RiverFlow`]), which replace the zones of that worldspace.
 
-use bevy::prelude::Vec2;
-use fnv_world::cell_of;
+use bevy::prelude::{info, warn, Vec2, Vec3};
+use fnv_world::{cell_of, RiverFlow};
 #[cfg(test)]
 use fnv_world::CELL_SIZE;
 
@@ -117,6 +120,45 @@ pub fn surface_flow(worldspace: Option<&str>, game_xy: Vec2, surface_height: f32
     select_flow(AUTHORED_ZONES, worldspace, game_xy, surface_height)
 }
 
+/// The reaches a mod ships for the worldspace whose water was made last.
+#[derive(Debug, Default)]
+pub struct Rivers {
+    /// The worldspace's FormID, and its file's reaches when it has a file that can be used.
+    of: Option<(u32, Option<RiverFlow>)>,
+}
+
+impl Rivers {
+    /// Which way the water surface at `pos` (game space) of worldspace `world`, with the
+    /// editor ID `name`, flows: by the mod's file alone where there is one, else by
+    /// [`surface_flow`]. `read` gives a mounted file's bytes; it is asked once for each
+    /// worldspace the player comes to.
+    pub fn flow(&mut self, world: u32, name: Option<&str>, pos: Vec3, read: impl FnOnce(&str) -> Option<Vec<u8>>) -> FlowDirection {
+        if self.of.as_ref().is_none_or(|(of, _)| *of != world) {
+            self.of = Some((world, name.and_then(|name| shipped(name, read))));
+        }
+        match &self.of {
+            Some((_, Some(own))) => own.toward(pos.x, pos.y, pos.z).map_or(FlowDirection::STILL, |(x, y)| FlowDirection::new(x, y)),
+            _ => surface_flow(name, pos.truncate(), pos.z),
+        }
+    }
+}
+
+/// The mod's file for the worldspace with editor ID `name`. One that cannot be used is a
+/// warning and counts as no file.
+fn shipped(name: &str, read: impl FnOnce(&str) -> Option<Vec<u8>>) -> Option<RiverFlow> {
+    let path = RiverFlow::path(name);
+    match RiverFlow::parse(&read(&path)?) {
+        Ok(own) => {
+            info!("rivers of {name}: {} reaches from {path}", own.len());
+            Some(own)
+        }
+        Err(e) => {
+            warn!("rivers of {name}: {path} not used: {e}");
+            None
+        }
+    }
+}
+
 /// First matching cell zone wins; finite coordinates are checked before casting.
 fn select_flow(zones: &[FlowZone], worldspace: Option<&str>, xy: Vec2, surface_height: f32) -> FlowDirection {
     let Some(worldspace) = worldspace else { return FlowDirection::STILL };
@@ -171,6 +213,30 @@ mod tests {
         assert_eq!(surface_flow(None, Vec2::new(70250.0, -90750.0), -2300.0), FlowDirection::STILL);
         assert_eq!(surface_flow(Some("WastelandNV"), Vec2::splat(f32::NAN), -2300.0), FlowDirection::STILL);
         assert_eq!(surface_flow(Some("WastelandNV"), Vec2::ZERO, f32::NAN), FlowDirection::STILL);
+    }
+
+    #[test]
+    fn a_mods_file_replaces_the_zones_of_its_worldspace_alone() {
+        let file = br#"{"reaches": [{"x": [90, 91], "y": [5, 5], "height": -2300, "toward": "E"}]}"#;
+        let at = |x: i32, y: i32| (Vec2::new(x as f32 + 0.5, y as f32 + 0.5) * CELL_SIZE).extend(-2300.0);
+        let mut asked = Vec::new();
+        let mut rivers = Rivers::default();
+        let mut flow = |world: u32, name: &str, pos: Vec3, bytes: Option<&[u8]>| {
+            rivers.flow(world, Some(name), pos, |path| {
+                asked.push(path.to_string());
+                bytes.map(<[u8]>::to_vec)
+            })
+        };
+        // With the file: its reach flows, and the built-in zone at (18, 5) does not.
+        assert_eq!(flow(1, "WastelandNV", at(90, 5), Some(file)), FlowDirection::new(1, 0));
+        assert_eq!(flow(1, "WastelandNV", at(18, 5), Some(file)), FlowDirection::STILL);
+        // Another worldspace without a file, and a file that cannot be used: the zones.
+        assert_eq!(flow(2, "OtherWorld", at(90, 5), None), FlowDirection::STILL);
+        assert_eq!(flow(3, "WastelandNV", at(18, 5), None), SOUTH);
+        assert_eq!(flow(4, "WastelandNV", at(18, 5), Some(b"{}")), SOUTH);
+        assert_eq!(asked.len(), 4, "each worldspace's file is read once: {asked:?}");
+        // A worldspace without an editor ID has no file to ask for.
+        assert_eq!(Rivers::default().flow(5, None, at(18, 5), |_| unreachable!()), FlowDirection::STILL);
     }
 
     #[test]
