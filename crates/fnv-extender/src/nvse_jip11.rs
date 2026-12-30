@@ -278,7 +278,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         // dead detector returns ar_Null (-1)].
         "getdetectedactors" => {
             let Some(r) = subject.filter(|&r| !g.is_dead(r)) else { return Some(Ok(XVal::Array(0))) };
-            let seen: Vec<FormId> = g.detection.pairs.iter().filter(|(&(d, t), (x, _))| d == r && t != r && x.band == fnv_game::detection::Band::Detected).map(|(&(_, t), _)| t).collect();
+            let seen: Vec<FormId> = g.detection.pairs.of_detector(r).filter(|(&(_, t), (x, _))| t != r && x.band == fnv_game::detection::Band::Detected).map(|(&(_, t), _)| t).collect();
             refs(g, seen)
         }
         // The latest detection value of the target by the calling actor, cut towards 0 to a

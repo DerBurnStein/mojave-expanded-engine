@@ -276,8 +276,8 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let target = subject.filter(|&r| g.def_following(r, |_| false).is_some()
                 || matches!(g.data.sig(base(g, r)), Some(sig) if sig == *b"NPC_" || sig == *b"CREA"));
             yes(target.is_some_and(|target| target != FormId::PLAYER_REF
-                && g.detection.pairs.iter().any(|(&(detector, seen), (d, _))|
-                    seen == target && detector != target && detector != FormId::PLAYER_REF
+                && g.detection.pairs.on_target(target).any(|(&(detector, _), (d, _))|
+                    detector != target && detector != FormId::PLAYER_REF
                         && d.band == fnv_game::detection::Band::Detected)))
         }
         // Four-character record signature, separate from GetObjectType's numeric

@@ -54,10 +54,11 @@ use crate::combat::setting;
 use crate::functions::actor::actor_value;
 use crate::functions::{Args, Ctx};
 use crate::game::Game;
+use crate::pair_table::PairTable;
 use fnv_script::vm::Value;
 use fnv_sim::forms::{ArmorClass, ItemKind};
 use fnv_sim::FormId;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 pub const INVISIBILITY: u16 = 48;
 pub const CHAMELEON: u16 = 49;
@@ -543,7 +544,8 @@ pub const WAKE_SECONDS: f64 = 30.0;
 /// The latest detection of each (detector, target) pair the engine measured, and when.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Detections {
-    pub pairs: BTreeMap<(FormId, FormId), (Detection, f64)>,
+    /// By (detector, target), a row for each detector.
+    pub pairs: PairTable<(Detection, f64)>,
     /// The engine measures the actors' sight of the player (set by the engine at each
     /// measurement; off without one, and under the `tdetect` toggle or the test aid
     /// that leaves the player unseen, where no pair to the player is measured).
@@ -570,7 +572,7 @@ impl Detections {
     /// The detectors `keep` accepts that have `target` in the detected band, the highest
     /// detection value first.
     pub fn detected_by(&self, target: FormId, keep: impl Fn(FormId) -> bool) -> Vec<FormId> {
-        let mut v: Vec<(FormId, f32)> = self.pairs.iter().filter(|((d, t), (det, _))| *t == target && det.band == Band::Detected && keep(*d)).map(|((d, _), (det, _))| (*d, det.value as f32)).collect();
+        let mut v: Vec<(FormId, f32)> = self.pairs.on_target(target).filter(|((d, _), (det, _))| det.band == Band::Detected && keep(*d)).map(|((d, _), (det, _))| (*d, det.value as f32)).collect();
         v.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         v.into_iter().map(|(d, _)| d).collect()
     }
@@ -578,20 +580,21 @@ impl Detections {
     /// [`Detections::highest`] among the detectors `keep` accepts.
     pub fn highest_among(&self, target: FormId, keep: impl Fn(FormId) -> bool) -> Option<(FormId, Detection)> {
         self.pairs
-            .iter()
-            .filter(|((d, t), _)| *t == target && keep(*d))
+            .on_target(target)
+            .filter(|((d, _), _)| keep(*d))
             .max_by(|a, b| a.1 .0.value.total_cmp(&b.1 .0.value))
             .map(|((d, _), (det, _))| (*d, *det))
     }
 
     /// Forget every pair involving `r` after unload or disable.
     pub fn forget(&mut self, r: FormId) {
-        self.pairs.retain(|(d, t), _| *d != r && *t != r);
+        self.pairs.remove_detector(r);
+        self.pairs.remove_target(r);
     }
 
     /// Forget detections made by `r`, preserving other actors' detections of it.
     pub fn forget_detector(&mut self, r: FormId) {
-        self.pairs.retain(|(d, _), _| *d != r);
+        self.pairs.remove_detector(r);
     }
 
     /// Forget pairs not measured since `time`.
@@ -672,10 +675,9 @@ impl Game<'_> {
         let mut out: Vec<FormId> = self
             .detection
             .pairs
-            .iter()
-            .filter_map(|(&(detector, seen), (det, _))| {
-                (seen == target
-                    && detector != target
+            .on_target(target)
+            .filter_map(|(&(detector, _), (det, _))| {
+                (detector != target
                     && det.band == Band::Detected
                     && !self.is_dead(detector)
                     && (detector == FormId::PLAYER_REF || self.present(detector)))

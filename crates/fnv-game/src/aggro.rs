@@ -133,12 +133,12 @@ impl Game<'_> {
         let watchers: Vec<FormId> = self
             .detection
             .pairs
-            .iter()
-            .filter(|((w, t), (d, at))| {
+            .on_target(FormId::PLAYER_REF)
+            .filter(|((w, _), (d, at))| {
                 // One that has started warning keeps counting while it has the player in
                 // the alert band (module notes).
                 let warning = self.provocations.aggro_warnings.contains_key(w);
-                *t == FormId::PLAYER_REF && *w != FormId::PLAYER_REF && (d.band == Band::Detected || (warning && d.band == Band::Noticed)) && now - at <= 1.0
+                *w != FormId::PLAYER_REF && (d.band == Band::Detected || (warning && d.band == Band::Noticed)) && now - at <= 1.0
             })
             .map(|((w, _), _)| *w)
             .collect();
