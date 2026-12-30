@@ -721,8 +721,8 @@ impl Game<'_> {
         let planted = self.pickpocket.blast_witnesses.iter().copied().filter(|w| !self.detection.pairs.get(&(*w, FormId::PLAYER_REF)).is_some_and(|(d, at)| d.band == Band::Detected && now - at <= 1.0));
         self.detection
             .pairs
-            .iter()
-            .filter(|((w, t), (d, at))| *t == FormId::PLAYER_REF && *w != FormId::PLAYER_REF && d.band == Band::Detected && now - at <= 1.0)
+            .on_target(FormId::PLAYER_REF)
+            .filter(|((w, _), (d, at))| *w != FormId::PLAYER_REF && d.band == Band::Detected && now - at <= 1.0)
             .map(|((w, _), _)| *w)
             .chain(planted)
             .filter(|&w| {
@@ -740,8 +740,8 @@ impl Game<'_> {
         let now = self.time;
         self.detection
             .pairs
-            .iter()
-            .filter(|((w, t), (d, at))| *t == FormId::PLAYER_REF && *w != FormId::PLAYER_REF && d.band == Band::Detected && now - at <= 1.0)
+            .on_target(FormId::PLAYER_REF)
+            .filter(|((w, _), (d, at))| *w != FormId::PLAYER_REF && d.band == Band::Detected && now - at <= 1.0)
             .map(|((w, _), _)| *w)
             .filter(|&w| {
                 self.present(w)

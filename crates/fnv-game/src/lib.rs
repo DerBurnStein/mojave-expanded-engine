@@ -202,6 +202,7 @@ pub mod npc_stimpaks;
 pub mod rearm;
 pub mod package;
 mod package_talk;
+pub mod pair_table;
 pub mod perks;
 pub mod pickpocket;
 pub mod poker;

@@ -728,7 +728,7 @@ impl Game<'_> {
         // over every pair was a fifth of a 50-a-side battle's detection, CPU profile
         // 2026-10-23]. Each helper's Assistance and courage are read once.
         let mut watching: HashMap<FormId, Vec<FormId>> = HashMap::new();
-        for ((w, t), (d, _)) in &self.detection.pairs {
+        for ((w, t), (d, _)) in self.detection.pairs.iter() {
             if d.band == Band::Detected {
                 watching.entry(*t).or_default().push(*w);
             }
@@ -954,7 +954,7 @@ impl Game<'_> {
         // pass per fight was 7.5-10.6 ms of a 50-a-side battle's measurement [observed
         // 2026-11-07, #1799]. Nothing below changes the pairs.
         let mut watching: HashMap<FormId, Vec<FormId>> = HashMap::new();
-        for ((w, t), (d, _)) in &self.detection.pairs {
+        for ((w, t), (d, _)) in self.detection.pairs.iter() {
             if d.band == Band::Detected {
                 watching.entry(*t).or_default().push(*w);
             }
