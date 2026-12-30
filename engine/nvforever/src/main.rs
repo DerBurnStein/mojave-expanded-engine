@@ -1804,6 +1804,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_systems(Startup, move || info!("additive shapes: developer aid {}={add_display_aid:?}", nvf_assets::nif_material::ADD_DISPLAY_ENV));
     }
     app.add_systems(Startup, move || info!("subsurface scattering: {}", if !sss { "off" } else if nvf_assets::authored::sss_enabled() { "on" } else { "off (needs Physical lighting)" }));
+    app.add_systems(Startup, move || info!("light follows the face: {}", if face_normals { "on" } else { "off" }));
     app.add_systems(Startup, move || info!("physical PBR: {physical_words}"));
     // The ray-traced lighting rows (rt_settings.rs, #3009): the run's choice by the same rule,
     // fixed before the bounce light and the RT effects are added (in play only) and

@@ -1,0 +1,14 @@
+[[scenario]]
+name = "face-normals-talk"
+source = "docs/spec-notes/actors.md §4.6 (the row Light follows the face, face-normals): the normals of a face follow its shape and its moving mouth; frames face_normals_a.png and face_normals_b.png in target/smoke, Sunny Smiles from 100 units, her mouth held open"
+areas = ["lip", "graphics"]
+paths = ["engine/nvforever/src/facegen.rs", "engine/nvforever/src/lips.rs", "crates/fnv-actor/src/face_normals.rs", "engine/nvforever/src/platform_rows.rs"]
+env = { NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_FACE = "5:00104E85", NVF_LIP_TEST_HOLD = "Aah=0.9,BrowUpLeft=0.5", NVF_PLAY_TEST_SHOTS = "9:face_normals_a.png,9.2:face_normals_b.png" }
+args = ["--cell", "GSProspectorSaloonInterior", "--play", "--no-voice", "--no-messages", "--no-face-idle", "--graphics-only", "face-normals"]
+run_seconds = 12
+expect = [
+  { text = "light follows the face: on", count = 1, label = "the row's state is read at the start" },
+  { re = 'lip test: holding the given weights on \d+ shapes \((?P<n>\d+) morphs\)', range = [20, 400], label = "faces hold the weights" },
+]
+forbid = [{ text = "Caught rendering error", label = "a rendering (validation) error" }]
+manual = "both frames alike: no dark strand in the hair, no seam at the neck, the open mouth and the raised brow shaded as such"
