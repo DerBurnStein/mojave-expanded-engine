@@ -392,8 +392,8 @@ evening and night, the tours start at noon) [observed, target/stress/tour/*, pri
   - Per-frame work over every actor the AI ever took in (`Core::list` and `Ai::agents`
     only grow): `Game::sync_loaded_actor_effects` syncs every actor that ever ran a
     package (`package_actors`), against its own comment (loaded actors only);
-    `Ai::keep_apart` tests every pair of agents (a grid gives the same pairs); far
-    residents run the whole draw-and-place step. Each fix measured alone on a dusk lap
+    `Ai::keep_apart` tests every pair of agents (no longer: `apart::separate` sweeps them from
+    west to east, which gives the same moves); far residents run the whole draw-and-place step. Each fix measured alone on a dusk lap
     showed no harm, but together on two-lap tours they came with 45-154 frames of material
     write stalls; not understood yet.
   - Why material writes stall for 100-500 ms at all (slab growth and reallocation is the

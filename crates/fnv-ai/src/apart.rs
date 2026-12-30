@@ -59,48 +59,92 @@ pub fn width(wide: Option<f32>) -> f32 {
 /// The horizontal move of each body (same order) that takes overlapping bodies apart in
 /// a step of `dt` seconds, and for each body whether it touched another.
 pub fn separate(bodies: &[Body], dt: f32) -> (Vec<[f32; 2]>, Vec<bool>) {
+    push_pairs(bodies, dt, &close_pairs(bodies))
+}
+
+/// The pairs of `bodies` that may overlap, as places in it, the lower first, and in the
+/// order two nested loops meet them: the pushes on one body are added up, so their order is
+/// part of the result.
+///
+/// The bodies of each space are swept from west to east, and each is compared with the ones
+/// after it only as far as it could touch the widest of all. So the work grows with how many
+/// stand near each other and not with the square of every actor the AI knows, most of whom
+/// are somewhere else.
+fn close_pairs(bodies: &[Body]) -> Vec<(u32, u32)> {
+    let count = bodies.len() as u32;
+    // Nothing is east or west of a place that is not a number: every pair is looked at.
+    if bodies.iter().any(|b| b.feet[0].is_nan()) {
+        probe::separated(bodies.len(), bodies.len() * (bodies.len() - 1) / 2);
+        return (0..count).flat_map(|i| (i + 1..count).map(move |j| (i, j))).collect();
+    }
+    let widest = bodies.iter().fold(0.0f32, |w, b| w.max(b.radius));
+    let mut order: Vec<u32> = (0..count).collect();
+    order.sort_unstable_by(|&i, &j| {
+        let (a, b) = (&bodies[i as usize], &bodies[j as usize]);
+        a.space.cmp(&b.space).then(a.feet[0].total_cmp(&b.feet[0]))
+    });
+    let (mut pairs, mut looked) = (Vec::new(), 0);
+    for (n, &i) in order.iter().enumerate() {
+        let a = &bodies[i as usize];
+        for &j in &order[n + 1..] {
+            let b = &bodies[j as usize];
+            if b.space != a.space || b.feet[0] - a.feet[0] >= a.radius + widest {
+                break;
+            }
+            looked += 1;
+            if (b.feet[1] - a.feet[1]).abs() >= a.radius + b.radius {
+                continue;
+            }
+            pairs.push((i.min(j), i.max(j)));
+        }
+    }
+    probe::separated(bodies.len(), looked);
+    pairs.sort_unstable();
+    pairs
+}
+
+/// [`separate`] for these pairs only.
+fn push_pairs(bodies: &[Body], dt: f32, pairs: &[(u32, u32)]) -> (Vec<[f32; 2]>, Vec<bool>) {
     let mut moves = vec![[0.0f32; 2]; bodies.len()];
     let mut touched = vec![false; bodies.len()];
     let most = SPEED * dt;
-    for i in 0..bodies.len() {
-        let a = &bodies[i];
-        for j in i + 1..bodies.len() {
-            let b = &bodies[j];
-            // The two widths together: twice [`RADIUS`] for two people.
-            let diameter = a.radius + b.radius;
-            // Different floors of one space are not in each other's way.
-            if a.space != b.space || (a.feet[2] - b.feet[2]).abs() > 100.0 {
-                continue;
-            }
-            let d = [a.feet[0] - b.feet[0], a.feet[1] - b.feet[1]];
-            if d[0].abs() >= diameter || d[1].abs() >= diameter {
-                continue;
-            }
-            let dist_sq = d[0] * d[0] + d[1] * d[1];
-            if dist_sq >= diameter * diameter {
-                continue;
-            }
-            let dist = dist_sq.sqrt();
-            let overlap = diameter - dist;
-            touched[i] = true;
-            touched[j] = true;
-            let (share_a, share_b) = match (a.movable, b.movable) {
-                (true, true) => (0.5, 0.5),
-                (true, false) => (1.0, 0.0),
-                (false, true) => (0.0, 1.0),
-                (false, false) => continue,
-            };
-            // Standing on the same point: a way apart that depends on who they are only.
-            let n = if dist > 1e-3 {
-                [d[0] / dist, d[1] / dist]
-            } else {
-                let angle = ((a.id ^ b.id) % 360) as f32 * std::f32::consts::PI / 180.0;
-                [angle.cos(), angle.sin()]
-            };
-            let (ga, gb) = ((overlap * share_a).min(most), (overlap * share_b).min(most));
-            moves[i] = [moves[i][0] + n[0] * ga, moves[i][1] + n[1] * ga];
-            moves[j] = [moves[j][0] - n[0] * gb, moves[j][1] - n[1] * gb];
+    for &(i, j) in pairs {
+        let (i, j) = (i as usize, j as usize);
+        let (a, b) = (&bodies[i], &bodies[j]);
+        // The two widths together: twice [`RADIUS`] for two people.
+        let diameter = a.radius + b.radius;
+        // Different floors of one space are not in each other's way.
+        if a.space != b.space || (a.feet[2] - b.feet[2]).abs() > 100.0 {
+            continue;
         }
+        let d = [a.feet[0] - b.feet[0], a.feet[1] - b.feet[1]];
+        if d[0].abs() >= diameter || d[1].abs() >= diameter {
+            continue;
+        }
+        let dist_sq = d[0] * d[0] + d[1] * d[1];
+        if dist_sq >= diameter * diameter {
+            continue;
+        }
+        let dist = dist_sq.sqrt();
+        let overlap = diameter - dist;
+        touched[i] = true;
+        touched[j] = true;
+        let (share_a, share_b) = match (a.movable, b.movable) {
+            (true, true) => (0.5, 0.5),
+            (true, false) => (1.0, 0.0),
+            (false, true) => (0.0, 1.0),
+            (false, false) => continue,
+        };
+        // Standing on the same point: a way apart that depends on who they are only.
+        let n = if dist > 1e-3 {
+            [d[0] / dist, d[1] / dist]
+        } else {
+            let angle = ((a.id ^ b.id) % 360) as f32 * std::f32::consts::PI / 180.0;
+            [angle.cos(), angle.sin()]
+        };
+        let (ga, gb) = ((overlap * share_a).min(most), (overlap * share_b).min(most));
+        moves[i] = [moves[i][0] + n[0] * ga, moves[i][1] + n[1] * ga];
+        moves[j] = [moves[j][0] - n[0] * gb, moves[j][1] - n[1] * gb];
     }
     // Several pushes on one body add up to no more than a step.
     for m in &mut moves {
@@ -123,15 +167,14 @@ pub mod probe {
     static BODIES: AtomicU64 = AtomicU64::new(0);
     static PAIRS: AtomicU64 = AtomicU64::new(0);
 
-    /// A pass over `n` bodies: `separate` looks at every pair of them.
-    pub(crate) fn separated(n: usize) {
+    /// A pass over `n` bodies that looked at `pairs` pairs of them.
+    pub(crate) fn separated(n: usize, pairs: usize) {
         if !ON.load(Relaxed) {
             return;
         }
-        let n = n as u64;
         PASSES.fetch_add(1, Relaxed);
-        BODIES.fetch_add(n, Relaxed);
-        PAIRS.fetch_add(n * n.saturating_sub(1) / 2, Relaxed);
+        BODIES.fetch_add(n as u64, Relaxed);
+        PAIRS.fetch_add(pairs as u64, Relaxed);
     }
 
     /// Count from now on (the engine's `NVF_PLAY_TEST_PROFILE_COUNTS`).
@@ -165,7 +208,6 @@ impl Ai {
             .filter(|(id, a)| a.using.is_none() && game.present(**id) && !game.extra.get(*id).is_some_and(|e| e.dead))
             .map(|(id, a)| Body { id: id.0, space: a.walker.space, feet: a.walker.feet, movable: !a.rooted && !fixed.contains(&id.0) && !game.in_player_conversation(*id) && !game.not_pushable(*id), radius: width(widths.get(&id.0).copied()) })
             .collect();
-        probe::separated(bodies.len());
         let (moves, touched) = separate(&bodies, dt);
         let mut moved = 0;
         for ((b, m), t) in bodies.iter().zip(moves).zip(touched) {
@@ -311,6 +353,89 @@ mod tests {
         let b = run(vec![fixed, wide(2, 30.0, RADSCORPION)], 240);
         assert_eq!(b[0].feet, [0.0, 0.0, 0.0]);
         assert!((b[1].feet[0] - (GIANT + RADSCORPION)).abs() < 0.5, "{:?}", b[1].feet);
+    }
+
+    /// `n` made-up bodies in a square `across` units wide in each of `spaces` places: some
+    /// upstairs, some not movable, a few very wide, now and then two on one spot.
+    fn scene(n: u32, across: f32, spaces: u32, seed: u64) -> Vec<Body> {
+        // SplitMix64: public domain.
+        let mut state = seed;
+        let mut share = move || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let mut bodies: Vec<Body> = Vec::new();
+        for i in 0..n {
+            let space = (share() * spaces as f32) as u32;
+            let mut b = Body {
+                id: 0x100 + i,
+                space: if space == 0 { Space::World(1) } else { Space::Interior(space) },
+                feet: [(share() - 0.5) * across, (share() - 0.5) * across, if share() < 0.2 { 150.0 } else { 0.0 }],
+                movable: share() < 0.8,
+                radius: if share() < 0.03 { GIANT } else { RADIUS },
+            };
+            if share() < 0.05 {
+                if let Some(last) = bodies.last() {
+                    (b.space, b.feet) = (last.space, last.feet);
+                }
+            }
+            bodies.push(b);
+        }
+        bodies
+    }
+
+    /// The rule over every pair, bit by bit, as two nested loops give it.
+    fn over_every_pair(bodies: &[Body]) -> (Vec<[u32; 2]>, Vec<bool>) {
+        let n = bodies.len() as u32;
+        let all: Vec<(u32, u32)> = (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))).collect();
+        bits(push_pairs(bodies, DT, &all))
+    }
+
+    fn bits((moves, touched): (Vec<[f32; 2]>, Vec<bool>)) -> (Vec<[u32; 2]>, Vec<bool>) {
+        (moves.iter().map(|m| m.map(f32::to_bits)).collect(), touched)
+    }
+
+    #[test]
+    fn the_sweep_gives_what_every_pair_gives_bit_for_bit() {
+        let mut touching = 0;
+        for seed in 0..40 {
+            // From a dense square to a wide one, and far from the middle of a worldspace,
+            // where places are rounded more.
+            let mut bodies = scene(250, [600.0, 1_200.0, 5_000.0, 20_000.0][seed as usize % 4], 3, seed);
+            if seed % 5 == 0 {
+                bodies.iter_mut().for_each(|b| (b.feet[0], b.feet[1]) = (b.feet[0] - 700_000.0, b.feet[1] + 700_000.0));
+            }
+            let swept = bits(separate(&bodies, DT));
+            assert_eq!(swept, over_every_pair(&bodies), "scene {seed}");
+            touching += swept.1.iter().filter(|t| **t).count();
+        }
+        assert!(touching > 2_000, "too few touched for a test: {touching}");
+    }
+
+    #[test]
+    fn the_sweep_looks_at_few_pairs() {
+        // 200 people in one place and 2,800 in 140 others: 4,498,500 pairs in all.
+        let mut bodies = scene(200, 5_000.0, 1, 1);
+        for place in 0..140 {
+            bodies.extend(scene(20, 2_000.0, 1, 100 + place).into_iter().map(|b| Body { space: Space::Interior(place as u32), ..b }));
+        }
+        let pairs = close_pairs(&bodies).len();
+        assert!(pairs < 1_000, "{pairs}");
+        assert_eq!(bits(separate(&bodies, DT)), over_every_pair(&bodies));
+    }
+
+    #[test]
+    fn a_place_that_is_not_a_number_changes_nothing_in_the_rule() {
+        for (axis, bad) in [(0, f32::NAN), (1, f32::NAN), (2, f32::NAN), (0, f32::INFINITY), (1, f32::NEG_INFINITY)] {
+            let mut bodies = scene(30, 200.0, 2, 7);
+            bodies[4].feet[axis] = bad;
+            bodies[20].feet[axis] = bad;
+            assert_eq!(bits(separate(&bodies, DT)), over_every_pair(&bodies), "{axis} {bad}");
+        }
+        assert_eq!(separate(&[], DT), (vec![], vec![]));
     }
 
     #[test]
