@@ -47,6 +47,9 @@ import bevy_render::maths::{E, powsafe};
 @if(NVF_LIGHTS_SSS && NVF_OUTFIT) import nvforever::sss::{nvf_sss_point_outfit, nvf_sss_spot_outfit, nvf_sss_directional_outfit};
 @if(NVF_LIGHTS_SSS && NVF_OUTFIT && ENVIRONMENT_MAP) import nvforever::sss::nvf_outfit_sheen_sky;
 @if(NVF_LIGHTS_PHYSICAL && NVF_LIGHTS_SSS && NVF_EYE_GLINT && ENVIRONMENT_MAP) import nvforever::sss::{nvf_eye_glint, nvf_eye_glint_sky, nvf_eye_glint_towards};
+// NVForever soft materials (nvforever soft_materials.wesl).
+@if(NVF_LIGHTS_PHYSICAL && NVF_SOFT_MATERIAL) import nvforever::soft_materials::{nvf_soft_prepare, nvf_soft_lamp, nvf_soft_directional};
+@if(NVF_LIGHTS_PHYSICAL && NVF_SOFT_MATERIAL && ENVIRONMENT_MAP) import nvforever::soft_materials::nvf_soft_indirect;
 // NVForever ambient occlusion (nvforever ssao_lighting.rs).
 @if(NVF_LIGHTS_DISPLAY && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::{nvf_ambient_visibility, nvf_ao_debug, nvf_ao_multibounce_display, nvf_ao_multibounce_linear, nvf_lamp_visibility, nvf_shadowed_lamp_visibility, nvf_specular_visibility};
 @if(NVF_LIGHTS_DISPLAY && NVF_AMBIENT_OCCLUSION) import nvforever::ssao_lighting::nvf_cube_spec_ao;
@@ -699,6 +702,12 @@ fn nvf_apply_pbr_lighting(
     @if(NVF_LIGHTS_PHYSICAL && NVF_AMBIENT_OCCLUSION)
     let nvf_ao_shadowed = nvf_shadowed_lamp_visibility(nvf_ao_lamps);
 
+    // NVForever soft materials (nvforever soft_materials.wesl): what the shape lets through.
+    @if(NVF_LIGHTS_PHYSICAL && NVF_SOFT_MATERIAL && NVF_CROWN_SHADOW)
+    var nvf_soft = nvf_soft_prepare(in.material, diffuse_color, in.N, in.world_normal, in.V, in.nvf_crown);
+    @if(NVF_LIGHTS_PHYSICAL && NVF_SOFT_MATERIAL && !NVF_CROWN_SHADOW)
+    var nvf_soft = nvf_soft_prepare(in.material, diffuse_color, in.N, in.world_normal, in.V, vec4(0.0));
+
     // NVForever subsurface scattering (nvforever sss.rs): the foliage's direct-light weight,
     // grass's in the display-value sum; under Physical lighting direct_light *= nvf_w.y
     // follows below.
@@ -889,6 +898,18 @@ fn nvf_apply_pbr_lighting(
         }
         @if(NVF_LIGHTS_PHYSICAL && FIRST_PERSON_DEPTH)
         direct_light += nvf_fp_contrib * max(shadow, 0.0); // nvf_physical_point
+        // NVForever soft materials (nvforever soft_materials.wesl): the light that comes through
+        // from the far side, and a body's softer shade.
+        @if(NVF_LIGHTS_PHYSICAL && NVF_SOFT_MATERIAL) {
+        let nvf_soft_receives = (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u;
+        @if(NVF_AMBIENT_OCCLUSION)
+        let nvf_soft_ao = select(vec3(1.0), select(nvf_ao_lamps, nvf_ao_shadowed, nvf_soft_receives && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u), nvf_display);
+        @if(!NVF_AMBIENT_OCCLUSION)
+        let nvf_soft_ao = vec3(1.0);
+        if enable_diffuse {
+            direct_light += nvf_soft_lamp(&nvf_soft, light_id, in.world_position.xyz, shadow, nvf_soft_receives, false, nvf_display, nvf_soft_ao, in.frag_coord.xy);
+        }
+        }
 
 @if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION) {
         // NOTE: We use the diffuse transmissive color, the second Lambertian lobe's calculated
@@ -1085,6 +1106,18 @@ fn nvf_apply_pbr_lighting(
         }
         @if(NVF_LIGHTS_PHYSICAL && FIRST_PERSON_DEPTH)
         direct_light += nvf_fp_contrib * max(shadow, 0.0); // nvf_physical_spot
+        // NVForever soft materials (nvforever soft_materials.wesl): the light that comes through
+        // from the far side, and a body's softer shade.
+        @if(NVF_LIGHTS_PHYSICAL && NVF_SOFT_MATERIAL) {
+        let nvf_soft_receives = (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u;
+        @if(NVF_AMBIENT_OCCLUSION)
+        let nvf_soft_ao = select(vec3(1.0), select(nvf_ao_lamps, nvf_ao_shadowed, nvf_soft_receives && (view_bindings::clustered_lights.data[light_id].flags & mesh_view_types::POINT_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u), nvf_display);
+        @if(!NVF_AMBIENT_OCCLUSION)
+        let nvf_soft_ao = vec3(1.0);
+        if enable_diffuse {
+            direct_light += nvf_soft_lamp(&nvf_soft, light_id, in.world_position.xyz, shadow, nvf_soft_receives, true, nvf_display, nvf_soft_ao, in.frag_coord.xy);
+        }
+        }
 
 @if(STANDARD_MATERIAL_DIFFUSE_TRANSMISSION) {
         // NOTE: We use the diffuse transmissive color, the second Lambertian lobe's calculated
@@ -1286,6 +1319,13 @@ fn nvf_apply_pbr_lighting(
         @if(NVF_LIGHTS_SSS && NVF_LIGHTS_PHYSICAL && NVF_OUTFIT)
         if enable_diffuse {
             direct_light += nvf_sss_directional_outfit(i, in.N, in.V, diffuse_color, thickness, shadow);
+        }
+
+        // NVForever soft materials (nvforever soft_materials.wesl), as for the lamps.
+        @if(NVF_LIGHTS_PHYSICAL && NVF_SOFT_MATERIAL)
+        if enable_diffuse {
+            let nvf_soft_receives = (in.flags & MESH_FLAGS_SHADOW_RECEIVER_BIT) != 0u && ((*light).flags & mesh_view_types::DIRECTIONAL_LIGHT_FLAGS_SHADOWS_ENABLED_BIT) != 0u;
+            direct_light += nvf_soft_directional(&nvf_soft, i, in.world_position.xyz, shadow, nvf_soft_receives, in.directional_shadow_factor, view_z, in.frag_coord.xy);
         }
 
         @if(DIRECTIONAL_LIGHT_SHADOW_MAP_DEBUG_CASCADES)
@@ -1538,6 +1578,15 @@ fn nvf_apply_pbr_lighting(
         @if(NVF_RTGI_VOLUME)
         indirect_light += nvf_glint * nvf_rtgi_physical(nvf_glint_sky, vec3(1.0), nvf_glint_open, view_bindings::view.exposure, in.world_position.xyz, nvf_glint_towards, in.V);
     }
+    }
+    // NVForever soft materials (nvforever soft_materials.wesl): the sky's light and the volume's
+    // bounce that come through. Before the front's, as the catchlight.
+    @if(NVF_LIGHTS_PHYSICAL && NVF_SOFT_MATERIAL) {
+    @if(NVF_AMBIENT_OCCLUSION)
+    let nvf_soft_sky = nvf_ibl_sky_factor;
+    @if(!NVF_AMBIENT_OCCLUSION)
+    let nvf_soft_sky = 1.0;
+    indirect_light += nvf_soft_indirect(&nvf_soft, environment_map_lighting_input, &clusterable_object_index_ranges, environment_light.diffuse, nvf_ibl_diff_ao, nvf_soft_sky);
     }
     // NVForever RTGI volume (nvforever rtgi_volume.rs), Physical lighting: the cube's diffuse
     // light with the volume's bounce; skin's (subsurface scattering) is its own below.
