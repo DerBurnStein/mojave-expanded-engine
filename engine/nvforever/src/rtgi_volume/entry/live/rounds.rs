@@ -25,6 +25,11 @@ pub(super) struct Rounds {
     next: Option<u32>,
     /// The light of the round on, or of the last.
     pub(super) revision: u64,
+    /// Rounds more that a changed light gets, each of which reads the one before it, so that the
+    /// bounces after the first follow the light too (rt_settings.rs `further_bounces`; 0 where
+    /// rounds read none), and those of them still to come.
+    further: u32,
+    left: u32,
 }
 
 /// A frame's part of a round.
@@ -43,6 +48,22 @@ impl Rounds {
         Rounds { batches, ..Rounds::default() }
     }
 
+    /// With so many rounds more for a changed light.
+    pub(super) fn with_further(self, further: u32) -> Rounds {
+        Rounds { further, ..self }
+    }
+
+    /// A round is to come (or on) for the `latest` light: it changed, or its bounces after the
+    /// first are not all there.
+    pub(super) fn due(&self, latest: u64) -> bool {
+        self.revision != latest || self.left > 0
+    }
+
+    /// The volume is whole in the `light`, but its bounces after the first are of another.
+    pub(super) fn relit(&mut self, light: u64) {
+        (self.revision, self.left) = (light, self.further);
+    }
+
     /// No round is on: another light may be written and the batches may change.
     pub(super) fn between(&self) -> bool {
         self.next.is_none()
@@ -55,13 +76,15 @@ impl Rounds {
     }
 
     /// At most `budget` batches (one at the least), all of one round, which takes the `latest`
-    /// light where it begins; none while the last round had the latest light.
+    /// light where it begins; none while the last round had the latest light and its further ones
+    /// were made.
     pub(super) fn turn(&mut self, latest: u64, budget: u32) -> Option<Turn> {
-        if self.next.is_none() && self.revision == latest {
+        if self.next.is_none() && !self.due(latest) {
             return None;
         }
         let first = self.next.is_none();
         if first {
+            self.left = if self.revision == latest { self.left - 1 } else { self.further };
             self.number += 1;
             self.revision = latest;
         }

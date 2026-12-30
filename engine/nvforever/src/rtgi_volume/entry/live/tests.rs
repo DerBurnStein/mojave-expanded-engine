@@ -284,6 +284,29 @@ fn a_round_is_all_points_once_with_one_light() {
     assert!(!small.between());
 }
 
+/// Where rounds read the last one, a changed light gets so many more, each whole; a light that changes meanwhile starts
+/// them again, and then the room is settled. Without them nothing is due after a light's round (the test above).
+#[test]
+fn a_changed_light_gets_its_further_rounds() {
+    let mut r = rounds(3).with_further(2);
+    assert!(!r.due(0) && r.turn(0, 9).is_none(), "the entry has made its own");
+    assert!(r.due(1));
+    for _ in 0..3 {
+        assert_eq!(r.turn(1, 2), turn(true, 0..2, false));
+        assert_eq!(r.turn(1, 2), turn(false, 2..3, true));
+    }
+    assert!(!r.due(1) && r.turn(1, 9).is_none(), "its own and two more");
+    assert_eq!((r.number, r.revision), (3, 1));
+    assert_eq!(r.turn(2, 9), turn(true, 0..3, true));
+    assert_eq!(r.turn(2, 9), turn(true, 0..3, true));
+    assert_eq!((0..9).take_while(|_| r.turn(3, 9).is_some()).count(), 3, "another light: from the beginning");
+    r.relit(3);
+    assert_eq!((0..9).take_while(|_| r.turn(3, 9).is_some()).count(), 2, "whole in its light, the further ones to come");
+    let mut plain = rounds(3);
+    plain.relit(4);
+    assert!(!plain.due(4));
+}
+
 #[test]
 fn the_nearest_first() {
     let points = [V3::new(9.0, 0.0, 0.0), V3::new(1.0, 0.0, 0.0), V3::new(-3.0, 0.0, 0.0), V3::new(-1.0, 0.0, 0.0)];

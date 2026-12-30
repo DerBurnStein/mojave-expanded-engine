@@ -876,6 +876,7 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     scene.set_emission_samples(samples)?;
     let (gpu, [reach, moments]) = Progress::stage(progress, "kernels", || link.wait_for_kernels(deadline, cancel))?;
     let mut config = EntryConfig::new(deadline);
+    config.further = crate::rt_settings::further_bounces();
     config.gather.threads = threads;
     config.gather.emission_gain = crate::dev_aids::rtgi_emission_gain();
     // Look development: allow sheltered surfaces to lose more of the cell ambient
@@ -921,12 +922,21 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
         retire.on_submitted_work_done(move || guard.done());
     });
     let waves = WgpuWaves::new(gpu.device, gpu.queue, reach, moments, Poll::External).map_err(|r| r.to_string())?;
+    let waves = match link.lock().fed.clone().filter(|_| config.further > 0) {
+        Some(fed) => waves.with_further(fed).map_err(|r| r.to_string())?,
+        None => waves,
+    };
     let mut waves = if live { waves.keeping() } else { waves }.with_gate(device::gate);
     let (mut entered, fit) = Progress::stage(progress, "entry", || enter_and_fit(&scene, &light, &seeds, &config, &mut waves, budget, cancel)).map_err(|r| r.to_string())?;
     // Under Physical lighting (rtgi_volume.rs `light_source`): one line a visit that its light is the physical
     // source's; its fit makes no constants (nvf_rtgi `PHYSICAL_FITTED`) and refuses only for no receivers or no bounce.
     if light.source == nvf_rtgi::Source::Physical {
         info!("rtgi entry: {:08X} visit {}: solved in physical mode: lamps and directional lit as the physical light loop draws them, no ambient, no display fit", here.cell, here.travels);
+    }
+    if config.further > 0 {
+        let more = &entered.further;
+        let why = more.stopped.as_ref().map_or(String::new(), |why| format!(" ({why})"));
+        info!("rtgi entry: {:08X} visit {}: {} of {} bounces after the first{why}, {:.1} ms; the first took {:.1} ms", here.cell, here.travels, more.bounces, config.further, entered.timings.further.as_secs_f64() * 1e3, entered.timings.moments.as_secs_f64() * 1e3);
     }
     let kept = std::mem::replace(&mut entered.kept, Err(String::new()));
     {
@@ -956,6 +966,7 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
         return Err(late("the publication"));
     }
     let charge: Charge = Arc::new(entered.atlas_reservation);
+    let placed = nvf_rtgi_live::Placed::of(&entered.volume);
     let request = RtgiRequest::fitted(here, SOLVED, Arc::new(entered.volume), fit, 1.0, charge);
     let request = if kept.is_ok() { request.written_live() } else { request };
     // Its texture made and filled here, so that a publication in play (late) costs the render thread
@@ -975,7 +986,7 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     // world, which gives it up as its visit ends.
     match kept {
         Ok(kept) => {
-            let mut owned = live::Owned::new(here, emission, rays, kept, queue.clone());
+            let mut owned = live::Owned::new(here, emission, rays, placed, kept, queue.clone());
             // The RT lamp shadows' own structure (rt_shadows/split.rs, their aid alone): its inputs go
             // with the kept room, moved, not copied (the scene's instance offsets taken out of it, the
             // parts); the render world takes the room apart on a thread of its own once it took the room,

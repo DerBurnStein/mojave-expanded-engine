@@ -25,7 +25,7 @@ use bevy::render::render_resource::TextureId;
 use bevy::render::renderer::{render_system, RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderSystems};
 use nvf_rtgi::{SolvedVolume, V3};
-use nvf_rtgi_live::{scoped, Budget, Config, Kernel, Live, Relight, Reservation, Target};
+use nvf_rtgi_live::{scoped, Budget, Config, Kernel, Last, Live, Relight, Reservation, Target};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -613,6 +613,8 @@ struct LiveRoom {
     batch_buffers: Option<Reservation>,
     reading: Option<Reading>,
     rounds: Rounds,
+    /// The volume is whole, and not yet what the next round reads as the last one ([`LiveRoom::hand_down`]).
+    last_due: bool,
     /// The light in the light's buffer (0 the entry's), whether it is the entry's, its most lamps of
     /// a cell, and the frame it was accepted in; the last refused and when.
     light: u64,
@@ -700,10 +702,25 @@ fn build(owned: &Owned, device: &wgpu::Device, kernel: Arc<Kernel>, view: &wgpu:
         device.limits().max_compute_workgroups_per_dimension
     };
     let [bytes, staged] = Live::estimate(kept.room(), kept.points(), kept.light(), &config, groups, Target::Texture);
-    let buffers = budget.reserve("live buffers", bytes).map_err(|e| e.to_string())?;
+    // A fed kernel's rounds read the volume of the round before, in a texture beside this one.
+    let size = kernel.is_fed().then(|| view.texture().size());
+    let last_bytes = size.map_or(0, |s| u64::from(s.width) * u64::from(s.height) * u64::from(s.depth_or_array_layers) * TEXEL as u64);
+    let buffers = budget.reserve("live buffers", bytes + last_bytes).map_err(|e| e.to_string())?;
     let upload = budget.reserve("live upload", staged).map_err(|e| e.to_string())?;
-    let made = Live::texture_gated(device, kernel, kept.room().clone(), kept.points(), kept.light(), &config, view, &gate);
+    let last = match size {
+        Some(size) => {
+            let _gate = gate();
+            Some(Last::dark(device, size, &owned.placed)?)
+        }
+        None => None,
+    };
+    let made = match &last {
+        Some(last) => Live::fed_gated(device, kernel, kept.room().clone(), kept.points(), kept.light(), &config, view, last, &gate),
+        None => Live::texture_gated(device, kernel, kept.room().clone(), kept.points(), kept.light(), &config, view, &gate),
+    };
     let _gate = gate();
+    // Under the gate: its texture goes here where nothing took it.
+    drop(last);
     match made {
         Ok(live) => {
             owned.queue.on_submitted_work_done(move || drop(upload));
@@ -730,6 +747,7 @@ impl LiveRoom {
             batch_buffers: None,
             reading: None,
             rounds: Rounds::default(),
+            last_due: false,
             light: 0,
             as_entry: true,
             lamps,
@@ -809,7 +827,9 @@ impl LiveRoom {
             Ok(done) => done,
             Err(why) => return Some(Err(why)),
         };
-        self.rounds = Rounds::new(live.batches());
+        let further = if live.is_fed() { crate::rt_settings::further_bounces() } else { 0 };
+        self.rounds = Rounds::new(live.batches()).with_further(further);
+        self.last_due = live.is_fed();
         info!(
             "{}: ready{}: {} points in {} batches of up to {}, {:.1} ms of a worker, {:.2} ms of the render thread",
             self.at(),
@@ -823,6 +843,22 @@ impl LiveRoom {
         (self.live, self.buffers) = (Some(live), Some(buffers));
         self.measure_again(workload);
         Some(Ok(()))
+    }
+
+    /// The bounces after the first, once a frame: a volume that whole rounds wrote in the room's own
+    /// lights becomes the one that batches read as the last. Not while a round or an episode of the
+    /// Pip-Boy light is on, or one of them left it half in another light: what is read then is the
+    /// whole one from before, so that light never feeds itself within a round.
+    fn hand_down(&mut self, ctx: &mut RenderContext) {
+        let torn = self.lane.texture_torch || self.lane.full.as_ref().is_some_and(|f| f.abandoned || f.lane.phase != LanePhase::Idle);
+        if !self.last_due || torn || !self.rounds.between() {
+            return;
+        }
+        let Some(live) = self.live.as_ref().filter(|l| l.is_fed()) else { return };
+        self.last_due = false;
+        if !live.hand_down(ctx.command_encoder()) {
+            warn!("{}: the last round cannot be read (its texture is not to be copied): the bounces after the first stay the entry's", self.at());
+        }
     }
 
     /// Another workload: what was measured is not of it; until it is measured again, a batch a frame.
@@ -1008,6 +1044,7 @@ impl LiveRoom {
             Some(_) => u64::MAX,
         };
         self.lane.restored = matches!(restored, Some(Ok(())));
+        self.last_due |= self.lane.restored;
         if self.lane.restored {
             self.lane.texture_torch = false;
         }
@@ -1272,7 +1309,8 @@ impl Reading {
             encoder.copy_buffer_to_buffer(live.out(), 0, &words, 0, live.out().size());
             (texture, words)
         })?;
-        Ok(Reading { round: room.rounds.number, as_entry: room.as_entry, torch: room.torch, books: None, atlas, texture, words, mapping: None, held: reserved })
+        // Rounds that read the last one go on past the entry's bounces: its volume is not theirs.
+        Ok(Reading { round: room.rounds.number, as_entry: room.as_entry && !live.is_fed(), torch: room.torch, books: None, atlas, texture, words, mapping: None, held: reserved })
     }
 
     /// A step on (the copies were submitted with the frame before): the bytes once both are mapped.
@@ -1509,6 +1547,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
     if !now.status.write {
         return;
     }
+    room.hand_down(&mut ctx);
     // 8L, the full lane: a light with the Pip-Boy light does not wait for 8a2's round on: the
     // round is given up, and the closing sweep solves the whole room again.
     let full = room.lane.state == LaneState::On && room.lane.full.is_some();
@@ -1573,7 +1612,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
         if room.lane.state == LaneState::Refused {
             room.give_back(device, queue, &budget, &mut g.workload);
         }
-        let due = room.rounds.revision != room.light;
+        let due = room.rounds.due(room.light);
         let idle = room.lane.full.as_ref().is_none_or(|f| f.lane.phase == LanePhase::Idle);
         if room.lane.state == LaneState::On {
             // 8L: an overrun latched, acted on before the next round: fewer points a batch, and the
@@ -1772,6 +1811,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
         return;
     }
     let round = room.round.take().expect("begun");
+    room.last_due = true;
     counts.add(Count::Rounds, 1);
     // 8L: a whole round in the room's light: no round given up is left to repair.
     if let Some(f) = room.lane.full.as_mut() {
@@ -1938,11 +1978,16 @@ fn full_result(room: &mut LiveRoom, check: LaneCheck, status: CheckStatus) {
             let idle = phase == Some(LanePhase::Idle);
             match (status == CheckStatus::Pass, idle) {
                 (true, true) => {
+                    let whole = f.lane.whole;
                     f.lane.settle();
                     f.abandoned = false;
                     if light == of {
                         room.rounds.revision = of;
+                        if whole {
+                            room.rounds.relit(of);
+                        }
                     }
+                    room.last_due = true;
                 }
                 // A new episode began: the union stays (more work, never less).
                 (true, false) => {}
@@ -2170,9 +2215,14 @@ fn full_dispatch(room: &mut LiveRoom, write: Reservation, stamps: Option<&mut St
             None => f.awaiting = Some(light),
             // Not asked: the books say every point is in the static light again.
             Some(CheckStatus::NotAsked) => {
+                let whole = f.lane.whole;
                 f.lane.settle();
                 f.abandoned = false;
                 room.rounds.revision = room.light;
+                if whole {
+                    room.rounds.relit(room.light);
+                }
+                room.last_due = true;
             }
             // No check to be had: a whole round of 8a2 solves the room again.
             Some(_) => f.lane.settle(),

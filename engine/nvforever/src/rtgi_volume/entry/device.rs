@@ -56,6 +56,9 @@ pub(super) struct Shared {
     pub(super) live_wanted: bool,
     pub(super) live: Option<Result<(), String>>,
     pub(super) texture_kernel: Option<Result<Arc<Kernel>, String>>,
+    /// The moments kernel of the bounces after the first, where they are asked for
+    /// (rt_settings.rs `further_bounces`) and it could be made; there before the entry's two are.
+    pub(super) fed: Option<Arc<Kernel>>,
     /// Rooms the entry's thread kept for live updates, for the render world alone to take.
     pub(super) kept: Vec<Owned>,
     /// The entry's ceiling, which live updates draw on too.
@@ -364,7 +367,14 @@ fn make_kernels(link: Link, device: wgpu::Device, cache: Option<wgpu::PipelineCa
             let _gate = gate();
             Kernel::cached(&device, target, cache.as_ref()).map(Arc::new)
         };
+        // The bounces after the first have kernels of their own (rt_settings.rs `further_bounces`).
+        let further = crate::rt_settings::further_bounces() > 0;
+        let made_fed = |target: Target| {
+            let _gate = gate();
+            Kernel::fed(&device, target, cache.as_ref()).map(Arc::new)
+        };
         let kernels = std::thread::scope(|s| {
+            let fed = if further { Some(std::thread::Builder::new().name("rtgi entry kernel".into()).spawn_scoped(s, || made_fed(Target::Moments))) } else { None };
             let moments = std::thread::Builder::new().name("rtgi entry kernel".into()).spawn_scoped(s, || made(Target::Moments));
             let reach = made(Target::Reach);
             let moments = match moments {
@@ -372,6 +382,15 @@ fn make_kernels(link: Link, device: wgpu::Device, cache: Option<wgpu::PipelineCa
                 // No second thread: made here after the first.
                 Err(_) => made(Target::Moments),
             };
+            let fed = fed.map(|made| match made {
+                Ok(handle) => handle.join().unwrap_or_else(|_| Err("its thread panicked".into())),
+                Err(_) => made_fed(Target::Moments),
+            });
+            match fed {
+                Some(Ok(kernel)) => link.lock().fed = Some(kernel),
+                Some(Err(why)) => warn!("rtgi entry: no kernel for the bounces after the first ({why}): rooms have the one"),
+                None => {}
+            }
             Ok::<_, String>([reach?, moments?])
         });
         info!("rtgi entry: the kernels: {:.1} ms on a thread of their own ({})", start.elapsed().as_secs_f64() * 1e3, kernels.as_ref().map_or_else(String::as_str, |_| "made"));
@@ -389,7 +408,8 @@ fn make_kernels(link: Link, device: wgpu::Device, cache: Option<wgpu::PipelineCa
                 let start = Instant::now();
                 let kernel = {
                     let _gate = gate();
-                    Kernel::cached(&device, Target::Texture, cache.as_ref()).map(Arc::new)
+                    let make = if further { Kernel::fed } else { Kernel::cached };
+                    make(&device, Target::Texture, cache.as_ref()).map(Arc::new)
                 };
                 info!("rtgi live: the kernel: {:.1} ms on a thread of its own ({})", start.elapsed().as_secs_f64() * 1e3, kernel.as_ref().map_or_else(String::as_str, |_| "made"));
                 if kernel.is_ok() {

@@ -442,6 +442,23 @@ pub(crate) fn never_darker() -> bool {
     *ON.get_or_init(|| std::env::var(NEVER_DARKER).is_ok_and(|v| v.trim() == "1"))
 }
 
+/// How many bounces a room's light makes after its first, from when the game starts, in every build
+/// [design; none unless set, a settings row is to come]: the entry solves the room so many times
+/// more, each time with what the volume before says of the light around every surface, and live
+/// updates read their own last round (docs/design/rtgi-live.md "Further bounces").
+pub(crate) const FURTHER_BOUNCES: &str = "NVF_RT_FURTHER_BOUNCES";
+/// Past these a room's light changes by less than a texel's number holds, but in a white one.
+const MOST_FURTHER: u32 = 8;
+
+pub(crate) fn further_bounces() -> u32 {
+    static MANY: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MANY.get_or_init(|| further_from(std::env::var(FURTHER_BOUNCES).ok().as_deref()))
+}
+
+fn further_from(set: Option<&str>) -> u32 {
+    set.and_then(|v| v.trim().parse::<u32>().ok()).map_or(0, |n| n.min(MOST_FURTHER))
+}
+
 /// The run's line of the physical column in use (said once, rtgi_volume.rs `physical_look`): the
 /// gain and the floor, the gain with what set it (the look, or its aid), the floor its aid where set.
 pub(crate) fn physical_words(look: Look, p: PhysicalLook, gain_aid: bool, floor_aid: bool) -> String {
@@ -791,6 +808,13 @@ fn take_look(w: &mut World, text: &str) -> bool {
 mod tests {
     use super::*;
     use crate::graphics::Preset;
+
+    #[test]
+    fn further_bounces_are_none_unless_asked_for() {
+        for (set, many) in [(None, 0), (Some(""), 0), (Some("0"), 0), (Some("on"), 0), (Some("-1"), 0), (Some(" 3 "), 3), (Some("99"), MOST_FURTHER)] {
+            assert_eq!(further_from(set), many, "{set:?}");
+        }
+    }
 
     /// The launchers' values of 2026-11-28 (`2 Pronounced.bat`, `3 Softer.bat`), written out again
     /// here: the table must keep them exactly.

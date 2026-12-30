@@ -121,11 +121,13 @@ pub(super) struct Owned {
     /// The room taken apart for the RT effects' own structure (rt_shadows/split.rs), where their aid
     /// asked for it and it was; the bounce light reads nothing of it.
     pub(super) effects: Option<crate::rt_shadows::split::PartsInputs>,
+    /// Where the volume's points are, for rounds that read the last one (the bounces after the first).
+    pub(super) placed: nvf_rtgi_live::Placed,
 }
 
 impl Owned {
-    pub(super) fn new(place: Place, emission: f32, rays: u32, kept: Kept, queue: wgpu::Queue) -> Owned {
-        Owned { place, emission, rays, kept: Some(kept), queue, effects: None }
+    pub(super) fn new(place: Place, emission: f32, rays: u32, placed: nvf_rtgi_live::Placed, kept: Kept, queue: wgpu::Queue) -> Owned {
+        Owned { place, emission, rays, kept: Some(kept), queue, effects: None, placed }
     }
 
     pub(super) fn kept(&self) -> &Kept {

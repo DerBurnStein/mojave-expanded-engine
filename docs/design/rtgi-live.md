@@ -123,6 +123,32 @@ the render graph and schedule no batches.
 (rtgi-entry.md). In the views the rounds go on; while it is off the rounds pause (nothing of the volume is shown) and the light is not read; on its return the
 light is read again and a change starts the next round.
 
+## Further bounces
+
+[design] Off unless `NVF_RT_FURTHER_BOUNCES=<n>` (1 to 8) is set when the game starts, in every build; a settings row
+is to come. Without it no kernel, wave, texture or round differs. With it a surface that a ray meets sends on not only
+the lamps' light but also what the last volume says of the light around it, by at most nine tenths (nvf-rtgi
+`fed_gathered`; `nvf_rtgi_live` `Kernel::fed`):
+
+- The entry solves the room `n` times more under the loading screen, each time in the volume of the time before. A
+  bounce that cannot be made (the budget, the device, too little time left before the give-up limit) leaves the volume
+  there is; only a visit that is over is refused. The line: `rtgi entry: <cell> visit <n>: <k> of <n> bounces after the
+  first (<why not all>), <ms>; the first took <ms>`.
+- Live rounds read a copy of the volume (as many bytes as the volume, admitted with the points' buffers), made between
+  rounds, never of a volume that is half in another light: light does not feed itself within a round, whatever order
+  its points come in. A changed light gets `n` rounds more after its own, and then the room is settled again.
+- The Pip-Boy light's episodes read the copy from before them. Its own light bounces once, as before; the room's light
+  under it keeps its bounces, and is what it was once the episode is closed. Where the room's light changed during it,
+  the closing is followed by `n` rounds.
+
+It cannot run away: each bounce adds at most 9/8 of nine tenths of the brightest light of the one before (9/8 for a
+light kept as a mean and a slope), in a room of white walls; of walls that reflect a half, about a half. No light is
+blended over frames, so a settled room does not flicker. The look's gain is not in the loop: the volume holds the light
+as gathered. The gain of Softer (2) stands in for further bounces already (rtgi-volume.md "Under Physical lighting")
+and is left as it is with them.
+
+The check (below) holds no round against the entry's volume then: rounds go on past the entry's bounces.
+
 ## The check (test aid)
 
 `NVF_PLAY_DEBUG_RTGI_LIVE_CHECK=1`: after each round the texture is copied out (rows padded) with
@@ -152,7 +178,7 @@ costs the render thread about half a millisecond [observed: VM 4080 SUPER, 2026-
 <why>, <lamps> lamps`, one line a round (`round <k>: light <r>, <points> points in <batches>
 batches over <frames> frames, <ms> from its first batch to its last, GPU <ms> a batch measured or
 estimated; <frames> frames after the light was accepted`), with `round <k> begins` at its first
-batch, `... the last 20 s: <n> batches, <k> rounds, <l> lights taken, <r> rings done, <s> sweeps done,
+batch (a changed light's further rounds too, each a round), `... the last 20 s: <n> batches, <k> rounds, <l> lights taken, <r> rings done, <s> sweeps done,
 <p> frames paced` every 20 s, `... let go after <k> rounds`, and at
 the exit `rtgi live: in this run ...; quiet for the last <s> s` (since the last batch, or since the
 first room's points were made).
