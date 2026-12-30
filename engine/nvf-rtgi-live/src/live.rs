@@ -3,6 +3,7 @@
 
 use crate::accel::{live_writes, scoped, supported, Accel};
 use crate::entry::{Cause, Refusal};
+use crate::fed::{self, Placed};
 use crate::tables::{PackedLight, Points, Tables, PLACE};
 use nvf_rtgi::{Cancel, Failed, LightState, Moments, Probe, V3};
 use std::sync::mpsc;
@@ -78,6 +79,8 @@ pub struct Kernel {
     target: Target,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
+    /// Whether it reads the volume of the round before ([`Kernel::fed`]).
+    fed: bool,
 }
 
 impl Kernel {
@@ -90,6 +93,19 @@ impl Kernel {
     /// 2026-11-28: 1.2-2.6 s a start], is then answered from it on a later start whatever the driver's own disk cache
     /// does. The same pipeline either way; `None` is [`Kernel::new`].
     pub fn cached(device: &wgpu::Device, target: Target, cache: Option<&wgpu::PipelineCache>) -> Result<Kernel, String> {
+        Kernel::made(device, target, cache, None)
+    }
+
+    /// [`Kernel::cached`] that reads the volume of the round before at every lit hit ([design], fed.rs), for
+    /// [`Live::fed`]: a shader and a pipeline of its own, of a target that lights.
+    pub fn fed(device: &wgpu::Device, target: Target, cache: Option<&wgpu::PipelineCache>) -> Result<Kernel, String> {
+        if !matches!(target, Target::Moments | Target::Texture | Target::Replay) {
+            return Err(format!("{target:?} lights nothing that could be fed"));
+        }
+        Kernel::made(device, target, cache, Some(fed::source()?))
+    }
+
+    fn made(device: &wgpu::Device, target: Target, cache: Option<&wgpu::PipelineCache>, fed: Option<String>) -> Result<Kernel, String> {
         supported(device)?;
         let buffer = |ty, size| wgpu::BindingType::Buffer { ty, has_dynamic_offset: size > 0, min_binding_size: wgpu::BufferSize::new(size) };
         let storage = |read_only| buffer(wgpu::BufferBindingType::Storage { read_only }, 0);
@@ -103,14 +119,20 @@ impl Kernel {
             live_writes(format, &device.limits())?;
             bindings.push((9, wgpu::BindingType::StorageTexture { access: wgpu::StorageTextureAccess::WriteOnly, format: wgpu::TextureFormat::Rgba16Float, view_dimension: wgpu::TextureViewDimension::D3 }));
         }
+        if fed.is_some() {
+            bindings.push((10, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }));
+            // Without an offset, unlike the batches' uniform.
+            bindings.push((11, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(fed::LAST as u64) }));
+        }
         let entries: Vec<_> = bindings.into_iter().map(|(binding, ty)| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::COMPUTE, ty, count: None }).collect();
         let entry = target.entry();
+        let is_fed = fed.is_some();
         scoped(device, "the kernel", || {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rtgi_live"), source: wgpu::ShaderSource::Wgsl(WGSL.into()) });
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rtgi_live"), source: wgpu::ShaderSource::Wgsl(fed.map_or(WGSL.into(), Into::into)) });
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("rtgi_live"), entries: &entries });
             let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("rtgi_live"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some(entry), layout: Some(&whole), module: &module, entry_point: Some(entry), compilation_options: Default::default(), cache });
-            Kernel { target, layout, pipeline }
+            Kernel { target, layout, pipeline, fed: is_fed }
         })
     }
 
@@ -386,6 +408,29 @@ fn an_order(order: &[u32], count: u32) -> Result<(), String> {
     }
 }
 
+/// The volume of the round before, for [`Live::fed`] ([design], fed.rs): its texture and where its points are.
+#[derive(Clone)]
+pub struct Last {
+    view: wgpu::TextureView,
+    place: wgpu::Buffer,
+}
+
+impl Last {
+    /// `view`: a whole 3D rgba16float texture of one level that can be bound as a texture, laid out as [`Target::Texture`]
+    /// writes one. It has to be another than the one that is written, such as a copy: no device reads and writes one in a
+    /// pass this way.
+    pub fn new(device: &wgpu::Device, view: &wgpu::TextureView, placed: &Placed) -> Result<Last, String> {
+        let t = view.texture();
+        let fit = t.dimension() == wgpu::TextureDimension::D3 && t.format() == wgpu::TextureFormat::Rgba16Float && t.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING) && t.mip_level_count() == 1;
+        if !fit {
+            return Err(format!("a last volume of {:?}, {:?}, {:?}", t.dimension(), t.format(), t.usage()));
+        }
+        let words = placed.words([t.width(), t.height(), t.depth_or_array_layers()])?;
+        let place = scoped(device, "a last volume", || held(device, "rtgi_live_last", &words, wgpu::BufferUsages::UNIFORM))??;
+        Ok(Last { view: view.clone(), place })
+    }
+}
+
 /// The points of a room, the light, and where the light around them goes.
 pub struct Live {
     kernel: Arc<Kernel>,
@@ -396,6 +441,8 @@ pub struct Live {
     out: wgpu::Buffer,
     /// The volume's texture, of [`Target::Texture`].
     atlas: Option<wgpu::TextureView>,
+    /// The volume of the round before, of a fed kernel ([`Kernel::fed`]).
+    last: Option<Last>,
     /// The most lamps of a cell of the light in the light's buffer.
     lamps: u32,
     bind: wgpu::BindGroup,
@@ -417,25 +464,33 @@ impl Live {
 
     /// [`Live::new`] with light that was packed elsewhere.
     pub fn packed(device: &wgpu::Device, kernel: Arc<Kernel>, room: Arc<Room>, points: &Points, light: &PackedLight, config: &Config) -> Result<Live, String> {
-        Self::packed_gated(device, kernel, room, points, light, config, None, &|| ())
+        Self::packed_gated(device, kernel, room, points, light, config, None, None, &|| ())
     }
 
     /// Of [`Target::Texture`] (or [`Target::Guard`]): the batches write their points' texels into `atlas`, the
     /// volume's texture that the points were laid out for ([`Points::layout`]): 3D, rgba16float, one mip level, with
     /// storage binding. Only those texels are written; the shell and the points that are not reached stay as they are.
     pub fn texture(device: &wgpu::Device, kernel: Arc<Kernel>, room: Arc<Room>, points: &Points, light: &PackedLight, config: &Config, atlas: &wgpu::TextureView) -> Result<Live, String> {
-        Self::packed_gated(device, kernel, room, points, light, config, Some(atlas), &|| ())
+        Self::packed_gated(device, kernel, room, points, light, config, Some(atlas), None, &|| ())
+    }
+
+    /// [`Live::packed`], or with `atlas` [`Live::texture`], of a fed kernel ([`Kernel::fed`], [design]): every lit surface
+    /// also sends on what `last` says of the light around it (nvf-rtgi's `fed_gathered`). `last` has to hold the light as
+    /// it was solved, without a gain on it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fed(device: &wgpu::Device, kernel: Arc<Kernel>, room: Arc<Room>, points: &Points, light: &PackedLight, config: &Config, atlas: Option<&wgpu::TextureView>, last: &Last) -> Result<Live, String> {
+        Self::packed_gated(device, kernel, room, points, light, config, atlas, Some(last), &|| ())
     }
 
     /// [`Live::texture`] off the thread that owns the device: `gate` is taken around each driver call (it returns a
     /// read guard, as [`WgpuWaves::with_gate`](crate::WgpuWaves::with_gate)'s); the points' words are made outside it.
     #[allow(clippy::too_many_arguments)]
     pub fn texture_gated<G>(device: &wgpu::Device, kernel: Arc<Kernel>, room: Arc<Room>, points: &Points, light: &PackedLight, config: &Config, atlas: &wgpu::TextureView, gate: &impl Fn() -> G) -> Result<Live, String> {
-        Self::packed_gated(device, kernel, room, points, light, config, Some(atlas), gate)
+        Self::packed_gated(device, kernel, room, points, light, config, Some(atlas), None, gate)
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn packed_gated<G>(device: &wgpu::Device, kernel: Arc<Kernel>, room: Arc<Room>, points: &Points, light: &PackedLight, config: &Config, atlas: Option<&wgpu::TextureView>, gate: &impl Fn() -> G) -> Result<Live, String> {
+    pub(crate) fn packed_gated<G>(device: &wgpu::Device, kernel: Arc<Kernel>, room: Arc<Room>, points: &Points, light: &PackedLight, config: &Config, atlas: Option<&wgpu::TextureView>, last: Option<&Last>, gate: &impl Fn() -> G) -> Result<Live, String> {
         let limits = { let _guard = gate(); device.limits() };
         let Config { emission, near, .. } = *config;
         // The CPU reference admits the same ranges for the two material contributions.
@@ -445,6 +500,12 @@ impl Live {
         let (slab_step, size) = points.layout();
         if kernel.target.writes() != atlas.is_some() {
             return Err("a texture for a kernel that writes none, or none for one that does".into());
+        }
+        if kernel.fed != last.is_some() {
+            return Err("a last volume for a kernel that reads none, or none for one that does".into());
+        }
+        if last.zip(atlas).is_some_and(|(last, atlas)| last.view.texture() == atlas.texture()) {
+            return Err("a last volume that is the texture to be written".into());
         }
         if let Some(view) = atlas {
             let t = view.texture();
@@ -483,10 +544,10 @@ impl Live {
             let params = held(device, "rtgi_live_params", &params, wgpu::BufferUsages::UNIFORM)?;
             let lights = held(device, "rtgi_live_lights", lights, usage)?;
             let out = device.create_buffer(&wgpu::BufferDescriptor { label: Some("rtgi_live_out"), size: out_bytes, usage: usage | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
-            let bind = bound(device, &kernel, &room, [&places, &params, &lights, &out], atlas);
+            let bind = bound(device, &kernel, &room, [&places, &params, &lights, &out], atlas, last);
             Ok::<_, String>((places, params, lights, out, bind))
         })??;
-        Ok(Live { kernel, room, places, params, lights, out, atlas: atlas.cloned(), lamps: shadowing(light, config), bind, count, batch, config: *config, groups, slab_step, physical: light.physical() })
+        Ok(Live { kernel, room, places, params, lights, out, atlas: atlas.cloned(), last: last.cloned(), lamps: shadowing(light, config), bind, count, batch, config: *config, groups, slab_step, physical: light.physical() })
     }
 
     /// Bytes of the buffers [`Live::texture`] (or [`Live::packed`]) makes beside the room, to be admitted before they
@@ -541,7 +602,7 @@ impl Live {
         let (params, lights, bind) = scoped(device, "a room's light", || {
             let params = held(device, "rtgi_live_params", &params, wgpu::BufferUsages::UNIFORM)?;
             let lights = held(device, "rtgi_live_lights", &words, usage)?;
-            let bind = bound(device, &self.kernel, &self.room, [&self.places, &params, &lights, &self.out], self.atlas.as_ref());
+            let bind = bound(device, &self.kernel, &self.room, [&self.places, &params, &lights, &self.out], self.atlas.as_ref(), self.last.as_ref());
             Ok::<_, String>((params, lights, bind))
         })??;
         (self.params, self.lights, self.bind, self.batch, self.lamps, self.physical) = (params, lights, bind, batch, shadowing(light, &self.config), light.physical());
@@ -558,7 +619,7 @@ impl Live {
         let params = slots(&self.room, self.count, batch, self.slab_step, &config, self.physical);
         let (params, bind) = scoped(device, "a room's batches", || {
             let params = held(device, "rtgi_live_params", &params, wgpu::BufferUsages::UNIFORM)?;
-            let bind = bound(device, &self.kernel, &self.room, [&self.places, &params, &self.lights, &self.out], self.atlas.as_ref());
+            let bind = bound(device, &self.kernel, &self.room, [&self.places, &params, &self.lights, &self.out], self.atlas.as_ref(), self.last.as_ref());
             Ok::<_, String>((params, bind))
         })??;
         let bytes = params.size();
@@ -644,12 +705,16 @@ fn slots(room: &Room, count: u32, batch: u32, slab_step: u32, config: &Config, p
     params
 }
 
-fn bound(device: &wgpu::Device, kernel: &Kernel, room: &Room, [places, params, lights, out]: [&wgpu::Buffer; 4], atlas: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
+fn bound(device: &wgpu::Device, kernel: &Kernel, room: &Room, [places, params, lights, out]: [&wgpu::Buffer; 4], atlas: Option<&wgpu::TextureView>, last: Option<&Last>) -> wgpu::BindGroup {
     let buffers = [(1, &room.corners), (2, &room.faces), (3, &room.data), (4, &room.texels), (5, lights), (6, places), (8, out)];
     let mut entries: Vec<_> = buffers.into_iter().map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() }).collect();
     entries.push(wgpu::BindGroupEntry { binding: 0, resource: room.accel.tlas.as_binding() });
     if let Some(view) = atlas {
         entries.push(wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(view) });
+    }
+    if let Some(last) = last {
+        entries.push(wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&last.view) });
+        entries.push(wgpu::BindGroupEntry { binding: 11, resource: last.place.as_entire_binding() });
     }
     let slot = wgpu::BufferBinding { buffer: params, offset: 0, size: wgpu::BufferSize::new(4 * PARAMS as u64) };
     entries.push(wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Buffer(slot) });
