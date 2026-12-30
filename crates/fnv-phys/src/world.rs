@@ -371,17 +371,23 @@ impl PreparedTerrain {
     /// The terrain of the cell at `grid` on its landscape surface (`surface`: the LAND grid
     /// as stored or smoothed, `fnv_world::land_surface`), for a world with `params`.
     pub fn from_surface(params: &PhysParams, grid: (i32, i32), surface: &fnv_world::land_surface::Surface) -> PreparedTerrain {
-        PreparedTerrain { grid, collider: crate::terrain::collider_surface(grid, surface, 1.0 / params.units_per_metre) }
+        PreparedTerrain::on(1.0 / params.units_per_metre, grid, surface)
     }
 
     /// As [`PreparedTerrain::from_surface`], held as a height field instead of a mesh
-    /// (`crate::terrain::height_field_surface`). Not used by the game yet [design].
+    /// (`crate::terrain::height_field_surface`), whatever `NVF_PHYS_TERRAIN_FIELD` says.
     pub fn height_field(params: &PhysParams, grid: (i32, i32), surface: &fnv_world::land_surface::Surface) -> PreparedTerrain {
         PreparedTerrain { grid, collider: crate::terrain::height_field_surface(grid, surface, 1.0 / params.units_per_metre) }
     }
 
     fn build(k: f32, grid: (i32, i32), heights: &[f32]) -> PreparedTerrain {
-        PreparedTerrain { grid, collider: crate::terrain::collider(grid, heights, k) }
+        assert_eq!(heights.len(), fnv_world::land::SIDE * fnv_world::land::SIDE, "a cell's LAND heights");
+        PreparedTerrain::on(k, grid, &fnv_world::land_surface::Surface::stored(heights))
+    }
+
+    fn on(k: f32, grid: (i32, i32), surface: &fnv_world::land_surface::Surface) -> PreparedTerrain {
+        let make = if crate::terrain::height_field_wanted() { crate::terrain::height_field_surface } else { crate::terrain::collider_surface };
+        PreparedTerrain { grid, collider: make(grid, surface, k) }
     }
 }
 
@@ -2478,7 +2484,7 @@ impl Queries<'_> {
                 max_distance * self.world.k,
                 |node, bound| node.cast_ray(&ray, bound),
                 // `bound` lets a candidate tied with the best so far through (`first_hit`).
-                |id, bound| qp.map_typed_part_at(id, |pose, part, _| part.cast_ray_and_get_normal(pose.expect("a collider has a pose"), &ray, bound, true).map(|h| (h.time_of_impact, h)))?,
+                |id, bound| qp.map_typed_part_at(id, |pose, part, _| crate::terrain::cast_ray_on(part, pose.expect("a collider has a pose"), &ray, bound).map(|h| (h.time_of_impact, h)))?,
                 |a, ha, b, hb| tie_key(qp.colliders, a).cmp(&tie_key(qp.colliders, b)).then_with(|| ha.normal.to_array().map(f32::to_bits).cmp(&hb.normal.to_array().map(f32::to_bits))).then(ha.subshape.cmp(&hb.subshape)).is_lt(),
             )?;
             Some((qp.colliders.get_unknown_gen(found.0)?.1, found.1))
@@ -2506,7 +2512,19 @@ impl Queries<'_> {
         let w = &self.world.w;
         // Ties as in `ray` (`first_hit`): owner, segment, then the hit's normal and subshape.
         let mut hits: Vec<(RayHit, u16, u32)> = self.with_filter(filter, |f| {
-            w.intersect_ray(ray, max_distance * self.world.k, true, f).map(|(c, co, hit)| (self.ray_hit(c, &ray, hit), Owner::segment(co.user_data), hit.subshape)).collect()
+            let (qp, max) = (w.query_pipeline_with_filter(f), max_distance * self.world.k);
+            // As rapier's `intersect_ray`, with the terrain's own ray.
+            qp.bvh
+                .leaves(|node| node.aabb().intersects_local_ray(&ray, max))
+                .filter_map(|leaf| {
+                    let (co, c) = qp.colliders.get_unknown_gen(leaf)?;
+                    if !qp.filter.test(qp.bodies, c, co) {
+                        return None;
+                    }
+                    let hit = crate::terrain::cast_ray_on(co.shape(), co.position(), &ray, max)?;
+                    Some((self.ray_hit(c, &ray, hit), Owner::segment(co.user_data), hit.subshape))
+                })
+                .collect()
         });
         hits.sort_by(|(a, sa, ta), (b, sb, tb)| {
             a.distance.total_cmp(&b.distance).then(a.owner.cmp(&b.owner)).then(sa.cmp(sb)).then_with(|| a.normal.map(f32::to_bits).cmp(&b.normal.map(f32::to_bits))).then(ta.cmp(tb))

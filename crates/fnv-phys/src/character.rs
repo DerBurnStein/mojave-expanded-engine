@@ -2567,7 +2567,7 @@ fn step_up_move(
     let dir = across / across.length();
     let top = |from: Vector| {
         let ray = rapier3d::geometry::Ray::new(from + Vector::Z * (c.params.step_height * k), -Vector::Z);
-        q.cast_ray_and_get_normal(&ray, (c.params.step_height + STEP_TOP_BELOW) * k, true).filter(|(_, r)| r.normal.z >= walkable).map(|(_, r)| (from.z + c.params.step_height * k - r.time_of_impact) / k)
+        crate::terrain::cast_ray_in(q, &ray, (c.params.step_height + STEP_TOP_BELOW) * k).filter(|(_, r)| r.normal.z >= walkable).map(|(_, r)| (from.z + c.params.step_height * k - r.time_of_impact) / k)
     };
     let feet_z = feet.z / k;
     if let Some(TallStep { tread, highest: most, kind }) = tall {
@@ -2581,7 +2581,7 @@ fn step_up_move(
         let lowest = feet_z - STEP_TOP_BELOW;
         let tall_top = |from: Vector| {
             let ray = rapier3d::geometry::Ray::new(Vector::new(from.x, from.y, highest * k), -Vector::Z);
-            q.cast_ray_and_get_normal(&ray, (highest - lowest).max(0.0) * k, true).filter(|(_, r)| r.normal.z >= walkable).map(|(_, r)| highest - r.time_of_impact / k)
+            crate::terrain::cast_ray_in(q, &ray, (highest - lowest).max(0.0) * k).filter(|(_, r)| r.normal.z >= walkable).map(|(_, r)| highest - r.time_of_impact / k)
         };
         let probe = STEP_PROBE.max(c.params.radius + STAIR_PROBE_PAST);
         let deep = |z: f32| tall_top(feet + dir * ((probe + c.params.step_width) * k)).is_some_and(|d| (d - z).abs() <= STAIR_TOP_LEVEL);
@@ -2635,7 +2635,7 @@ fn step_up_move(
                 let at = down.witness1 + dir * (i as f32 * FACE_LOOK * k);
                 let from = edge + TREAD_CLIMB + c.params.stair_step_height + STAIR_TOP_LEVEL;
                 let ray = rapier3d::geometry::Ray::new(Vector::new(at.x, at.y, from * k), -Vector::Z);
-                q.cast_ray_and_get_normal(&ray, (TREAD_CLIMB + c.params.stair_step_height + STAIR_TOP_LEVEL - STAIR_MIN_RISE) * k, true).is_some_and(|(_, r)| r.normal.z >= walkable && r.time_of_impact > 0.0)
+                crate::terrain::cast_ray_in(q, &ray, (TREAD_CLIMB + c.params.stair_step_height + STAIR_TOP_LEVEL - STAIR_MIN_RISE) * k).is_some_and(|(_, r)| r.normal.z >= walkable && r.time_of_impact > 0.0)
             })
         };
         // With another riser behind it a tread may be shallower (a leaning riser, issue #9495).
@@ -2704,7 +2704,7 @@ fn lower_ahead(q: &rapier3d::pipeline::QueryPipeline, c: &Character, v: [f32; 2]
     horizontal_dir(v).is_some_and(|d| {
         let from = Vector::new(c.feet[0] + d[0] * STEP_PROBE, c.feet[1] + d[1] * STEP_PROBE, c.feet[2] - c.gap) * k;
         let ray = rapier3d::geometry::Ray::new(from, -Vector::Z);
-        q.cast_ray_and_get_normal(&ray, c.params.step_height * k, true)
+        crate::terrain::cast_ray_in(q, &ray, c.params.step_height * k)
             .is_some_and(|(_, r)| r.normal.z >= walkable && r.time_of_impact / k > MIN_STEP_UP)
     })
 }
@@ -2724,7 +2724,7 @@ fn stair_tread(q: &rapier3d::pipeline::QueryPipeline, c: &Character, pos: &Pose,
     let out = Vector::new(w.x - pos.translation.x, w.y - pos.translation.y, 0.0);
     let out = if out.length() > 1e-3 * k { out / out.length() } else { Vector::ZERO };
     let ray = rapier3d::geometry::Ray::new(w + out * (STAIR_TREAD_LOOK * k) + Vector::Z * (STAIR_TREAD_LOOK * k), -Vector::Z);
-    q.cast_ray_and_get_normal(&ray, 2.0 * STAIR_TREAD_LOOK * k, true)
+    crate::terrain::cast_ray_in(q, &ray, 2.0 * STAIR_TREAD_LOOK * k)
         .filter(|(_, r)| r.normal.z >= walkable)
         .map(|(_, r)| (w.z + STAIR_TREAD_LOOK * k - r.time_of_impact) / k)
 }
@@ -2738,7 +2738,7 @@ fn tread_end(q: &rapier3d::pipeline::QueryPipeline, c: &Character, tread: f32, w
     [1.0f32, 0.75, 0.5, 0.25].into_iter().fold(tread, |z, share| {
         let at = vec3(c.feet) * k + dir * ((c.params.radius * share - STAIR_TREAD_LOOK) * k);
         let ray = rapier3d::geometry::Ray::new(Vector::new(at.x, at.y, from * k), -Vector::Z);
-        q.cast_ray_and_get_normal(&ray, TREAD_CLIMB * k, true).filter(|(_, r)| r.normal.z >= walkable).map_or(z, |(_, r)| z.max(from - r.time_of_impact / k))
+        crate::terrain::cast_ray_in(q, &ray, TREAD_CLIMB * k).filter(|(_, r)| r.normal.z >= walkable).map_or(z, |(_, r)| z.max(from - r.time_of_impact / k))
     })
 }
 
@@ -2791,7 +2791,7 @@ fn on_crest(q: &rapier3d::pipeline::QueryPipeline, c: &Character, down: &ShapeCa
     let beyond = Vector::new(edge.x, edge.y, edge.z + p.step_height * k) + dir * (CREST_PROBE * k);
     let ray = rapier3d::geometry::Ray::new(beyond, -Vector::Z);
     let reach = p.step_height + CREST_PROBE + CREST_DROP;
-    match q.cast_ray_and_get_normal(&ray, reach * k, true) {
+    match crate::terrain::cast_ray_in(q, &ray, reach * k) {
         None => true,
         Some((_, r)) => {
             let z = (beyond.z - r.time_of_impact) / k;
@@ -2829,7 +2829,7 @@ fn on_low_face(q: &rapier3d::pipeline::QueryPipeline, c: &Character, down: &Shap
     for i in 1..=(FACE_REACH / FACE_LOOK) as usize {
         let at = foot + dir * (i as f32 * FACE_LOOK * k);
         let ray = rapier3d::geometry::Ray::new(Vector::new(at.x, at.y, from * k), -Vector::Z);
-        let hit = q.cast_ray_and_get_normal(&ray, (from - base + CREST_DROP) * k, true).map(|(_, r)| (from - r.time_of_impact / k, r.normal.z));
+        let hit = crate::terrain::cast_ray_in(q, &ray, (from - base + CREST_DROP) * k).map(|(_, r)| (from - r.time_of_impact / k, r.normal.z));
         match hit {
             Some((z, _)) if z > limit => return false,
             // Risen, and level enough to stand on.
@@ -2865,7 +2865,7 @@ fn crest_base(q: &rapier3d::pipeline::QueryPipeline, c: &Character, walkable: f3
         return base.min(start);
     }
     let ray = rapier3d::geometry::Ray::new(vec3(c.feet) * k, -Vector::Z);
-    q.cast_ray_and_get_normal(&ray, c.params.step_height * k, true)
+    crate::terrain::cast_ray_in(q, &ray, c.params.step_height * k)
         .filter(|(_, r)| r.normal.z >= walkable)
         .map_or(start, |(_, r)| (c.feet[2] - r.time_of_impact / k).min(start))
 }
@@ -2899,7 +2899,7 @@ const GROUND_EDGE_MIN_Z: f32 = 0.25;
 /// Whether the ground straight under `c`'s feet, within `step_height`, is too steep to walk.
 fn steep_below(q: &rapier3d::pipeline::QueryPipeline, c: &Character, walkable: f32, k: f32) -> bool {
     let ray = rapier3d::geometry::Ray::new(vec3(c.feet) * k, -Vector::Z);
-    q.cast_ray_and_get_normal(&ray, c.params.step_height * k, true).is_some_and(|(_, r)| r.normal.z < walkable)
+    crate::terrain::cast_ray_in(q, &ray, c.params.step_height * k).is_some_and(|(_, r)| r.normal.z < walkable)
 }
 
 /// How far beyond the edge [`on_crest`] looks, and how much lower the surface there must be

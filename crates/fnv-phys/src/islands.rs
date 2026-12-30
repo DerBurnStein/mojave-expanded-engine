@@ -258,4 +258,31 @@ mod tests {
         // The cases of interest did occur.
         assert!(repairs > 20 && strays > 5 && fixed > 5, "{repairs} repairs, {strays} strays, {fixed} fixed members");
     }
+
+    /// Both forms in turn on the same world, so that a busy machine slows both:
+    /// `cargo test --release -p fnv-phys --lib -- --ignored --nocapture time_of_a_repair`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn time_of_a_repair() {
+        for n in [1_000usize, 5_000, 20_000] {
+            let mut w = PhysicsWorld::default();
+            for i in 0..n {
+                let at = Vector::new((i % 150) as f32, (i / 150) as f32, 0.0);
+                w.insert(RigidBodyBuilder::dynamic().translation(at).sleeping(true), ColliderBuilder::cuboid(0.1, 0.1, 0.1));
+            }
+            for _ in 0..5 {
+                w.step();
+            }
+            let mut took = [Vec::new(), Vec::new()];
+            for i in 0..400 {
+                let t = std::time::Instant::now();
+                let done = if i % 2 == 0 { repair_plainly(&mut w.bodies, &mut w.islands) } else { repair(&mut w.bodies, &mut w.islands) };
+                took[i % 2].push(t.elapsed().as_secs_f64() * 1e3);
+                assert_eq!(done, 0);
+            }
+            took.iter_mut().for_each(|t| t.sort_by(f64::total_cmp));
+            let [plain, flat] = took.map(|t| (t[t.len() / 2], t[0]));
+            println!("{n} asleep: plain {:.3} ms (best {:.3}), flat {:.3} ms (best {:.3})", plain.0, plain.1, flat.0, flat.1);
+        }
+    }
 }
