@@ -1171,7 +1171,8 @@ impl PhysWorld {
                 });
             }
 
-            // Anti-roll bar for multi-wheel vehicles.
+            // Anti-roll bar for multi-wheel vehicles: it lifts the side whose spring is pressed
+            // in further and holds the other down, against the roll.
             if matches!(drive_kind, DriveKind::Wheeled) && wheels.len() >= 2 && tuning.anti_roll > 0.0 {
                 for i in 0..wheels.len() {
                     if wheels[i].mount[0] >= 0.0 {
@@ -1192,8 +1193,8 @@ impl PhysWorld {
                         let anti_f = (diff * tuning.anti_roll).clamp(-mass * gravity_mps2, mass * gravity_mps2);
                         let arm_l = rot * Vector::new(wheels[i].mount[0] * k, wheels[i].mount[1] * k, 0.0);
                         let arm_r = rot * Vector::new(wheels[j].mount[0] * k, wheels[j].mount[1] * k, 0.0);
-                        total_torque_impulse += arm_l.cross(-up_w * (anti_f * dt));
-                        total_torque_impulse += arm_r.cross(up_w * (anti_f * dt));
+                        total_torque_impulse += arm_l.cross(up_w * (anti_f * dt));
+                        total_torque_impulse += arm_r.cross(-up_w * (anti_f * dt));
                     }
                 }
             }
@@ -1892,6 +1893,57 @@ mod tests {
         let up = q * Vector::new(0.0, 0.0, 1.0);
         assert!(up.z > 0.75, "bike should stay upright while banking, up.z={}", up.z);
         assert!(st.pos[1] > 40.0, "bike should advance forward, y={}", st.pos[1]);
+    }
+
+    /// The buggy with an anti-roll bar of `anti_roll` N/m, put down rolled by `roll` radians
+    /// (above 0: its right side low).
+    fn rolled_buggy(roll: f32, anti_roll: f32) -> PhysWorld {
+        let mut w = flat_ground_world();
+        w.add_vehicle(
+            9,
+            VehicleSpawnSpec {
+                drive_kind: DriveKind::Wheeled,
+                mass: 900.0,
+                half_extents: [42.0, 84.0, 14.0],
+                com_offset: [0.0, 0.0, -10.0],
+                wheels: buggy_wheels(),
+                tuning: VehicleTuning { anti_roll, ..VehicleTuning::default() },
+                position: [0.0, 0.0, 52.0],
+                rotation: [0.0, (roll * 0.5).sin(), 0.0, (roll * 0.5).cos()],
+            },
+        )
+        .unwrap();
+        w
+    }
+
+    #[test]
+    fn the_anti_roll_bar_turns_a_leaning_vehicle_back() {
+        for roll in [0.08f32, -0.08] {
+            let after_a_step = |anti_roll: f32| {
+                let mut w = rolled_buggy(roll, anti_roll);
+                w.step();
+                let s = w.vehicle_state(9).unwrap();
+                assert!(s.wheels.iter().all(|wh| wh.grounded), "{:?}", s.wheels);
+                // About its forward axis, towards upright.
+                -s.angular_vel[1] * roll.signum()
+            };
+            let (without, with) = (after_a_step(0.0), after_a_step(9_000.0));
+            assert!(with > without, "rolled {roll}: {with} rad/s back with the bar, {without} without");
+        }
+    }
+
+    #[test]
+    fn a_stiff_anti_roll_bar_does_not_tip_a_standing_vehicle_over() {
+        for roll in [0.08f32, -0.08] {
+            let mut w = rolled_buggy(roll, 30_000.0);
+            for _ in 0..400 {
+                w.step();
+            }
+            let s = w.vehicle_state(9).unwrap();
+            // The world height of its own up axis: 1 is upright.
+            let up = 1.0 - 2.0 * (s.rot[0] * s.rot[0] + s.rot[1] * s.rot[1]);
+            assert!(up > 0.999, "rolled {roll}: up {up}, {:?}", s.rot);
+        }
     }
 
     #[test]
