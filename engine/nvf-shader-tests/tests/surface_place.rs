@@ -12,6 +12,9 @@ const PLACE: &str = "NVF_SURFACE_PLACE";
 const DETAIL: &str = "NVF_SURFACE_DETAIL";
 const READS: &str = "NVF_SURFACE_PLACE_READS";
 
+/// A compiler of a run with these hooks, and definitions a shape has in it.
+type Run = (fn() -> Compiler, &'static [&'static str]);
+
 /// How often a composed shader names the texture of `binding` in a read, each with a given
 /// footprint. The reads in a loop over the sides count once.
 fn reads(compiled: &Compiled, binding: u32) -> usize {
@@ -61,7 +64,7 @@ fn locations(compiled: &Compiled, stage: naga::ShaderStage) -> Vec<u32> {
 
 #[test]
 fn a_shape_laid_by_place_reads_its_bindings_and_one_without_the_definition_has_none() {
-    let runs: [(fn() -> Compiler, &[&'static str]); 6] = [
+    let runs: [Run; 6] = [
         (Compiler::with_ambient_occlusion_hook, &[]),
         (Compiler::with_ambient_occlusion_hook, &["MAY_DISCARD", "NIF_MAY_DISCARD", "VERTEX_COLORS"]),
         (Compiler::with_physical_pbr, &["NVF_PHYSICAL_PBR"]),
