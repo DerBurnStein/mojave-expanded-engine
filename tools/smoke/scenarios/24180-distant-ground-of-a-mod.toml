@@ -1,14 +1,14 @@
 [[scenario]]
 name = "distant-ground-of-a-mod"
+ends = "Screenshot saved to distant-ground-of-a-mod.png"
 source = "docs/design/generated-lod.md, Settings a mod ships: a mod folder with lodsettings/wastelandnv.nvforever.json draws that worldspace's distant ground from the landscape records out to the horizon, and none of the game's own distant ground files"
-note = "the mod folder is tools/smoke/fixtures/mod-distant-ground, which holds that one file"
+note = "the mod folder is tools/smoke/fixtures/mod-distant-ground, which holds that one file, with small pictures. The viewer's camera 7,000 units over Goodsprings, looking east. --screenshot waits until every square is made, however long that takes: the threads that make them only get what other programs leave, so a fixed time failed on a busy PC. run_seconds is only the limit"
 areas = ["renderer"]
 paths = ["engine/nvforever/src/world_lod.rs", "engine/nvforever/src/lod.rs", "engine/nvforever/src/lodgen.rs", "tools/smoke/fixtures/mod-distant-ground/**"]
-env = { NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_UNSEEN = "1", NVF_PLAY_TEST_LOOK = "4:30:2", NVF_PLAY_TEST_SHOTS = "44:distant_ground_of_a_mod.png" }
-args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--pos=-67758,2867,8900", "--hour", "12", "--mod-layer", "{repo}/tools/smoke/fixtures/mod-distant-ground"]
-run_seconds = 46
+args = ["--world", "WastelandNV", "--pos=-67758,2867,16000", "--heading", "90", "--pitch=-6", "--hour", "12", "--weather", "NVWastelandClear", "--size", "1280x720", "--mod-layer", "{repo}/tools/smoke/fixtures/mod-distant-ground", "--screenshot", "distant-ground-of-a-mod.png", "--screenshot-delay", "4"]
+run_seconds = 240
 expect = [
-  { re = 'distant ground of WastelandNV: .*near distance 250000, resolution 1024, far resolution 256, game ground false', label = "the mod's file is read" },
-  { re = 'distant LOD at the end: LOD chunks 0 \(levels 4/8/16/32: \d+/0/0/0\) generated (\d+) \(baking 0\)', range = [500, 1000], label = "every distant chunk is generated, at the finest level, and none of the game's is drawn" },
+  { re = 'distant ground of WastelandNV: .*near distance 250000, resolution 256, far resolution 64, game ground false', label = "the mod's file is read" },
+  { re = 'distant LOD at the picture: LOD chunks 0 \(levels 4/8/16/32: \d+/0/0/0\) generated (\d+) \(baking 0\)', range = [500, 1000], label = "every distant chunk is generated, at the finest level, and none of the game's is drawn" },
 ]
-manual = "distant_ground_of_a_mod: the hills go on to the horizon as in the game, with no hole and no step where the finer ground ends"
+manual = "distant-ground-of-a-mod: the land goes on to the horizon as in the game, with no hole and no step where the finer ground ends"

@@ -3832,6 +3832,7 @@ fn screenshot_and_exit(
                 warn!("texture: {f}");
             }
             info!("models failed {}, textures failed {}", models.failures.len(), textures.failures.len());
+            info!("distant LOD at the picture: {}", lod.describe());
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path.clone()));
             if let Some(fj) = &args.frame_json {
                 if let Err(e) = write_frame_json(fj, path, &args, &sky) {
