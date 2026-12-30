@@ -100,6 +100,12 @@ impl Egm {
         Ok(Egm { vertices: v, symmetric: s, asymmetric: a, basis_version: u32_at(b, 20), modes })
     }
 
+    /// Whether every mode moves the vertices `a` and `b` by the same amount: two copies of one
+    /// point at a texture seam, not two that only touch (closed lips).
+    pub fn alike(&self, a: usize, b: usize) -> bool {
+        self.modes.iter().all(|(_, d)| d.get(a) == d.get(b))
+    }
+
     /// Add the morphs to `positions` (the mesh's vertices, the EGM's first ones):
     /// `sym` weights the symmetric modes, `asym` the asymmetric ones; missing
     /// coefficients count as 0. Vertices beyond the EGM's are left alone.
