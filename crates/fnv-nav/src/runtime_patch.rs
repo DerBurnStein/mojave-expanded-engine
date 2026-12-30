@@ -320,6 +320,9 @@ impl NavGraph {
         let (space, first_tri, tri_count) = {
             let mesh = &mut self.meshes[mesh_index as usize];
             mesh.enabled = false;
+            // It stays in `meshes`, and must stay off when the switches are applied again
+            // ([`NavGraph::apply_switches`]).
+            mesh.initially_enabled = false;
             (mesh.space, mesh.first_tri, mesh.tri_count)
         };
         let end_tri = first_tri + tri_count;
@@ -333,6 +336,25 @@ impl NavGraph {
                         tri.kind[ext_edge] = EdgeKind::Boundary;
                     }
                 }
+            }
+        }
+
+        // Its own edges lead out no longer either, nor those of a later region into it.
+        for t in first_tri..end_tri {
+            for e in 0..3 {
+                let n = self.tris[t as usize].next[e];
+                if n == NONE || (first_tri..end_tri).contains(&n) {
+                    continue;
+                }
+                let other = &mut self.tris[n as usize];
+                for back in 0..3 {
+                    if (first_tri..end_tri).contains(&other.next[back]) {
+                        other.next[back] = NONE;
+                        other.kind[back] = EdgeKind::Boundary;
+                    }
+                }
+                self.tris[t as usize].next[e] = NONE;
+                self.tris[t as usize].kind[e] = EdgeKind::Boundary;
             }
         }
 

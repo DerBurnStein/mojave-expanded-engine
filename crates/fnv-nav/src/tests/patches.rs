@@ -274,6 +274,36 @@ fn patches_are_made_among_searches_on_rayons_threads() {
     assert!(g.by_patches.lock().unwrap().patches.as_ref() == Some(&Patches::new(&g, None)));
 }
 
+/// A runtime region that was taken away stays away, and nothing leads out of or into it.
+#[test]
+fn a_region_taken_away_leaves_nothing_behind() {
+    let region = |form_id: u32, x: f32| crate::runtime_patch::RuntimeNavRegion {
+        form_id,
+        space: W,
+        triangles: vec![[[x, 0.0, 0.0], [x + 100.0, 0.0, 0.0], [x + 100.0, 100.0, 0.0]], [[x, 0.0, 0.0], [x + 100.0, 100.0, 0.0], [x, 100.0, 0.0]]],
+    };
+    let mut g = graph(&[(grid(1, [0.0, 0.0], 1, 1, 100.0, &[], flat), W)]);
+    let own = g.tris.len() as u32;
+    let (first, second) = (0xFE7F_D001, 0xFE7F_D002);
+    assert_eq!(g.upsert_runtime_region(&region(first, 100.0)), 2);
+    assert_eq!(g.upsert_runtime_region(&region(second, 200.0)), 2);
+    let into = |g: &NavGraph, a: std::ops::Range<u32>, b: std::ops::Range<u32>| g.tris[a.start as usize..a.end as usize].iter().any(|t| t.next.iter().any(|n| b.contains(n)));
+    let (one, two) = (own..own + 2, own + 2..own + 4);
+    assert!(into(&g, 0..own, one.clone()) && into(&g, one.clone(), 0..own) && into(&g, two.clone(), one.clone()) && into(&g, one.clone(), two.clone()));
+    assert!(g.remove_runtime_region(first));
+    assert!(!into(&g, 0..own, one.clone()) && !into(&g, one.clone(), 0..own) && !into(&g, two.clone(), one.clone()) && !into(&g, one, two));
+    g.apply_switches(&Default::default());
+    assert!(!g.meshes[1].enabled && g.meshes[2].enabled);
+    // The patches kept over a switch of the ground beside it are those made afresh.
+    let p = PathParams::default();
+    g.apart_by_patches(0, own + 2, &p, true);
+    for on in [false, true] {
+        assert!(g.set_enabled(1, on));
+        assert!(g.by_patches.lock().unwrap().patches.as_ref() == Some(&Patches::new(&g, None)));
+        assert_eq!(g.apart_by_patches(0, own + 2, &p, true), Some(g.grounds_apart(0, own + 2, W, &p, true)));
+    }
+}
+
 /// A box of 60 by 60 units that is not there when the game starts.
 fn obstacle(reference: u32, at: [f32; 2]) -> Obstacle {
     let bounds = ([-30.0, -30.0, 0.0], [30.0, 30.0, 100.0]);
