@@ -21,6 +21,11 @@ nvf-rtgi.workspace = true
 # BC1 to BC3 on the CPU, for those textures (texture/levels.rs).
 texpresso.workspace = true
 
+# Coarser versions of models' meshes (mesh_levels.rs). Not on Android: its build would need a
+# C++ library beside it.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+meshopt.workspace = true
+
 [features]
 # Test seams for downstream engine tests (reflection_cube.rs `test_support`); never on in a
 # game build.

@@ -182,6 +182,7 @@ mod aerial;
 mod fly;
 mod foot_ik;
 mod npc_diagonal;
+mod mesh_lod;
 mod pose_pace;
 mod upright;
 mod foreign_modules;
@@ -2101,6 +2102,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(draw_distance::DrawDistancePlugin(draw_distance::DrawDistances::new(&args)))
     // What of a person is left out far away (off unless NVF_ACTOR_FAR_DETAIL is set).
     .add_plugins(nvf_assets::far_detail::FarDetailPlugin::<fly::WorldCamera>::default())
+    // Shapes far away drawn from coarser meshes (off unless NVF_MESH_LEVELS is set).
+    .add_plugins(mesh_lod::MeshLodPlugin)
     // Small objects far away cast no sun shadows (shadow_thin.rs).
     .add_plugins(shadow_thin::ShadowThinPlugin(args.shadow_thin))
     .add_plugins(shadow_rate::ShadowRatePlugin { performance: performance_shadows })

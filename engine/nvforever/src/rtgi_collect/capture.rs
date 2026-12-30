@@ -689,7 +689,7 @@ impl Capture<'_, '_> {
     }
 
     fn shape_box(&self, entity: Entity, mesh: &Mesh3d) -> Option<(Vec3, Vec3)> {
-        self.meshes.get(&mesh.0).and_then(|m| m.final_aabb)
+        self.meshes.get(self.models.levels.full(mesh.id())).and_then(|m| m.final_aabb)
             .map(|b| (Vec3::from(b.min), Vec3::from(b.max)))
             .or_else(|| self.bounds.get(entity).ok().map(|b| (Vec3::from(b.center - b.half_extents), Vec3::from(b.center + b.half_extents))))
     }
@@ -883,9 +883,11 @@ impl Capture<'_, '_> {
                     }
                 }
             }
-            let mesh_id = mesh.0.id();
+            // A shape drawn coarser far away (mesh_lod.rs) is its full mesh to the light, so that
+            // the scene does not change with the view.
+            let mesh_id = self.models.levels.full(mesh.id());
             let new_mesh = !mesh_ids.contains_key(&mesh_id);
-            let held = self.meshes.get(&mesh.0).filter(|m| stays(m));
+            let held = self.meshes.get(mesh_id).filter(|m| stays(m));
             let mut copied = None;
             if let Some(held) = held {
                 if sample_only && new_mesh {

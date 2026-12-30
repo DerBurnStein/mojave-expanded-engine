@@ -15,6 +15,7 @@
 
 use crate::anim_play::{Clip, MaterialTarget, MaterialTrack, OwnCycle, Playing};
 use crate::material_anim::{MaterialSlot, RigMaterials};
+use crate::mesh_levels::{MeshLevels, Rules};
 use crate::data::GameData;
 use crate::nif_material::NifMaterial;
 use crate::nif_spawn::{affine, is_editor_marker, shaded_model, shape_material_with, shape_props, to_bevy, AdmittedShape, NumericRejections, StoreTextures, TextureSource};
@@ -1103,6 +1104,8 @@ pub struct ModelCache {
     pub(crate) particles: HashMap<String, Option<Arc<crate::particles::PreparedParticles>>>,
     /// The meshes of morphing shapes (`morph.rs`), rewritten every frame.
     pub morphs: crate::morph::MorphMeshes,
+    /// The coarser versions of shapes' meshes (`mesh_levels.rs`); empty unless asked for.
+    pub levels: crate::mesh_levels::LevelTable,
     /// The colour of the light inside files by archive path (`model_light.rs`).
     pub(crate) light_colours: HashMap<String, Option<[f32; 3]>>,
     /// VATS camera shot models by archive path (`camera_shot.rs`).
@@ -1233,6 +1236,7 @@ impl ModelCache {
                 }
             }
         }
+        self.levels.sweep();
         drop.len() + gone.len() + fx.len()
     }
 }
@@ -1335,12 +1339,21 @@ pub(crate) struct SharedGeometry {
 impl SharedGeometry {
     /// The mesh for a shape's finished `mesh` (`block`: the shape's block): a cached
     /// sibling's with the same geometry, else `mesh` put into `sink`. `shareable`: false for
-    /// a mesh that must stay this variant's own (see the type's notes).
-    fn mesh(&mut self, sink: &mut impl ModelSink, block: u32, mesh: Mesh, shareable: bool) -> Handle<Mesh> {
+    /// a mesh that must stay this variant's own (see the type's notes). `levels`: make its
+    /// coarser versions too, by these rules (a sibling's mesh has its own already).
+    fn mesh(&mut self, sink: &mut impl ModelSink, block: u32, mesh: Mesh, shareable: bool, levels: Option<Rules>) -> Handle<Mesh> {
         let key = if shareable { geometry_key(block, &mesh) } else { None };
         let handle = match key.and_then(|k| self.offered.get(&k)) {
             Some(h) => h.clone(),
-            None => sink.mesh(mesh),
+            None => {
+                let made = levels.and_then(|rules| crate::mesh_levels::make(&mesh, rules));
+                let full = sink.mesh(mesh);
+                if let Some(made) = made {
+                    let levels = MeshLevels::stored(made, |m| sink.mesh(m));
+                    sink.levels(&full, Arc::new(levels));
+                }
+                full
+            }
         };
         if let Some(k) = key {
             self.drawn.push((k, handle.id()));
@@ -1452,6 +1465,9 @@ pub(crate) trait ModelSink: TextureSource {
     fn bindposes(&mut self, binds: SkinnedMeshInverseBindposes) -> Handle<SkinnedMeshInverseBindposes>;
     /// A morphing shape's mesh ([`crate::morph::MorphMeshes`]).
     fn morph(&mut self, mesh: AssetId<Mesh>, morph: Arc<crate::morph::ShapeMorph>);
+    /// The coarser versions of `full` ([`crate::mesh_levels::LevelTable`]). A sink that
+    /// keeps no table drops them.
+    fn levels(&mut self, _full: &Handle<Mesh>, _levels: Arc<MeshLevels>) {}
 }
 
 /// The main thread's asset stores.
@@ -1461,6 +1477,7 @@ pub(crate) struct Stores<'a> {
     materials: &'a mut Assets<NifMaterial>,
     bindposes: &'a mut Assets<SkinnedMeshInverseBindposes>,
     morphs: &'a mut crate::morph::MorphMeshes,
+    levels: &'a mut crate::mesh_levels::LevelTable,
 }
 
 impl TextureSource for Stores<'_> {
@@ -1509,6 +1526,9 @@ impl ModelSink for Stores<'_> {
     fn morph(&mut self, mesh: AssetId<Mesh>, morph: Arc<crate::morph::ShapeMorph>) {
         self.morphs.add(mesh, morph);
     }
+    fn levels(&mut self, full: &Handle<Mesh>, levels: Arc<MeshLevels>) {
+        self.levels.add(full, levels);
+    }
 }
 
 /// A worker thread's stores: handles reserved from the main thread's stores, the assets
@@ -1548,6 +1568,7 @@ pub(crate) struct DeferredAssets {
     materials: Vec<(Handle<NifMaterial>, NifMaterial)>,
     bindposes: Vec<(Handle<SkinnedMeshInverseBindposes>, SkinnedMeshInverseBindposes)>,
     morphs: Vec<(AssetId<Mesh>, Arc<crate::morph::ShapeMorph>)>,
+    levels: Vec<(Handle<Mesh>, Arc<MeshLevels>)>,
 }
 
 impl TextureSource for Deferred {
@@ -1611,6 +1632,9 @@ impl ModelSink for Deferred {
     }
     fn morph(&mut self, mesh: AssetId<Mesh>, morph: Arc<crate::morph::ShapeMorph>) {
         self.out.morphs.push((mesh, morph));
+    }
+    fn levels(&mut self, full: &Handle<Mesh>, levels: Arc<MeshLevels>) {
+        self.out.levels.push((full.clone(), levels));
     }
 }
 
@@ -1901,7 +1925,7 @@ impl ModelCtx<'_> {
         let mut stores = Stores {
             textures: StoreTextures { textures: &mut self.textures, data: &self.data, images: &mut self.images, formats: self.formats.as_deref() },
             meshes: &mut self.meshes, materials: &mut self.materials,
-            bindposes: &mut self.bindposes, morphs: &mut self.cache.morphs,
+            bindposes: &mut self.bindposes, morphs: &mut self.cache.morphs, levels: &mut self.cache.levels,
         };
         let asked = Asked { bytes: Some(bytes), ..default() };
         crate::guard::guarded(|| prepare_unguarded(&mut stores, name, asked, &mut share))
@@ -1918,7 +1942,7 @@ impl ModelCtx<'_> {
         let mut stores = Stores {
             textures: StoreTextures { textures: &mut self.textures, data: &self.data, images: &mut self.images, formats: self.formats.as_deref() },
             meshes: &mut self.meshes, materials: &mut self.materials,
-            bindposes: &mut self.bindposes, morphs: &mut self.cache.morphs,
+            bindposes: &mut self.bindposes, morphs: &mut self.cache.morphs, levels: &mut self.cache.levels,
         };
         let asked = Asked { attachments: true, ..default() };
         let model = match crate::guard::guarded(|| prepare_unguarded(&mut stores, &path, asked, &mut share)) {
@@ -2169,7 +2193,7 @@ impl ModelCtx<'_> {
         Stores {
             textures: StoreTextures { textures: &mut self.textures, data: &self.data, images: &mut self.images, formats: self.formats.as_deref() },
             meshes: &mut self.meshes, materials: &mut self.materials,
-            bindposes: &mut self.bindposes, morphs: &mut self.cache.morphs,
+            bindposes: &mut self.bindposes, morphs: &mut self.cache.morphs, levels: &mut self.cache.levels,
         }
     }
 
@@ -2192,6 +2216,9 @@ impl ModelCtx<'_> {
         }
         for (id, morph) in out.morphs {
             self.cache.morphs.add(id, morph);
+        }
+        for (full, levels) in out.levels {
+            self.cache.levels.add(&full, levels);
         }
     }
 
@@ -2282,7 +2309,7 @@ impl ModelCtx<'_> {
         let mut stores = Stores {
             textures: StoreTextures { textures: &mut self.textures, data: &self.data, images: &mut self.images, formats: self.formats.as_deref() },
             meshes: &mut self.meshes, materials: &mut self.materials,
-            bindposes: &mut self.bindposes, morphs: &mut self.cache.morphs,
+            bindposes: &mut self.bindposes, morphs: &mut self.cache.morphs, levels: &mut self.cache.levels,
         };
         let asked = Asked { external: Some(clip), ..default() };
         let model = crate::guard::guarded(|| prepare_unguarded(&mut stores, &path, asked, &mut share))
@@ -2298,6 +2325,7 @@ impl ModelCtx<'_> {
             materials: &mut self.materials,
             bindposes: &mut self.bindposes,
             morphs: &mut self.cache.morphs,
+            levels: &mut self.cache.levels,
         };
         prepare_into(&mut stores, path, asked, share)
     }
@@ -2834,6 +2862,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         if skin.is_some() {
             out.skinned += 1;
         }
+        // Before the material goes to the store: whether far copies are drawn coarser (off: `None`).
+        let fixed = skin.is_some() || morph.is_some() || managed_morph.is_some() || props.no_authored;
+        let level_rules = crate::mesh_levels::allowed().and_then(|_| Rules::of(&material, fixed));
         let material = sink.material(material);
         let cpu = keep_cpu.then(|| Arc::new(mesh.clone()));
         let posable_skin = skin.as_ref().filter(|_| has_bodies).and_then(|k| ShapeSkin::of(&mesh, &k.bones, &k.inverse_binds, k.weights(), root, &node_index)).map(Arc::new);
@@ -2859,7 +2890,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         // The finished mesh, or a cached sibling's with the same geometry (`SharedGeometry`);
         // a morphing mesh is always the variant's own.
         let shareable = morph.is_none() && managed_morph.is_none();
-        let mesh = share.mesh(&mut *sink, o.block as u32, mesh, shareable);
+        let mesh = share.mesh(&mut *sink, o.block as u32, mesh, shareable, level_rules);
         if let Some(m) = &morph {
             sink.morph(mesh.id(), m.clone());
             if let Some((skinned, ..)) = &rig_skinned {
@@ -3549,6 +3580,7 @@ mod bc5_model_tests {
         let mut materials = Assets::<NifMaterial>::default();
         let mut bindposes = Assets::<SkinnedMeshInverseBindposes>::default();
         let mut morphs = crate::morph::MorphMeshes::default();
+        let mut levels = crate::mesh_levels::LevelTable::default();
         let mut deferred = Deferred {
             data: owned.data.clone(),
             providers: Providers {
@@ -3571,7 +3603,7 @@ mod bc5_model_tests {
         let main_material = {
             let mut stores = Stores {
                 textures: StoreTextures { textures: &mut cache, data: &owned.data, images: &mut images, formats: None },
-                meshes: &mut meshes, materials: &mut materials, bindposes: &mut bindposes, morphs: &mut morphs,
+                meshes: &mut meshes, materials: &mut materials, bindposes: &mut bindposes, morphs: &mut morphs, levels: &mut levels,
             };
             shape_material_with(&props, &mut triangle(), &mut stores, Tangents::Generate).0
         };
@@ -3583,6 +3615,50 @@ mod bc5_model_tests {
         deferred.workers = Arc::new(WorkerTextures::default());
         assert_eq!(deferred.normal("signed.dds"), Some((worker_normal, true)));
         assert_eq!(cache.take_workers(&mut images, 2.0), 0);
+    }
+
+    /// [`SharedGeometry::mesh`] hands a mesh's coarser versions to either sink, under the full
+    /// mesh's id; without rules, and for a sibling's mesh taken again, none are made.
+    #[test]
+    fn both_sinks_take_a_meshs_levels() {
+        let owned = OwnedData::new();
+        let mut cache = TextureCache::default();
+        let mut images = Assets::default();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<NifMaterial>::default();
+        let mut bindposes = Assets::<SkinnedMeshInverseBindposes>::default();
+        let mut morphs = crate::morph::MorphMeshes::default();
+        let mut levels = crate::mesh_levels::LevelTable::default();
+        let rules = Some(Rules { keeps: 0.0 });
+        let sheet = crate::mesh_levels::tests::sheet;
+        let mut deferred = Deferred {
+            data: owned.data.clone(),
+            providers: Providers {
+                meshes: meshes.get_handle_provider(), materials: materials.get_handle_provider(),
+                bindposes: bindposes.get_handle_provider(), images: images.get_handle_provider(),
+            },
+            cached: Arc::new(TextureSnapshot::new()), workers: cache.workers.clone(), bc_supported: true,
+            unmasked: HashMap::new(), out: DeferredAssets::default(),
+        };
+        let full = SharedGeometry::default().mesh(&mut deferred, 1, sheet(32), true, rules);
+        let [(beside, made)] = &deferred.out.levels[..] else { panic!("one mesh has levels") };
+        assert_eq!(beside, &full);
+        assert_eq!(deferred.out.meshes.len(), 1 + made.coarser.len());
+
+        let mut stores = Stores {
+            textures: StoreTextures { textures: &mut cache, data: &owned.data, images: &mut images, formats: None },
+            meshes: &mut meshes, materials: &mut materials, bindposes: &mut bindposes, morphs: &mut morphs, levels: &mut levels,
+        };
+        let mut share = SharedGeometry::default();
+        let plain = share.mesh(&mut stores, 1, sheet(32), true, None);
+        assert!(stores.levels.is_empty());
+        let full = share.mesh(&mut stores, 1, sheet(32), true, rules);
+        assert_eq!(stores.levels.get(full.id()).unwrap().coarser.len(), made.coarser.len());
+        assert!(stores.levels.get(plain.id()).is_none());
+        let held = stores.meshes.len();
+        share.offered.insert(share.drawn[1].0, full.clone());
+        assert_eq!(share.mesh(&mut stores, 1, sheet(32), true, rules), full);
+        assert_eq!((stores.levels.len(), stores.meshes.len()), (1, held));
     }
 
     /// The worker source finds an authored set (#2981) as the main thread does: the members

@@ -16,6 +16,7 @@ mod field_clock;
 pub mod guard;
 pub mod load_times;
 pub mod material_anim;
+pub mod mesh_levels;
 pub mod model;
 pub mod model_glow;
 pub mod model_light;
