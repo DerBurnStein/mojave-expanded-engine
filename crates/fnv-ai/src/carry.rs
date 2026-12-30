@@ -1064,6 +1064,14 @@ pub struct CodemodDirective {
     pub handle_token: u64,
     pub kind: CodemodDirectiveKind,
 }
+
+impl Agent {
+    /// One that stands at its walker's place and has not taken up a package.
+    fn new(walker: Walker, was_in_combat: bool) -> Self {
+        Agent { first_low: false, unstarted: true, walker, activity: Activity::None, package: None, goal: None, route_at: 0, route_back: false, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, short_of: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, no_way_to: None, follow_no_way: None, escort_no_way: None, reach_fails: None, was_in_combat, face_to: None, faced: None, following: None, rooted: false, fixed: false, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, restarts: 0, calm_at: None, held: false, seat: None, linger: None, follow_doors: FollowDoors::default() }
+    }
+}
+
 #[derive(Default)]
 pub struct Ai {
     pub cfg: AiConfig,
@@ -2019,8 +2027,103 @@ impl Ai {
         }
         walker.pace = self.paces.get(&actor).copied().unwrap_or(1.0);
         let was_in_combat = game.awareness.state(actor).in_combat();
-        self.agents.insert(actor, Agent { first_low: false, unstarted: true, walker, activity: Activity::None, package: None, goal: None, route_at: 0, route_back: false, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, short_of: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, no_way_to: None, follow_no_way: None, escort_no_way: None, reach_fails: None, was_in_combat, face_to: None, faced: None, following: None, rooted: false, fixed: false, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, restarts: 0, calm_at: None, held: false, seat: None, linger: None, follow_doors: FollowDoors::default() });
+        self.agents.insert(actor, Agent::new(walker, was_in_combat));
         Ok(())
+    }
+
+    /// Stop looking after `actor`, as if it had never been added: for a created actor whose
+    /// reference is deleted. Not for one that is only out of sight: where it is, its seat
+    /// and its package's progress are kept here. What it held is free again; whoever
+    /// followed it, talked with it or waited for it goes on as when a partner is gone
+    /// ([`Ai::social`]). Not to be called while the actors are being updated. Returns
+    /// whether it was looked after.
+    pub fn forget(&mut self, actor: FormId) -> bool {
+        self.release(actor);
+        // Every field is named, so that a new one is not left out by oversight.
+        let Ai {
+            agents,
+            codemod_directives,
+            codemod_approach,
+            furniture,
+            social,
+            low,
+            far,
+            mid_low,
+            coming,
+            speeds,
+            sidesteppers,
+            paces,
+            nav_bodies,
+            unseen_greets,
+            closed_in,
+            unseen_for,
+            no_door,
+            awaiting_trigger,
+            talk_ended,
+            detoured,
+            restored,
+            restrained,
+            woken,
+            unseated,
+            seat_waits,
+            laid,
+            columns,
+            script_moved,
+            starting,
+            stalled,
+            lost_ways,
+            // Let go of above.
+            taken: _,
+            markers: _,
+            // Not by actor.
+            cfg: _,
+            events: _,
+            process_stats: _,
+            loaded: _,
+            also_loaded: _,
+            applied_switches: _,
+            applied_locks: _,
+            withheld_locks: _,
+            applied_obstacles: _,
+            applied_presence: _,
+            applied_minimal_use: _,
+            presence_index: _,
+            closing_doors: _,
+            closing_in_sight: _,
+            locked_doors: _,
+            placed_open: _,
+            trigger_doors: _,
+        } = self;
+        for set in [far, mid_low, coming, sidesteppers, unseen_greets, no_door, awaiting_trigger, restrained, woken, unseated, laid] {
+            set.remove(&actor);
+        }
+        codemod_directives.remove(&actor);
+        codemod_approach.remove(&actor);
+        low.remove(&actor);
+        speeds.remove(&actor);
+        paces.remove(&actor);
+        nav_bodies.remove(&actor);
+        closed_in.remove(&actor);
+        unseen_for.remove(&actor);
+        talk_ended.remove(&actor);
+        detoured.remove(&actor);
+        restored.remove(&actor);
+        seat_waits.remove(&actor);
+        script_moved.remove(&actor);
+        stalled.remove(&actor);
+        // Its own followers' line, and its place in another's.
+        columns.remove(&actor);
+        columns.retain(|_, line| {
+            line.retain(|id| *id != actor);
+            !line.is_empty()
+        });
+        if *starting == Some(actor) {
+            *starting = None;
+        }
+        furniture.forget(actor);
+        social.forget(actor);
+        lost_ways.forget(actor);
+        agents.remove(&actor).is_some()
     }
 
     /// The references a script put somewhere since the last call (MoveTo,
@@ -6148,6 +6251,113 @@ mod tests {
         let data = GameData::build(&order, &schema, FunctionTable::load(&functions).unwrap(), &serde_json::from_slice(&std::fs::read(&functions).unwrap()).unwrap(), &refs);
         let mut game = fnv_extender::new_game(&data, World::new(&forms, &refs, Default::default()), GameConfig::default());
         test(&mut game);
+    }
+
+    /// The places in `ai` that know `id`, by name.
+    fn places_that_know(ai: &Ai, id: FormId) -> Vec<&'static str> {
+        let sets = [
+            ("far", &ai.far),
+            ("mid_low", &ai.mid_low),
+            ("coming", &ai.coming),
+            ("sidesteppers", &ai.sidesteppers),
+            ("unseen_greets", &ai.unseen_greets),
+            ("no_door", &ai.no_door),
+            ("awaiting_trigger", &ai.awaiting_trigger),
+            ("restrained", &ai.restrained),
+            ("woken", &ai.woken),
+            ("unseated", &ai.unseated),
+            ("laid", &ai.laid),
+        ];
+        let mut out: Vec<&'static str> = sets.into_iter().filter(|(_, s)| s.contains(&id)).map(|(name, _)| name).collect();
+        let others = [
+            ("agents", ai.agents.contains_key(&id)),
+            ("codemod_directives", ai.codemod_directives.contains_key(&id)),
+            ("codemod_approach", ai.codemod_approach.contains_key(&id)),
+            ("taken", ai.taken.contains_key(&id)),
+            ("markers", ai.markers.values().any(|user| *user == id)),
+            ("low", ai.low.contains_key(&id)),
+            ("speeds", ai.speeds.contains_key(&id)),
+            ("paces", ai.paces.contains_key(&id)),
+            ("nav_bodies", ai.nav_bodies.contains_key(&id)),
+            ("closed_in", ai.closed_in.contains_key(&id)),
+            ("unseen_for", ai.unseen_for.contains_key(&id)),
+            ("talk_ended", ai.talk_ended.contains_key(&id)),
+            ("detoured", ai.detoured.contains_key(&id)),
+            ("restored", ai.restored.contains_key(&id)),
+            ("seat_waits", ai.seat_waits.contains_key(&id)),
+            ("a column's leader", ai.columns.contains_key(&id)),
+            ("a place in a column", ai.columns.values().any(|line| line.contains(&id))),
+            ("script_moved", ai.script_moved.contains_key(&id)),
+            ("starting", ai.starting == Some(id)),
+            ("stalled", ai.stalled.contains_key(&id)),
+        ];
+        out.extend(others.into_iter().filter(|(_, knows)| *knows).map(|(name, _)| name));
+        out
+    }
+
+    /// Put `id` in every place that can hold an actor.
+    fn fill_with(ai: &mut Ai, id: FormId, seat: FormId, marker: FormId, other_leader: FormId) {
+        let at = Place { space: Space::Interior(0x1), pos: [0.0; 3] };
+        let speeds = Speeds { walk: 60.0, run: 200.0 };
+        ai.agents.insert(id, Agent::new(Walker::new(at.space, at.pos, 0.0, speeds.walk), false));
+        ai.codemod_directives.insert(id, CodemodDirective { handle_token: 1, kind: CodemodDirectiveKind::Guard { pos: at.pos, radius: 100.0 } });
+        ai.codemod_approach.insert(id, 100.0);
+        ai.taken.insert(id, seat);
+        ai.markers.insert(marker, id);
+        ai.low.insert(id, None);
+        for set in [&mut ai.far, &mut ai.mid_low, &mut ai.coming, &mut ai.sidesteppers, &mut ai.unseen_greets, &mut ai.no_door, &mut ai.awaiting_trigger, &mut ai.restrained, &mut ai.woken, &mut ai.unseated, &mut ai.laid] {
+            set.insert(id);
+        }
+        ai.speeds.insert(id, ActorSpeeds { calm: speeds, alert: speeds, turn_rate: None, spot_turn_start: None });
+        ai.paces.insert(id, 0.5);
+        ai.nav_bodies.insert(id, NavBody { radius: 30.0, max_slope_deg: None });
+        ai.closed_in.insert(id, (at, at.pos));
+        ai.unseen_for.insert(id, (1.0, 1.0));
+        ai.talk_ended.insert(id, 1.0);
+        ai.detoured.insert(id, at);
+        ai.restored.insert(id, crate::progress::Progress { actor: id, package: FormId(0x400), patrol_point: None, patrol_back: false, sandbox: None });
+        ai.seat_waits.insert(id, (FormId(0x400), 1.0));
+        ai.columns.insert(id, vec![other_leader]);
+        ai.columns.entry(other_leader).or_default().push(id);
+        ai.script_moved.insert(id, 1.0);
+        ai.stalled.insert(id, Stall { gait: 0, share: 1.0, to: None });
+        ai.starting = Some(id);
+    }
+
+    #[test]
+    fn a_forgotten_actor_is_known_nowhere_and_the_others_are_kept() {
+        const GONE: FormId = FormId(0x100);
+        const STAYS: FormId = FormId(0x101);
+        const LEADER: FormId = FormId(0x102);
+        let bench = FormId(0x200);
+        let mut ai = Ai::new(AiConfig::default());
+        fill_with(&mut ai, GONE, bench, FormId(0x300), LEADER);
+        fill_with(&mut ai, STAYS, bench, FormId(0x301), LEADER);
+        ai.starting = Some(GONE);
+        let before = places_that_know(&ai, STAYS);
+        assert_eq!(places_that_know(&ai, GONE).len(), before.len() + 1, "each place, and `starting`");
+
+        assert!(ai.forget(GONE));
+        assert_eq!(places_that_know(&ai, GONE), Vec::<&str>::new());
+        assert_eq!(places_that_know(&ai, STAYS), before);
+        assert_eq!(ai.columns.get(&LEADER), Some(&vec![STAYS]), "the line closes up");
+        assert_eq!(ai.taken.get(&STAYS), Some(&bench), "a bench keeps its other user");
+        assert!(ai.starting.is_none());
+
+        assert!(!ai.forget(GONE), "a second time there is nobody");
+        // Added again it starts anew.
+        fill_with(&mut ai, GONE, bench, FormId(0x300), LEADER);
+        assert_eq!(places_that_know(&ai, GONE).len(), before.len() + 1);
+    }
+
+    #[test]
+    fn a_line_of_followers_that_is_empty_goes_with_its_last_follower() {
+        const FOLLOWER: FormId = FormId(0x100);
+        const LEADER: FormId = FormId(0x102);
+        let mut ai = Ai::new(AiConfig::default());
+        ai.columns.insert(LEADER, vec![FOLLOWER]);
+        assert!(!ai.forget(FOLLOWER), "it was not looked after");
+        assert!(ai.columns.is_empty());
     }
 
     /// #5547: the body the engine measured sets an actor's clearance, its slope limit
