@@ -836,6 +836,24 @@ mod hard {
         // The gate is in either text (the display-value sum's).
         assert!(rt.contains("    if specular_occlusion > 0.0 {\n"));
     }
+
+    /// The same hook in Physical lighting's loop, where it is asked for: the slotted lamps' lines in
+    /// both loops, and nothing of the display-value sum; the loop's own lines stay as they are.
+    #[test]
+    fn the_hook_goes_into_the_physical_loop_alone() {
+        use crate::lights::{hook_text, PbrFunctionsRun};
+        let rt = hook_text::hooked(PbrFunctionsRun { physical: true, sss: false, rt_hard: true, pairing: false });
+        let plain = hook_text::physical();
+        assert!(crate::sun_visibility::tests::balanced(&rt));
+        assert_eq!(rt.matches("@if(NVF_RT_SHADOWS)\n        let nvf_rt_slot = nvf_rt_slot_of(light_id);").count(), 2, "the point and the spot loops");
+        assert_eq!(rt.matches("shadow = min(shadow, nvf_rt_vis[nvf_rt_slot]);").count(), 2, "the darker of map and ray");
+        assert!(!plain.contains("nvf_rt_slot"), "nothing of the hook where it is not asked for");
+        assert!(!rt.contains("if nvf_display { nvf_direct +="), "no display-value line");
+        for own in ["// nvf_physical_point", "// nvf_physical_spot", "direct_light += light_contrib * max(shadow, 0.0) * select(vec3(1.0), select(nvf_ao_lamps, nvf_ao_shadowed,"] {
+            assert!(plain.contains(own), "{own}");
+            assert_eq!(rt.matches(own).count(), plain.matches(own).count(), "{own}");
+        }
+    }
 }
 
 #[test]
@@ -845,6 +863,17 @@ fn alc_keeps_the_slotted_lamps_unless_the_pass_is_available() {
     assert!(slots_acting(Mode::Debug, true));
     assert!(!slots_acting(Mode::Off, true), "F6 off: ALC as chosen");
     assert!(!slots_acting(Mode::Hard, false), "the pass failed or stopped dispatching: the lamps back to ALC");
+}
+
+#[test]
+fn under_physical_lighting_the_slotted_lamps_keep_their_maps() {
+    use super::{maps_given_up, slots_acting, Mode};
+    for mode in [Mode::Hard, Mode::Debug, Mode::Off] {
+        for available in [false, true] {
+            assert_eq!(maps_given_up(mode, available, false), slots_acting(mode, available), "without it as before");
+            assert!(!maps_given_up(mode, available, true), "people cast from the maps alone");
+        }
+    }
 }
 
 #[test]

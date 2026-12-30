@@ -24,7 +24,7 @@ struct Run {
     physical: bool,
     /// `nvf_assets::authored::sss_enabled`.
     sss: bool,
-    /// The RT lamp shadows' hard arm (`rt_shadows::arm() == Arm::Hard`; display-value only).
+    /// The RT lamp shadows' hook (lights.rs `rt_hook_wanted`), in either light loop.
     rt_hard: bool,
     /// Physical lighting with the reflection cube (`reflection_cube::enabled`): the pairing.
     pairing: bool,
@@ -41,14 +41,17 @@ const PAIRING: &str = "NVF_LIGHTS_PAIRING";
 const RUN_DEFS: [&str; 5] = [DISPLAY, PHYSICAL, SSS, RT_SHADOWS, PAIRING];
 
 /// Every run's choices the game can make (lights.rs): the display-value sum with or without
-/// subsurface scattering and the RT lamp shadows' hard arm (the reflection gate always), and
-/// Physical lighting with or without subsurface scattering and the reflection pairing.
+/// subsurface scattering and the RT lamp shadows' hook (the reflection gate always), and
+/// Physical lighting with or without those two and the reflection pairing.
 fn runs() -> Vec<Run> {
     let mut runs = Vec::new();
     for physical in [false, true] {
         for sss in [false, true] {
-            for third in [false, true] {
-                runs.push(Run { physical, sss, rt_hard: third && !physical, pairing: third && physical });
+            for rt_hard in [false, true] {
+                runs.push(Run { physical, sss, rt_hard, pairing: false });
+                if physical {
+                    runs.push(Run { physical, sss, rt_hard, pairing: true });
+                }
             }
         }
     }
@@ -61,7 +64,7 @@ fn run_defs(run: Run) -> Vec<&'static str> {
     if run.sss {
         defs.push(SSS);
     }
-    if run.rt_hard && !run.physical {
+    if run.rt_hard {
         defs.push(RT_SHADOWS);
     }
     if run.pairing && run.physical {

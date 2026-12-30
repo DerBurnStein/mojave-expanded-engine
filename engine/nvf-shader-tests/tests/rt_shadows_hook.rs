@@ -73,6 +73,35 @@ fn the_nif_main_pass_with_the_def_reads_the_slots_visibility_and_distances() {
     }
 }
 
+/// Physical lighting's lamp loop with the hook reads the slots and the visibility too, tracing
+/// nothing itself; without the def it is the physical loop without the hook.
+#[test]
+fn the_physical_loop_with_the_hook_reads_the_slots_and_is_the_same_without_the_def() {
+    let hooked = || Compiler::for_run(true, false, true, false);
+    let mut compiler = hooked();
+    for extra in [
+        &["NVF_PHYSICAL_PBR", "NVF_RT_SHADOWS"][..],
+        &["NVF_PHYSICAL_PBR", "NVF_RT_SHADOWS", "MAY_DISCARD"][..],
+        &["NVF_PHYSICAL_PBR", "NVF_RT_SHADOWS", "NVF_AMBIENT_OCCLUSION"][..],
+        &["NVF_PHYSICAL_PBR", "NVF_RT_SHADOWS", "NVF_AMBIENT_OCCLUSION", "NVF_RTGI_VOLUME"][..],
+    ] {
+        let compiled = compiler.compile(NIF, extra);
+        for binding in [59, 60, 61] {
+            assert!(fragment_reads(&compiled, (0, binding)), "{extra:?}: binding {binding}");
+        }
+        assert!(!compiled.wgsl.contains("ray_query"), "{extra:?}: the main pass traces nothing itself");
+    }
+    for (shader, extra) in [
+        (NIF, &["NVF_PHYSICAL_PBR"][..]),
+        (NIF, &["NVF_PHYSICAL_PBR", "NVF_AMBIENT_OCCLUSION"][..]),
+        ("bevy_pbr/render/pbr.wesl", &["NVF_PHYSICAL_PBR", "NVF_AMBIENT_OCCLUSION"][..]),
+    ] {
+        let with = hooked().compile(shader, extra).wgsl.clone();
+        let plain = Compiler::for_run(true, false, false, false).compile(shader, extra).wgsl.clone();
+        assert!(items(&with) == items(&plain), "{shader} {extra:?}: the composed items differ without the def");
+    }
+}
+
 #[test]
 fn wet_ground_is_available_outside_faithful_bounce() {
     let mut compiler = Compiler::with_rt_shadows_hook();

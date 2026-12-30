@@ -31,8 +31,8 @@ pub struct Compiler {
     /// With the physical PBR patches: the reflection pairing (`NVF_LIGHTS_PAIRING`). The
     /// display-value sum has its reflection gate in every run.
     reflection_gate: bool,
-    /// The RT lamp shadows' hook (`NVF_LIGHTS_RT_SHADOWS`), as in a run with their aid's hard
-    /// arm (display-value lighting only).
+    /// The RT lamp shadows' hook (`NVF_LIGHTS_RT_SHADOWS`), as in a run with their hard arm
+    /// (under Physical lighting only where lights.rs `rt_hook_wanted` is asked for it).
     rt_shadows_hook: bool,
     /// `pbr_lighting` takes the physical PBR patches and `pbr_functions` the physical light
     /// loop (`NVF_LIGHTS_PHYSICAL`; the Physical lighting row), else the display-value sum
@@ -101,7 +101,7 @@ impl Compiler {
     }
 
     /// As [`Self::with_reflection_gate`], with the RT lamp shadows' hook before the gate (not
-    /// under Physical lighting, where lights.rs installs neither the display-value RTGI hook nor the RT hook).
+    /// under Physical lighting: [`Self::for_run`]).
     pub fn with_rt_shadows_hook() -> Self {
         Self::build_with(&[], true, true, false, true, false)
     }
@@ -113,8 +113,8 @@ impl Compiler {
     }
 
     /// Any run lights.rs can make (#6219): Physical lighting or the display-value sum, with or
-    /// without subsurface scattering, the RT lamp shadows' hard arm (display-value only) and the
-    /// reflection pairing (physical only).
+    /// without subsurface scattering, the RT lamp shadows' hook and the reflection pairing
+    /// (physical only).
     pub fn for_run(physical_pbr: bool, sss: bool, rt_shadows_hook: bool, pairing: bool) -> Self {
         Self::build_with(&[], true, pairing, physical_pbr, rt_shadows_hook, sss)
     }
@@ -277,7 +277,7 @@ impl Compiler {
         if self.sss {
             defs.push("NVF_LIGHTS_SSS");
         }
-        if self.rt_shadows_hook && !self.physical_pbr {
+        if self.rt_shadows_hook {
             defs.push("NVF_LIGHTS_RT_SHADOWS");
         }
         if self.reflection_gate && self.physical_pbr {

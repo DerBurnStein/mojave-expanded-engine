@@ -172,6 +172,12 @@ The aid's arm `NVF_PLAY_DEBUG_RT_SHADOWS=hard` (with the bounce light's kept roo
   prepass's depth, its pipeline ready, the room bound, the frame's F6 mode read once) puts the size
   in. A slotted lamp's shadow on a receiver within its reach and facing is the visibility;
   other lamps are as before. Other materials (terrain, Bevy's standard) take none.
+- **Under Physical lighting** the hook is made only where `NVF_RT_LAMP_SHADOWS_PHYSICAL=1` asks when
+  the game starts (rt_settings.rs `LAMP_SHADOWS_PHYSICAL`, in every build, off unless set, with the
+  bounce light on) [design]. The physical loop takes the darker of the lamp's shadow map and its ray,
+  and the slotted lamps keep their ALC maps (`maps_given_up`): the traced room has no people in it,
+  whose shadows are in the maps alone. A slotted lamp without a map keeps the occlusion factor of a
+  lamp without a shadow. Interiors only, up to 4 lamps a view, as in the display-value loop.
 - **No double darkening**: the ambient occlusion's factors on lamps (ssao_lighting `nvf_ao_lamps`
   for lamps without a shadow, `nvf_ao_shadowed` and `nvf_ao_spec_shadowed` for shadowed ones,
   mixed by the ALC shadow's fade since upstream's rewrite of 2026-11-24) treat a slotted lamp on a
@@ -508,7 +514,8 @@ a row only while it is off (a look: Faithful, `rt_settings::refused_status`): a 
 edit, so a row stored on would stay on, refused at every start, with no way to turn it off in the
 game. While on it stays live and its note says the refusal (`refused_note`, "No ray tracing on this
 GPU, so this does nothing. It can be turned off, not on again."); once off it greys. Under Physical
-lighting the lamp loop's hook is not installed, so the lamp shadows row is greyed there
+lighting the lamp loop's hook is not installed (but where its own switch asks, "The lamp loop"
+above), so the lamp shadows row is greyed there
 (`nvf_settings_layout::NEEDS_CHOICE`), and its value, kept On while greyed, does not start the hard
 arm either (`effects_wanted`, the same rule): no device check, no per-frame systems, no structure
 for a hook that is not made. The look's row stays live: under Physical lighting it sets the physical

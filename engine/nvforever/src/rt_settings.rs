@@ -464,6 +464,18 @@ pub(crate) fn large_rooms() -> bool {
     *ON.get_or_init(|| std::env::var(LARGE_ROOMS).is_ok_and(|v| v.trim() == "1"))
 }
 
+/// `1` when the game starts: ray-traced lamp shadows in interiors under Physical lighting too, with
+/// the bounce light on, whatever the lamp shadows row says (it is greyed there): the physical light
+/// loop takes the darker of a slotted lamp's shadow map and its ray (rt_shadows.rs), in every build
+/// [design; off unless set, a settings row is to come]. Never without Physical lighting, where the
+/// row speaks.
+pub(crate) const LAMP_SHADOWS_PHYSICAL: &str = "NVF_RT_LAMP_SHADOWS_PHYSICAL";
+
+pub(crate) fn lamp_shadows_physical() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    nvf_assets::authored::physical_pbr() && *ON.get_or_init(|| std::env::var(LAMP_SHADOWS_PHYSICAL).is_ok_and(|v| v.trim() == "1"))
+}
+
 /// How many bounces a room's light makes after its first, from when the game starts, in every build
 /// [design; none unless set, a settings row is to come]: the entry solves the room so many times
 /// more, each time with what the volume before says of the light around every surface, and live
@@ -609,17 +621,17 @@ fn with_aids(base: Tuning, var: fn(&str) -> Option<String>, bounded: fn(&str, f3
 }
 
 /// Whether the rows (no aid of the RT effects set) ask for the RT effects: the lamp shadows, or
-/// a look's contact rays (rt_shadows.rs `arm`).
+/// a look's contact rays (rt_shadows.rs `arm`); or [`LAMP_SHADOWS_PHYSICAL`] does.
 pub(crate) fn effects_wanted() -> bool {
-    effects_wanted_of(choice().lamp_shadows, nvf_assets::authored::physical_pbr(), tuning())
+    effects_wanted_of(choice().lamp_shadows, nvf_assets::authored::physical_pbr(), tuning()) || lamp_shadows_physical()
 }
 
 /// [`effects_wanted`] for the lamp shadows row, Physical lighting (`physical`) and the look's
 /// display values. The lamp shadows row asks only without Physical lighting, as the shared rule
 /// that greys it there says (nvf_settings_layout `NEEDS_CHOICE`; its stored value is kept while
-/// greyed): their hook edits the display-value lamp loop and is not made under Physical
-/// lighting (lights.rs), so the hard arm would start, check the device and run its systems for
-/// nothing. The look gives no display values there ([`base_of`]).
+/// greyed): their hook is made under Physical lighting only where [`LAMP_SHADOWS_PHYSICAL`] asks
+/// (lights.rs), so the hard arm would start, check the device and run its systems for nothing.
+/// The look gives no display values there ([`base_of`]).
 fn effects_wanted_of(lamp_shadows: bool, physical: bool, look: Option<Tuning>) -> bool {
     (lamp_shadows && !physical) || look.is_some_and(|t| t.contact)
 }

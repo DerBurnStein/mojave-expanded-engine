@@ -40,7 +40,9 @@
 //! loop's hook (pbr_functions.wesl under `NVF_LIGHTS_RT_SHADOWS`, which lights.rs sets for this arm; only NIF surfaces' main passes, `NVF_RT_SHADOWS`), upsampled by depth
 //! with fully lit fallbacks (no pass at this size, no agreeing texel); a slotted lamp counts as
 //! shadowed for the ambient occlusion's lamp factor (not darkened twice); ALC draws no maps for
-//! slotted lamps (light_shadows.rs, [`RtSlottedLamps`]). F6 (a developer's key) cycles hard, the
+//! slotted lamps (light_shadows.rs, [`RtSlottedLamps`]), but under Physical lighting, where the loop takes
+//! the darker of map and ray and the hook is made only where `NVF_RT_LAMP_SHADOWS_PHYSICAL=1` asks
+//! (rt_settings.rs). F6 (a developer's key) cycles hard, the
 //! slots' debug view and off at once ([`Mode`]); the top-left debug line of the bounce light says the
 //! mode, the slots and the rays a frame.
 //!
@@ -189,11 +191,12 @@ pub(crate) fn arm() -> Arm {
     })
 }
 
-/// The hard arm's mode at the start: hard where the aid asked for the arm or the lamp shadows row
-/// is on; else off, the effects' structure and pass there for a look's contact rays alone (the
-/// lamp loop takes nothing of the visibility, no direct ray is traced, ALC keeps its lamps).
+/// The hard arm's mode at the start: hard where the aid asked for the arm, or the lamp shadows row
+/// (or, under Physical lighting, its switch) is on; else off, the effects' structure and pass
+/// there for a look's contact rays alone (the lamp loop takes nothing of the visibility, no direct ray is traced, ALC keeps its lamps).
 pub(crate) fn start_mode() -> Mode {
-    start_mode_of(crate::dev_aids::var(AID).is_some(), crate::rt_settings::choice().lamp_shadows)
+    let asked = crate::rt_settings::choice().lamp_shadows || crate::rt_settings::lamp_shadows_physical();
+    start_mode_of(crate::dev_aids::var(AID).is_some(), asked)
 }
 
 pub(crate) fn start_mode_of(aid: bool, lamp_shadows: bool) -> Mode {
@@ -387,6 +390,13 @@ pub(crate) fn slots_acting(mode: Mode, available: bool) -> bool {
     mode != Mode::Off && available
 }
 
+/// Whether ALC draws no maps for the slotted lamps while they act: not under Physical lighting
+/// (`physical`), whose loop takes the darker of the two. The rays trace the room without its people,
+/// whose shadows are in the maps alone.
+pub(crate) fn maps_given_up(mode: Mode, available: bool, physical: bool) -> bool {
+    slots_acting(mode, available) && !physical
+}
+
 /// Main world, the door aid ([`DOORS_AID`]): its seconds after the visit's effects' structure is
 /// built, every drawn door of a DOOR record that opens in place and is closed is opened (nvf_play
 /// `Doors::set_open`; a container's or terminal's rig is no door), once a visit; one line says how
@@ -438,7 +448,7 @@ fn open_doors(
 }
 
 fn slotted(mode: Res<RtMode>, active: Res<RtActive>, cams: Query<&choose::RtSlots, crate::fly::WorldCamera>, mut lamps: ResMut<RtSlottedLamps>) {
-    let acts = slots_acting(mode.get(), active.0.load(std::sync::atomic::Ordering::Relaxed));
+    let acts = maps_given_up(mode.get(), active.0.load(std::sync::atomic::Ordering::Relaxed), nvf_assets::authored::physical_pbr());
     let now: Vec<Entity> = cams.single().ok().filter(|_| acts).map_or_else(Vec::new, |s| s.0.iter().flatten().copied().collect());
     {
         use crate::lamp_probe::{add, K};
@@ -468,6 +478,7 @@ pub(crate) fn add(app: &mut App) {
     let keys = if crate::dev_aids::ON { "; F6 cycles hard, the slots' debug view and off" } else { "" };
     match arm {
         Arm::Hard if crate::dev_aids::var(AID).is_some() => info!("rt shadows: on ({AID}=hard), slice S1b: hard shadows of the view's {} slotted lamps{keys}{refused}; slice S2: {}", choose::K, s2_line(&s2_aids())),
+        Arm::Hard if crate::rt_settings::lamp_shadows_physical() => info!("rt shadows: on ({}=1, under Physical lighting), slice S1b: hard shadows of the view's {} slotted lamps beside their shadow maps{keys}{refused}; slice S2: {}", crate::rt_settings::LAMP_SHADOWS_PHYSICAL, choose::K, s2_line(&s2_aids())),
         Arm::Hard if start == Mode::Hard => info!("rt shadows: on (the Ray-traced lamp shadows row), slice S1b: hard shadows of the view's {} slotted lamps{keys}{refused}; slice S2: {}", choose::K, s2_line(&s2_aids())),
         Arm::Hard => info!("rt shadows: on for the bounce light look's contact rays alone (the hard arm, its mode off: no lamp shadows){keys}{refused}; slice S2: {}", s2_line(&s2_aids())),
         Arm::Spike => info!("rt shadows: on ({AID}=spike), slice S1a: the NIF main pass traces a one-triangle structure{refused}"),

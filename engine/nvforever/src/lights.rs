@@ -338,8 +338,8 @@ pub(crate) struct PbrFunctionsRun {
     pub physical: bool,
     /// Subsurface scattering (`nvf_assets::authored::sss_enabled`, sss.rs).
     pub sss: bool,
-    /// The RT lamp shadows' hard arm (rt_shadows.rs); its hook edits the display-value lamp
-    /// loop, so it is not made under Physical lighting.
+    /// The RT lamp shadows' hook, in either light loop (rt_shadows.rs, its hard arm; under
+    /// Physical lighting only where it is asked for: [`rt_hook_wanted`]).
     pub rt_hard: bool,
     /// Physical lighting in a run whose world camera gets the reflection cube (#5367): the
     /// reflection pairing.
@@ -357,13 +357,20 @@ pub(crate) fn pbr_functions_defs(run: PbrFunctionsRun) -> Vec<&'static str> {
     if run.sss {
         defs.push("NVF_LIGHTS_SSS");
     }
-    if run.rt_hard && !run.physical {
+    if run.rt_hard {
         defs.push("NVF_LIGHTS_RT_SHADOWS");
     }
     if run.pairing && run.physical {
         defs.push("NVF_LIGHTS_PAIRING");
     }
     defs
+}
+
+/// Whether the run's lamp loop gets the RT lamp shadows' hook: in their hard arm (`rt_hard`), and
+/// under Physical lighting (`physical`) only where that is asked for (`asked`, rt_settings.rs
+/// `LAMP_SHADOWS_PHYSICAL`).
+fn rt_hook_wanted(rt_hard: bool, physical: bool, asked: bool) -> bool {
+    rt_hard && (!physical || asked)
 }
 
 /// `shader` with `run`'s hooks turned on ([`pbr_functions_defs`]); any def of its own kept.
@@ -403,12 +410,12 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
     let pairing = physical && nvf_assets::reflection_cube::enabled();
     let report_gate = !physical || pairing;
     let rt_hard = crate::rt_shadows::arm() == crate::rt_shadows::Arm::Hard;
-    if rt_hard && physical {
-        info!("RT lamp shadows: not under physical PBR yet (their hook edits the display-value lamp loop)");
+    let rt_hooked = rt_hook_wanted(rt_hard, physical, crate::rt_settings::lamp_shadows_physical());
+    if rt_hard && !rt_hooked {
+        info!("RT lamp shadows: not under physical PBR unless {}=1", crate::rt_settings::LAMP_SHADOWS_PHYSICAL);
         crate::rt_shadows::set_shadows_hook_state(crate::rt_shadows::ShadowsHookState::Failed);
     }
     let sss = nvf_assets::authored::sss_enabled();
-    let rt_hooked = rt_hard && !physical;
     let failed = |why: &str| {
         error!("{PBR_FUNCTIONS}: {why}; surfaces keep Bevy's lighting sum");
         crate::ssao_lighting::set_hook_state(crate::ssao_lighting::HookState::Failed);
@@ -425,7 +432,7 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
         failed("not WESL");
         return;
     }
-    let run = PbrFunctionsRun { physical, sss, rt_hard, pairing };
+    let run = PbrFunctionsRun { physical, sss, rt_hard: rt_hooked, pairing };
     let hooked = with_pbr_functions_defs(shader, run);
     // Nothing is published as installed unless the shader with its defs is in place: a gate
     // reported installed over an ungated shader would hand the cube to every lit shader.
@@ -2288,15 +2295,28 @@ mod tests {
         let run = |physical, sss, rt_hard, pairing| pbr_functions_defs(PbrFunctionsRun { physical, sss, rt_hard, pairing });
         assert_eq!(run(false, false, false, false), ["NVF_LIGHTS_DISPLAY"]);
         assert_eq!(run(false, true, true, false), ["NVF_LIGHTS_DISPLAY", "NVF_LIGHTS_SSS", "NVF_LIGHTS_RT_SHADOWS"]);
-        // The pairing is Physical lighting's alone, the RT shadows' hook the display sum's.
+        // The pairing is Physical lighting's alone; the RT shadows' hook goes into either loop.
         assert_eq!(run(false, false, false, true), ["NVF_LIGHTS_DISPLAY"]);
-        assert_eq!(run(true, false, true, false), ["NVF_LIGHTS_PHYSICAL"]);
+        assert_eq!(run(true, false, false, false), ["NVF_LIGHTS_PHYSICAL"]);
+        assert_eq!(run(true, false, true, false), ["NVF_LIGHTS_PHYSICAL", "NVF_LIGHTS_RT_SHADOWS"]);
         assert_eq!(run(true, true, false, true), ["NVF_LIGHTS_PHYSICAL", "NVF_LIGHTS_SSS", "NVF_LIGHTS_PAIRING"]);
         // A def the shader already has is not added twice.
         let shader = Shader::from_wesl(String::new(), PBR_FUNCTIONS);
         let once = with_pbr_functions_defs(&shader, PbrFunctionsRun { physical: false, sss: true, rt_hard: false, pairing: false });
         let twice = with_pbr_functions_defs(&once, PbrFunctionsRun { physical: false, sss: true, rt_hard: false, pairing: false });
         assert_eq!(twice.shader_defs.len(), 2);
+    }
+
+    /// The hard arm alone puts no hook into the physical loop: only where it is asked for; the
+    /// display-value sum's goes by the arm, asked or not.
+    #[test]
+    fn the_rt_hook_is_in_the_physical_loop_only_where_asked_for() {
+        assert!(!rt_hook_wanted(true, true, false), "the arm alone (its aid) under Physical lighting");
+        assert!(rt_hook_wanted(true, true, true));
+        for asked in [false, true] {
+            assert!(rt_hook_wanted(true, false, asked));
+            assert!(!rt_hook_wanted(false, false, asked) && !rt_hook_wanted(false, true, asked), "never without the arm");
+        }
     }
 
     /// The `@if(ENVIRONMENT_MAP)` blocks of `apply_pbr_lighting`, past the environment map

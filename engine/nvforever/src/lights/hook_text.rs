@@ -30,8 +30,8 @@ mod tests {
     fn every_run_leaves_no_run_def_and_balanced_braces() {
         for physical in [false, true] {
             for sss in [false, true] {
-                for other in [false, true] {
-                    let run = PbrFunctionsRun { physical, sss, rt_hard: other && !physical, pairing: other && physical };
+                for (rt_hard, pairing) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let run = PbrFunctionsRun { physical, sss, rt_hard, pairing: pairing && physical };
                     let text = hooked(run);
                     assert!(!text.contains("@if(NVF_LIGHTS_") && !text.lines().any(|l| l.contains("@if(") && l.contains("NVF_LIGHTS_")), "{run:?} left a run def");
                     assert_eq!(text.matches('{').count(), text.matches('}').count(), "{run:?}");
