@@ -95,6 +95,7 @@ fn follow(
     mut drawn: Drawn,
     all: Query<(Entity, &RefVisual), With<ChildOf>>,
     cells: Query<&Transform, CellParents>,
+    index: Option<Res<crate::visual_root_cache::VisualRootCache>>,
     mut found: Local<Found>,
 ) {
     let mut ids: BTreeSet<u32> = phys.moved_now.iter().copied().collect();
@@ -114,9 +115,18 @@ fn follow(
         for &id in &missing {
             found.0.insert(id, Vec::new());
         }
-        for (e, r) in &all {
-            if missing.contains(&r.0) {
-                found.0.entry(r.0).or_default().push(e);
+        if let Some(index) = index {
+            // Named by the index: items knocked over one after another had every drawn
+            // entity gone over in each of those frames.
+            for &id in &missing {
+                let of = index.entities(id).iter().copied().filter(|&e| all.get(e).is_ok_and(|(_, r)| r.0 == id));
+                found.0.entry(id).or_default().extend(of);
+            }
+        } else {
+            for (e, r) in &all {
+                if missing.contains(&r.0) {
+                    found.0.entry(r.0).or_default().push(e);
+                }
             }
         }
     }
@@ -179,6 +189,16 @@ mod tests {
     /// (the tick has cleared `Game::turned` by then, and physics moved nothing), once.
     #[test]
     fn a_console_move_moves_the_drawn_model_once() {
+        a_console_move_moves_it_once(false);
+    }
+
+    /// The same with the entities named by the index the game has.
+    #[test]
+    fn a_console_move_moves_the_drawn_model_once_by_the_index() {
+        a_console_move_moves_it_once(true);
+    }
+
+    fn a_console_move_moves_it_once(indexed: bool) {
         use crate::sim::placed_ref;
         use fnv_sim::refs::PlacedRef;
         const BOX: u32 = 0x301;
@@ -188,6 +208,9 @@ mod tests {
         let sim = SimState::over_placed([PlacedRef { pos: at, ..placed_ref(BOX) }, PlacedRef { sig: *b"ACHR", pos: at, ..placed_ref(ACTOR) }]);
         let mut app = App::new();
         app.add_message::<crate::RefRepose>().insert_resource(sim).insert_resource(PhysState::default()).insert_resource(ScriptState::over_no_plugins()).add_systems(Update, follow);
+        if indexed {
+            crate::visual_root_cache::install(&mut app);
+        }
         let cell = app.world_mut().spawn((RenderCell::Interior(0x200), Transform::from_translation(origin))).id();
         // A mesh 5 units above the reference's origin.
         let shape = Affine3A::from_translation(Vec3::Z * 5.0);

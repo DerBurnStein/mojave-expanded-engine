@@ -159,6 +159,9 @@ pub struct Mines {
     /// The weapons that are mines (their projectile is one).
     items: HashSet<FormId>,
     placed: Vec<FormId>,
+    /// The mines among the dropped items of the loaded cells, and when they were looked for
+    /// ([`Mines::find_thrown`]).
+    thrown: (Option<ThrownKey>, Vec<FormId>),
     /// Mines to set off at once (a failed disarm under the player's Disarm Requires
     /// Skill tweak) [design: docs/design/tweaks.md].
     pub set_off: Vec<FormId>,
@@ -322,6 +325,29 @@ pub(crate) fn mines_idle_key(sim: &SimState, phys: &PhysState, disabled_count: O
     }
 }
 
+/// Changes whenever a dropped item comes, goes, changes its base or gets or loses its
+/// collision: `World::created_epoch`, `World::non_actor_created_gen` and
+/// `PhysState::ref_cell_or_created_rev`.
+type ThrownKey = (u64, u64, u64);
+
+impl Mines {
+    /// Look for the mines among the dropped items that have collision, when any item
+    /// changed since: while a mine is live, every dropped item was looked at each frame.
+    fn find_thrown(&mut self, sim: &SimState, phys: &PhysState) {
+        let key = Some((sim.world.created_epoch(), sim.world.non_actor_created_gen(), phys.ref_cell_or_created_rev()));
+        if self.thrown.0 == key {
+            return;
+        }
+        let kinds = self.kinds.as_ref().expect("initialized before scan");
+        let mines = phys.created.keys().filter_map(|&raw| {
+            let id = FormId(raw);
+            let r = sim.world.peek(id)?;
+            (!r.deleted() && kinds.contains(&r.base)).then_some(id)
+        });
+        self.thrown = (key, mines.collect());
+    }
+}
+
 /// Collect live mines in loaded cells (and the `away` mines of a co-op host's guests' areas,
 /// where its physics has none) and consume any `DisableAllMines` request before
 /// caching an idle-empty result, so invoking `DisableAllMines` in a mine-free cell never
@@ -357,14 +383,10 @@ fn scan_and_apply_disable_all_mines_dyn(
         return None;
     }
 
-    let kinds = m.kinds.as_ref().expect("initialized before scan");
     // The live mines of the loaded cells: iterate loaded dynamic physics bodies directly
     // instead of scanning every created reference in `sim.world` [design].
-    let created = phys.created.keys().filter_map(|&raw| {
-        let id = FormId(raw);
-        let r = sim.world.peek(id)?;
-        (!r.deleted() && kinds.contains(&r.base)).then_some(id)
-    });
+    m.find_thrown(sim, phys);
+    let created = m.thrown.1.iter().copied();
     let mut live: HashMap<FormId, V3> = HashMap::new();
     for id in m.placed.iter().copied().filter(|id| phys.ref_cell.contains_key(&id.0)).chain(created).chain(away.iter().copied()) {
         if !sim.present(id.0) {
@@ -438,6 +460,7 @@ pub(crate) fn tick(
         m.items = c.forms.weapons.iter().filter(|(_, w)| w.projectile.is_some_and(|p| kinds.contains(&p))).map(|(&id, _)| id).collect();
         info!("mines: {} mine projectile(s), {} placed mine(s)", kinds.len(), m.placed.len());
         m.kinds = Some(kinds);
+        m.thrown.0 = None;
     }
     for id in std::mem::take(&mut m.set_off) {
         if guest {
@@ -1058,5 +1081,55 @@ mod tests {
         let live_b = res_b.expect("live away mine in Cell B must not be skipped by idle cache");
         assert!(live_b.contains_key(&FormId(MINE_B)));
         assert!(idle_key.is_none());
+    }
+
+    /// The thrown mines kept from frame to frame are those among all dropped items, as
+    /// mines and other items come, are taken and lose their collision.
+    #[test]
+    fn the_thrown_mines_kept_are_those_among_all_dropped_items() {
+        use fnv_sim::{FormStore, RefTable, SimConfig, World};
+        const CELL: u32 = 0x0001_0004;
+        const MINE_PROJ: u32 = 0x0008_0001;
+        const CAP: u32 = 0x0008_0002;
+        let mut store = FormStore::default();
+        store.sigs.extend([(FormId(MINE_PROJ), *b"PROJ"), (FormId(CAP), *b"MISC")]);
+        let forms: &'static FormStore = Box::leak(Box::new(store));
+        let refs: &'static RefTable = Box::leak(Box::default());
+        let mut sim = SimState { forms, refs, world: World::new(forms, refs, SimConfig::default()) };
+        let mut phys = PhysState::default();
+        let mut mines = Mines { kinds: Some(HashSet::from([FormId(MINE_PROJ)])), ..Default::default() };
+        let mut ids = Vec::new();
+        let put = |sim: &mut SimState, phys: &mut PhysState, base: u32| {
+            let id = sim.world.place(FormId(base), Some(FormId(CELL)), [0.0; 3], [0.0; 3], 1).expect("placed");
+            phys.created.insert(id.0, crate::phys::CreatedBody { local: None, dynamic: true, start: [0.0; 3], added_at: 0.0, settled: true, marks: 0, rested_at: None, sank: false });
+            phys.insert_ref_cell_for_test(id.0, crate::phys::cells::PhysCell::Interior(CELL));
+            id
+        };
+        for round in 0..12 {
+            match round {
+                0..6 => ids.push(put(&mut sim, &mut phys, if round % 2 == 0 { MINE_PROJ } else { CAP })),
+                // Taken; its collision goes a moment later.
+                6 => sim.world.set_deleted(ids[2], true).unwrap(),
+                7 => {
+                    phys.created.remove(&ids[2].0);
+                    phys.insert_ref_cell_for_test(0x300, crate::phys::cells::PhysCell::Interior(CELL));
+                }
+                // One that went off, and one that rolled on.
+                8 => put_out(&mut sim.world, ids[0]).unwrap(),
+                9 => sim.world.get(ids[4]).unwrap().pos = [50.0, 0.0, 0.0],
+                10 => ids.push(put(&mut sim, &mut phys, MINE_PROJ)),
+                _ => {}
+            }
+            let all: HashMap<FormId, V3> = phys
+                .created
+                .keys()
+                .map(|&id| FormId(id))
+                .filter(|&id| sim.present(id.0) && sim.world.peek(id).is_some_and(|r| r.base == FormId(MINE_PROJ)))
+                .map(|id| (id, sim.world.peek(id).unwrap().pos))
+                .collect();
+            let live = scan_and_apply_disable_all_mines(&mut mines, &mut sim, &phys, None, false, &[], &mut None, |_| {});
+            assert_eq!(live.unwrap_or_default(), all, "round {round}");
+            assert!(!all.is_empty());
+        }
     }
 }
