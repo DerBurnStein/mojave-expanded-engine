@@ -14,7 +14,7 @@ type Key = (FormId, FormId);
 /// One detector's targets. The values stay where they were put, so that a new target moves
 /// only the short entries of `keys` and `slots`.
 #[derive(Debug, Clone)]
-struct Row<V> {
+pub(crate) struct Row<V> {
     /// (detector, target), by target.
     keys: Vec<Key>,
     /// Where in `values` the value of the key at the same place is.
@@ -25,6 +25,18 @@ struct Row<V> {
 impl<V: Copy> Row<V> {
     fn new() -> Self {
         Row { keys: Vec::new(), slots: Vec::new(), values: Vec::new() }
+    }
+
+    pub(crate) fn with_room(targets: usize) -> Self {
+        Row { keys: Vec::with_capacity(targets), slots: Vec::with_capacity(targets), values: Vec::with_capacity(targets) }
+    }
+
+    /// Add a target after all those it has.
+    pub(crate) fn push(&mut self, key: Key, value: V) {
+        debug_assert!(self.keys.last().is_none_or(|k| *k < key));
+        self.slots.push(self.values.len() as u32);
+        self.keys.push(key);
+        self.values.push(value);
     }
 
     fn find(&self, target: FormId) -> Result<usize, usize> {
@@ -77,9 +89,7 @@ impl<V: Copy> Row<V> {
         }
         let mut row = Row::new();
         for ((key, &slot), _) in self.keys.iter().zip(&self.slots).zip(&kept).filter(|(_, kept)| **kept) {
-            row.slots.push(row.values.len() as u32);
-            row.keys.push(*key);
-            row.values.push(self.values[slot as usize]);
+            row.push(*key, self.values[slot as usize]);
         }
         *self = row;
     }
@@ -152,6 +162,16 @@ impl<V: Copy> PairTable<V> {
             row.retain(&mut keep);
             !row.keys.is_empty()
         });
+    }
+
+    /// `row` is all there is of `detector` now.
+    pub(crate) fn set_row(&mut self, detector: FormId, row: Row<V>) {
+        debug_assert!(row.keys.iter().all(|k| k.0 == detector));
+        if row.keys.is_empty() {
+            self.rows.remove(&detector);
+        } else {
+            self.rows.insert(detector, row);
+        }
     }
 
     /// Drop every pair of `detector`.

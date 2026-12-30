@@ -54,6 +54,7 @@ use crate::combat::setting;
 use crate::functions::actor::actor_value;
 use crate::functions::{Args, Ctx};
 use crate::game::Game;
+use crate::measuring::HostileAnswers;
 use crate::pair_table::PairTable;
 use fnv_script::vm::Value;
 use fnv_sim::forms::{ArmorClass, ItemKind};
@@ -322,7 +323,7 @@ pub fn masked(noise: f64, cover: f64) -> bool {
 pub struct Round {
     sides: HashMap<FormId, Side>,
     /// `hostile_to(actor, other)` by (actor, other), until [`Game::end_detection_hostility`].
-    pub(crate) hostile: Option<HashMap<(FormId, FormId), bool>>,
+    pub(crate) hostile: Option<HostileAnswers>,
     /// Each actor's factions and how it stands towards others by them, for the whole
     /// round: they change only by script (AddToFaction and the like) and crimes, which
     /// forget them (`functions::actor::FactionKeep`).
@@ -338,7 +339,7 @@ pub struct Round {
 
 /// One actor's detection inputs ([`Pair`]'s detector and target fields).
 #[derive(Debug, Clone, Copy)]
-struct Side {
+pub(crate) struct Side {
     perception: f64,
     night_eye: bool,
     sneak: f64,
@@ -372,6 +373,24 @@ pub struct Pair {
     /// A creature target's sound level (CREA NAM5), which scales its movement sound by
     /// its worth ÷ Normal's [hypothesis, docs/design/detection.md §8]; `None` for people.
     pub target_sound_level: Option<SoundLevel>,
+}
+
+impl Pair {
+    /// `d` perceiving `t`; `ignore_running` as in the field.
+    pub(crate) fn of(d: &Side, t: &Side, ignore_running: bool) -> Pair {
+        Pair {
+            detector_perception: d.perception,
+            detector_level: d.level,
+            detector_night_eye: d.night_eye,
+            target_sneak: t.sneak,
+            target_level: t.level,
+            target_invisible: t.invisible,
+            target_armor_weight: t.armor_weight,
+            target_armor_class: t.armor_class,
+            ignore_running,
+            target_sound_level: t.sound_level,
+        }
+    }
 }
 
 /// A record's sound level [documented: xEdit `SoundLevel`: Loud, Normal, Silent].
@@ -532,9 +551,16 @@ pub(crate) struct AmbushAnchor {
 
 impl Detection {
     /// Not detected: the value held at the top of the Hidden band, sight as measured.
-    fn hide(&mut self, settings: &Settings) {
+    pub(crate) fn hide(&mut self, settings: &Settings) {
         self.value = self.value.min(settings.noticed_min);
         self.band = Band::Hidden;
+    }
+
+    /// The value a script gives (ForceActorDetectionValue): its word, whatever the cloak.
+    pub(crate) fn force(&mut self, value: f64, settings: &Settings) {
+        self.value = value;
+        self.cloaked = false;
+        self.band = settings.band(value);
     }
 }
 
@@ -714,23 +740,12 @@ impl Game<'_> {
         // Silent Running: the player's running does not count against it
         // (perk-entry-points.md §7).
         let ignore_running = target == FormId::PLAYER_REF && self.player_has_entry(crate::perks::IGNORE_RUNNING_DURING_DETECTION);
-        Pair {
-            detector_perception: d.perception,
-            detector_level: d.level,
-            detector_night_eye: d.night_eye,
-            target_sneak: t.sneak,
-            target_level: t.level,
-            target_invisible: t.invisible,
-            target_armor_weight: t.armor_weight,
-            target_armor_class: t.armor_class,
-            ignore_running,
-            target_sound_level: t.sound_level,
-        }
+        Pair::of(&d, &t, ignore_running)
     }
 
     /// One actor's part of a [`Pair`], as detector and as target: worked out once per
     /// detection round ([`Game::begin_detection_round`]), else each time.
-    fn detection_side(&mut self, r: FormId) -> Side {
+    pub(crate) fn detection_side(&mut self, r: FormId) -> Side {
         if let Some(s) = self.detection_round.as_ref().and_then(|round| round.sides.get(&r)) {
             return *s;
         }
@@ -770,7 +785,7 @@ impl Game<'_> {
         // (`Game::set_player_light`) and stays [design: as the sibling IsMoving and
         // IsSneaking forget the actors no longer measured, #7045].
         self.other.jip11.light.retain(|r, _| *r == FormId::PLAYER_REF);
-        self.detection_round = Some(Round { hostile: Some(HashMap::new()), ..Default::default() });
+        self.detection_round = Some(Round { hostile: Some(Default::default()), ..Default::default() });
     }
 
     /// Who would attack whom is worked out afresh from here on in the round: hits that
@@ -862,10 +877,7 @@ impl Game<'_> {
         // (`crate::nvse_jip11`).
         self.other.jip11.light.insert(target, s.light);
         if self.other.jip11.forced_detection.contains_key(&target) {
-            d.value = self.forced_detection(target, d.value);
-            // The script's word, whatever the cloak.
-            d.cloaked = false;
-            d.band = settings.band(d.value);
+            d.force(self.forced_detection(target, d.value), settings);
         }
         let out_cold = self.extra.get(&detector).is_some_and(|e| e.set_unconscious() || (detector != FormId::PLAYER_REF && e.knocked_out.is_some()));
         if out_cold || self.ghost_hidden_from(detector, target) {

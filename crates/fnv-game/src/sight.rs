@@ -34,13 +34,18 @@ pub const LAND_STEP: f32 = 96.0;
 /// `forward` (a horizontal unit vector, game space), `half_field` degrees either side
 /// ([`crate::detection::Settings::view_cone_half`], [`HALF_FIELD_OF_VIEW`] by default).
 pub fn in_view(from: [f32; 3], forward: [f32; 2], to: [f32; 3], half_field: f32) -> bool {
+    in_view_within(from, forward, to, half_field.to_radians().cos())
+}
+
+/// [`in_view`], with the cosine of the half angle.
+pub(crate) fn in_view_within(from: [f32; 3], forward: [f32; 2], to: [f32; 3], cos_half_field: f32) -> bool {
     let d = [to[0] - from[0], to[1] - from[1]];
     let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
     if len < 1.0 {
         return true;
     }
     let cos = (d[0] * forward[0] + d[1] * forward[1]) / len;
-    cos >= half_field.to_radians().cos()
+    cos >= cos_half_field
 }
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {

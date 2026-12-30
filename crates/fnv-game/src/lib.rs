@@ -232,6 +232,7 @@ pub mod talking_activators;
 pub mod runner;
 pub mod save_repairs;
 pub mod services;
+pub mod measuring;
 pub mod sight;
 pub mod sight_book;
 pub mod templates;
