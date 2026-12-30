@@ -1124,6 +1124,12 @@ pub(crate) const HAIR_ROUGHNESS: (f32, f32) = (0.35, 0.5);
 /// 0.089 to that for its highlight.
 pub(crate) const EYE_CORNEA_ROUGHNESS: f32 = 0.06;
 
+/// Whether a shape is a surface that may have a soft material ([`crate::soft_materials`]): skin,
+/// eyes and hair have shading of their own, and the others are no surface of their own.
+fn takes_soft_material(props: &Props) -> bool {
+    !(props.skin || props.hair || props.eye || props.unlit || props.decal || props.lod_building || props.refraction.is_some())
+}
+
 /// Outfit material class packed into `NifSurface::outfit_kind` (`terrain.z` in WGSL).
 pub const OUTFIT_NONE: f32 = 0.0;
 pub const OUTFIT_LEATHER: f32 = 1.0;
@@ -2021,8 +2027,15 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     material.extension.skin_body = is_body_skin_shape(props, diffuse.map(String::as_str));
     material.extension.eye = props.eye;
     material.extension.hair = props.hair;
-    // Foliage translucency waits for the foliage detection (canopy, #4266).
-    material.extension.outfit_kind = classify_outfit_shape(props, diffuse.map(String::as_str), alpha_mode, false, material.extension.env_cube.is_some());
+    // A material that lets light in or through (`NVF_SOFT_MATERIALS=1`), by its picture.
+    if takes_soft_material(props) {
+        if let Some(soft) = crate::soft_materials::of_shape(diffuse.map(String::as_str), alpha_mode) {
+            soft.apply(&mut material.base);
+            material.extension.foliage = true;
+        }
+    }
+    let soft = material.extension.foliage;
+    material.extension.outfit_kind = classify_outfit_shape(props, diffuse.map(String::as_str), alpha_mode, soft, material.extension.env_cube.is_some());
     // An eye under subsurface scattering: a wet cornea over the iris and white, a clear coat
     // as smooth as a tear film (Bevy's Filament clear coat; its F0 is 0.04, a cornea's about
     // 0.025 [hypothesis: IOR 1.376]), which gives the eye its sharp highlight of the sun and
