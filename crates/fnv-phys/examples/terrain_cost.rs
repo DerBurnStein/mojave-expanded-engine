@@ -307,8 +307,7 @@ fn as_the_game_asks() {
 
 /// Where shapes let fall come to rest: the height of each and whether it sleeps.
 fn rest(c: ColliderBuilder, s: &Surface, grid: (i32, i32)) -> Vec<([f32; 3], bool)> {
-    let mut world = PhysicsWorld::default();
-    world.gravity = Vector::new(0.0, 0.0, -9.81);
+    let mut world = PhysicsWorld { gravity: Vector::new(0.0, 0.0, -9.81), ..Default::default() };
     world.integration_parameters.dt = 1.0 / 60.0;
     world.insert_collider(c.contact_skin(fnv_phys::world::TERRAIN_SHELL * K), None);
     let (x0, y0) = (grid.0 as f32 * CELL_SIZE, grid.1 as f32 * CELL_SIZE);
