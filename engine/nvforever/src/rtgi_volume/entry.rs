@@ -175,7 +175,7 @@ pub(crate) fn add(app: &mut App) {
     if again {
         info!("rtgi entry: test aid {AGAIN_AID}: the first travel's visit is travelled into again while its room is solved");
     }
-    app.insert_resource(Arrival::new(limits.give_up)).insert_resource(Entry { visits, worker: Worker::default(), link: link.clone(), budget, taken: None, again: again.then_some(None), travelled: None, mode: Mode::default(), fading: None, remove: None, shown: None })
+    app.insert_resource(link.clone()).insert_resource(Arrival::new(limits.give_up)).insert_resource(Entry { visits, worker: Worker::default(), link: link.clone(), budget, taken: None, again: again.then_some(None), travelled: None, mode: Mode::default(), fading: None, remove: None, shown: None })
         .add_systems(Last, (entry.before(nvf_play::loading::LoadingFinish), uncovered.after(nvf_play::loading::LoadingFinish)));
     // F8 and the debug line, a developer's: only in a build with the aids.
     if crate::dev_aids::ON {
@@ -382,7 +382,7 @@ fn entry(
     // the warm view while hidden but wait for the real game before taking its room.
     let starting = loading.as_deref().is_some_and(|l| l.starting());
     let scripts = !(starting || arriving) || script.as_deref().is_none_or(|s| !s.loading() && !s.pending_game_waiting());
-    let prewarm = arriving && opening && !scripts && capability.as_ref().is_some_and(Result::is_ok);
+    let prewarm = arriving && opening && !scripts && e.link.can_bounce() == Some(true);
     if let Some(p) = here.filter(|p| prewarm && request.as_deref().is_none_or(|r| r.place() != *p)) {
         commands.insert_resource(RtgiRequest::empty(p, WARM));
     }
