@@ -8,6 +8,9 @@ use support::{Compiled, Compiler};
 const NIF: &str = "nvf_assets/nif_material.wesl";
 const DETAIL: &str = "NVF_SURFACE_DETAIL";
 
+/// A compiler of a run with these hooks, and definitions a shape has in it.
+type Run = (fn() -> Compiler, &'static [&'static str]);
+
 /// How often a composed shader samples the shared pictures (binding 63), each with a given
 /// footprint.
 fn reads(compiled: &Compiled) -> usize {
@@ -38,7 +41,7 @@ fn bindings(compiled: &Compiled) -> Vec<u32> {
 #[test]
 fn a_shape_with_the_layer_reads_its_bindings_and_one_without_has_none() {
     // (compiler, defs): the display-value light, Physical lighting, the ray-traced shadows' hook.
-    let runs: [(fn() -> Compiler, &[&'static str]); 6] = [
+    let runs: [Run; 6] = [
         (Compiler::with_ambient_occlusion_hook, &[]),
         (Compiler::with_ambient_occlusion_hook, &["MAY_DISCARD", "NIF_MAY_DISCARD"]),
         (Compiler::with_physical_pbr, &["NVF_PHYSICAL_PBR"]),
