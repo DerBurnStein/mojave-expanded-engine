@@ -119,6 +119,7 @@ fn every_world_material_compiles_with_physical_pbr() {
                             assert_eq!(has_fn(&compiled, "nvf_rtgi_kept"), rtgi, "{at}: what stays of the cube's light beside it");
                             assert_eq!(has_fn(&compiled, "nvf_rtgi_sky_physical"), rtgi, "{at}: the exterior window's own path");
                             assert!(!has_fn(&compiled, "nvf_rtgi_light"), "{at}: not the display-value light");
+                            assert_eq!(has_fn(&compiled, "nvf_rtgi_fog"), rtgi, "{at}: the fog in the room's light");
                             for binding in [47, 48, 49] {
                                 assert_eq!(binds(&compiled, binding), rtgi, "{at}: binding {binding}");
                             }

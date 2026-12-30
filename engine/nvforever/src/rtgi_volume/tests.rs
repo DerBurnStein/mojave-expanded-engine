@@ -213,7 +213,7 @@ fn the_room_scales_leave_the_fit_at_one() {
 
 /// A uniform's bits, field for field.
 fn bits(u: &RtgiVolumeUniform) -> Vec<u32> {
-    [u.origin, u.dimensions, u.atlas, u.fit, u.light, u.sky, u.physical].iter().flat_map(|v| v.to_array()).chain([u.direction]).map(f32::to_bits).collect()
+    [u.origin, u.dimensions, u.atlas, u.fit, u.light, u.sky, u.physical].iter().flat_map(|v| v.to_array()).chain([u.direction, u.fog.x, u.fog.y]).map(f32::to_bits).collect()
 }
 
 /// The kept ambient's default (#7082 question 2, rt_settings.rs `KEPT_SCALE`) [design], through the
@@ -371,6 +371,39 @@ fn the_window_under_physical_lighting_is_a_path_of_its_own() {
     assert!(!own.contains("nvf_rtgi.physical"), "none of a room's floor and gain");
     let look = crate::rt_settings::Look::Softer.physical();
     assert_eq!(physical_row(look, false, true), Vec4::new(0.1, 2.0, 0.0, 1.0));
+}
+
+/// A room's fog under Physical lighting (nvf-rtgi fog.rs has its arithmetic and the tests of it): off, and with the
+/// exterior window bound, the cell's colour before anything is read; six reads of an explicit level of the first slab
+/// alone; the same constants as the twin's; and the surfaces' gain on the light.
+#[test]
+fn the_rooms_fog_is_the_cells_unless_asked_for() {
+    let wesl = resolve_known(&unix_lines(include_str!("../rtgi_volume.wesl")), &[("NVF_RT_BOUNCE_CONTACT", false)]);
+    let body = block_after(&wesl, "fn nvf_rtgi_fog(");
+    let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("{s}"));
+    assert!(at("if !(nvf_rtgi.fog.x > 0.0) || nvf_rtgi.sky.x > 0.5 {\n        return colour;\n    }") < at("textureSampleLevel("));
+    assert!(at("if !(end > start) {\n        return colour;\n    }") < at("textureSampleLevel("), "no fog yet: nothing is read");
+    assert_eq!(body.matches("textureSample").count(), 1, "one read a place");
+    assert!(body.contains("(q + 1.5) * nvf_rtgi.atlas.xyz, 0.0)"), "the first slab");
+    assert!(wesl.contains(&format!("const NVF_RTGI_FOG_PLACES: i32 = {};", nvf_rtgi::FOG_PLACES)));
+    assert_eq!(body.matches("nvf_rtgi.physical.y").count(), 1, "the gain once");
+    let times = block_after(&wesl, "fn nvf_rtgi_fog_times(");
+    assert!(times.contains("return clamp(max(around / peak, min(around / own, 1.0)), nvf_rtgi.fog.y, nvf_rtgi.fog.x);"));
+    assert_eq!(fog_row(0.0, 0.45, 0.1, true), Vec2::ZERO, "off: the row of a run that knows nothing of it");
+    assert_eq!(fog_row(4.0, 0.5, 0.25, false), Vec2::new(4.0, 0.125));
+    assert_eq!(fog_row(4.0, 0.5, 0.25, true), Vec2::new(4.0, 0.5), "surfaces keep all of the cube's light in the dark, and the fog as much");
+    assert_eq!(fog_row(1.0, 2.0, 1.0, false), Vec2::ONE);
+    assert_eq!(RtgiVolumeUniform::empty().fog, Vec2::ZERO);
+    // Every surface's fog goes through it under Physical lighting, and none without the volume or in the display-value run.
+    let (without, with) = physically_hooked();
+    for (text, reads) in [(&with, true), (&without, false), (&hooked().1, false)] {
+        let post = block_after(text, "fn main_pass_post_lighting_processing(");
+        assert_eq!(post.matches("nvf_fog_at(pbr_input.world_position.xyz),").count(), 2, "both variants of the call");
+        assert!(!post.contains("view_bindings::fog,"));
+        let fog = block_after(text, "fn nvf_fog_at(");
+        assert!(fog.contains("var here = view_bindings::fog;") && fog.contains("return here;"));
+        assert_eq!(fog.contains("nvf_rtgi_fog(here.base_color.rgb, here.be.x, here.be.y, view_bindings::view.world_position.xyz, p)"), reads);
+    }
 }
 
 // ---------------------------------------------------------------------------------------

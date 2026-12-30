@@ -268,6 +268,38 @@ none brighter than the brighter of the two, a lit one is as it was to the bit, a
 cube's light. It compares light on one surface, not the room's mean, so the contrast between lit and unlit places
 stays; among the unlit ones the light is as even as the cube's. The arithmetic and its tests are nvf-rtgi's beside.rs.
 
+**The room's fog** [design], off unless `NVF_RT_LIT_FOG=<n>` is set when the game starts (every build; a settings row
+is to come). A cell stores its fog as one colour, blended in by the distance alone, so it is as bright in an unlit
+corner as beside a lamp, and under Physical lighting, whose dark places are darker than the original's, it seems to
+glow by itself. With the switch every surface that reads the volume takes its fog (`nvf_fog_at` in the vendored
+`pbr_functions.wesl`, `nvf_rtgi_fog` in `rtgi_volume.wesl`) in the cell's colour as a tint and at the brightness of
+the light around along the line of sight. With F the cell's colour, Y its luminance, P its largest channel, and
+C0 / m the volume's mean light around:
+
+```text
+around = gain mean(Y(C0) / m)          over 6 places, evenly between the fog's near and the smaller of far and the
+                                       distance; a place where no point counts has no say
+times  = clamp(max(around / P, min(around / Y, 1)), least, n)
+fog    = F mix(1, times, here)         here: the share, and less where fewer than one of the places count
+```
+
+- The fog is never brighter than the light around it but for `least`, and never darker than the cell's where that light
+  is at least as bright as the cell's fog. So a dark cave stays dark, and in a lit room the fog stays or grows brighter,
+  up to n times. n = 1 only darkens.
+- `least` is the part of the room's own ambient light that surfaces keep where there is no bounce: the ambient's share in
+  the cube (`INDOOR_IBL_SCALE`) times the floor, or all of that share with `NVF_RT_NEVER_DARKER=1` (`fog_row`). Fog and
+  surfaces fall into the dark together.
+- A room's fog grows evenly with the distance between near and far, whatever power the cell stores, so the even mean is
+  that of the light the fog sends on. Six places are 25 % off very many at worst, and 10 % where the light falls off
+  more slowly (a made-up light that halves within 100 and within 150 units, on the grid of 64), without a step as the
+  eye or the surface moves. There is no dither and no history: nothing flickers, and still pictures stay still.
+- The cost is six filtered reads of one slab for each fogged pixel, and none where the fog has not begun, outdoors, or
+  with the switch off. It has not been measured.
+- Not in it: the lamps' own light in the air (shafts and halos; the volume holds what surfaces send back), and what
+  does not read the volume and keeps the cell's fog: grass, water, particles, and the few surfaces that opt out.
+
+The arithmetic and its tests are nvf-rtgi's fog.rs.
+
 The flat ambient's lines go through the same function: their light (the occlusion and the world
 view's weight already in it) is passed whole as C with an occlusion of 1, so the stock light is
 exactly the line's; the occlusion and the weight ride in a instead, so the bounce on the surface

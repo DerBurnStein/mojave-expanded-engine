@@ -205,7 +205,7 @@ struct CompiledEnvironment {
 }
 
 const OUTDOOR_IBL_SCALE: f32 = 0.62;
-const INDOOR_IBL_SCALE: f32 = 0.45;
+pub(crate) const INDOOR_IBL_SCALE: f32 = 0.45;
 
 /// Heights of the sun (the Bevy y of the direction toward it) bounding the outdoor cube's
 /// twilight: below `NIGHT_SUN_Y` the cube holds the night fill in full, from `DAY_FULL_SUN_Y`

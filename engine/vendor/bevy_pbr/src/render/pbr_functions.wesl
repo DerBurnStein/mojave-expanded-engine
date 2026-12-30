@@ -34,7 +34,7 @@ import bevy_render::maths::{E, powsafe};
 // NVForever RTGI volume (nvforever rtgi_volume.rs).
 @if(NVF_LIGHTS_DISPLAY && NVF_RTGI_VOLUME) import nvforever::rtgi_volume::{nvf_rtgi_light, nvf_rtgi_view};
 @if(NVF_LIGHTS_DISPLAY && NVF_RTGI_VOLUME && NVF_RT_CONTACT_AO) import nvforever::rt_shadows::{nvf_contact_albedo, nvf_contact_material_ao};
-@if(NVF_LIGHTS_PHYSICAL && NVF_RTGI_VOLUME) import nvforever::rtgi_volume::{nvf_rtgi_physical, nvf_rtgi_view};
+@if(NVF_LIGHTS_PHYSICAL && NVF_RTGI_VOLUME) import nvforever::rtgi_volume::{nvf_rtgi_physical, nvf_rtgi_view, nvf_rtgi_fog};
 // NVForever subsurface scattering (nvforever sss.rs).
 @if(NVF_LIGHTS_SSS && NVF_SKIN_SSS) import nvforever::sss::{nvf_sss_point_skin, nvf_sss_spot_skin, nvf_sss_directional_skin};
 @if(NVF_LIGHTS_SSS && NVF_FOLIAGE_SSS) import nvforever::sss::{nvf_sss_point_foliage, nvf_sss_spot_foliage, nvf_sss_directional_foliage};
@@ -1940,6 +1940,14 @@ fn premultiply_alpha(standard_material_flags: u32, color: vec4<f32>) -> vec4<f32
 }
 }
 
+// NVForever RTGI volume: the view's fog for what is at `p`; Bevy's own uniform but for the colour of a
+// room's fog under Physical lighting, which takes the light of the volume where that is asked for.
+fn nvf_fog_at(p: vec3<f32>) -> mesh_view_types::Fog {
+    var here = view_bindings::fog;
+    @if(NVF_LIGHTS_PHYSICAL && NVF_RTGI_VOLUME) here.base_color = vec4<f32>(nvf_rtgi_fog(here.base_color.rgb, here.be.x, here.be.y, view_bindings::view.world_position.xyz, p), here.base_color.a);
+    return here;
+}
+
 /// fog, alpha premultiply
 /// for non-hdr cameras, tonemapping and debanding
 fn main_pass_post_lighting_processing(
@@ -1952,7 +1960,7 @@ fn main_pass_post_lighting_processing(
     // fog
     if ((pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT) != 0u) {
         output_color = apply_fog(
-            view_bindings::fog,
+            nvf_fog_at(pbr_input.world_position.xyz),
             output_color,
             pbr_input.world_position.xyz,
             view_bindings::view.world_position.xyz,
@@ -1963,7 +1971,7 @@ fn main_pass_post_lighting_processing(
     @if(DISTANCE_FOG && NVF_SUN_VISIBILITY)
     if ((pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT) != 0u && nvf_sun_debug_mode() == 0u) {
         output_color = apply_fog(
-            view_bindings::fog,
+            nvf_fog_at(pbr_input.world_position.xyz),
             output_color,
             pbr_input.world_position.xyz,
             view_bindings::view.world_position.xyz,

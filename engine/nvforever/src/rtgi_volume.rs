@@ -568,6 +568,9 @@ struct RtgiVolumeUniform {
     fit: Vec4,
     light: Vec4,
     direction: f32,
+    /// A room's fog under Physical lighting (rtgi_volume.wesl `nvf_rtgi_fog`): how many times the cell's
+    /// brightness it may get (0: the cell's fog as it is), and the part of it left without light ([`fog_row`]).
+    fog: Vec2,
     /// The exterior window's (#3009 exterior S3): on (0 or 1), strength, the gain on its bounce, the
     /// look's openness of the bounce.
     sky: Vec4,
@@ -604,6 +607,32 @@ fn physical_row(p: crate::rt_settings::PhysicalLook, never_darker: bool, outdoor
     Vec4::new(p.floor, p.gain, on(never_darker), on(outdoors))
 }
 
+/// The row of the uniform for a room's fog [design]: `most` as asked for (rt_settings.rs `LIT_FOG`), 0
+/// the cell's fog; and what is left of the fog's own brightness where the volume has no light: the
+/// part of the room's ambient light that the surfaces keep there, `ambient` (physical_ibl.rs
+/// `INDOOR_IBL_SCALE`) of it in the cube, and of that the floor, or all of it where no surface may get
+/// darker. So fog and surfaces fall into the dark together.
+fn fog_row(most: f32, ambient: f32, floor: f32, never_darker: bool) -> Vec2 {
+    if most > 0.0 {
+        Vec2::new(most, (ambient * if never_darker { 1.0 } else { floor }).clamp(0.0, 1.0))
+    } else {
+        Vec2::ZERO
+    }
+}
+
+/// [`fog_row`] for this run, said once where it is on.
+fn fog_look() -> Vec2 {
+    static LOOK: std::sync::OnceLock<Vec2> = std::sync::OnceLock::new();
+    *LOOK.get_or_init(|| {
+        let look = physical_look();
+        let row = fog_row(crate::rt_settings::lit_fog(), crate::physical_ibl::INDOOR_IBL_SCALE, look.x, look.z > 0.5);
+        if row.x > 0.0 && light_source() == nvf_rtgi::Source::Physical {
+            info!("rtgi: a room's fog is lit by the light around it, {:.3} to {:.1} times the cell's ({})", row.y, row.x, crate::rt_settings::LIT_FOG);
+        }
+        row
+    })
+}
+
 impl RtgiVolumeUniform {
     fn new(v: &SolvedVolume, fit: Fit, share: f32) -> Self {
         RtgiVolumeUniform {
@@ -613,6 +642,7 @@ impl RtgiVolumeUniform {
             fit: Vec4::new(fit.pay, fit.least, nvf_rtgi::THIN, fit.pull),
             light: Vec4::new(fit.b, fit.g, share, 0.0),
             direction: fit.direction,
+            fog: fog_look(),
             sky: Vec4::ZERO,
             physical: physical_look(),
         }
@@ -647,6 +677,7 @@ impl RtgiVolumeUniform {
             fit: Vec4::new(0.0, 0.0, nvf_rtgi::THIN, 0.0),
             light: Vec4::new(1.0, 0.0, 0.0, 0.0),
             direction: 0.0,
+            fog: Vec2::ZERO,
             sky: Vec4::ZERO,
             physical: Vec4::ZERO,
         }

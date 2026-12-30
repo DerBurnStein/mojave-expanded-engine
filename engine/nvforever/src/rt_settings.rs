@@ -481,6 +481,25 @@ fn further_from(set: Option<&str>) -> u32 {
     set.and_then(|v| v.trim().parse::<u32>().ok()).map_or(0, |n| n.min(MOST_FURTHER))
 }
 
+/// How many times the cell's brightness a room's fog may get, set when the game starts, in every
+/// build [design; off unless set, a settings row is to come]: under Physical lighting, with the
+/// Ray-traced bounce light on, the fog of a room is as bright as the light around along the line of
+/// sight (rtgi_volume.wesl `nvf_rtgi_fog`). 1 only darkens it where there is little light; more lets
+/// it grow bright beside a lamp, up to so many times the cell's.
+pub(crate) const LIT_FOG: &str = "NVF_RT_LIT_FOG";
+const MOST_LIT_FOG: f32 = 16.0;
+
+/// 0 where the fog stays the cell's.
+pub(crate) fn lit_fog() -> f32 {
+    static MOST: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *MOST.get_or_init(|| lit_fog_from(std::env::var(LIT_FOG).ok().as_deref()))
+}
+
+/// 0 for none, no number, 0 and less; else 1 to [`MOST_LIT_FOG`].
+fn lit_fog_from(set: Option<&str>) -> f32 {
+    set.and_then(|v| v.trim().parse::<f32>().ok()).filter(|n| *n > 0.0).map_or(0.0, |n| n.clamp(1.0, MOST_LIT_FOG))
+}
+
 /// The run's line of the physical column in use (said once, rtgi_volume.rs `physical_look`): the
 /// gain and the floor, the gain with what set it (the look, or its aid), the floor its aid where set.
 pub(crate) fn physical_words(look: Look, p: PhysicalLook, gain_aid: bool, floor_aid: bool) -> String {
@@ -835,6 +854,13 @@ mod tests {
     fn further_bounces_are_none_unless_asked_for() {
         for (set, many) in [(None, 0), (Some(""), 0), (Some("0"), 0), (Some("on"), 0), (Some("-1"), 0), (Some(" 3 "), 3), (Some("99"), MOST_FURTHER)] {
             assert_eq!(further_from(set), many, "{set:?}");
+        }
+    }
+
+    #[test]
+    fn the_fog_is_the_cells_unless_asked_for() {
+        for (set, most) in [(None, 0.0), (Some(""), 0.0), (Some("0"), 0.0), (Some("on"), 0.0), (Some("-2"), 0.0), (Some("NaN"), 0.0), (Some("0.5"), 1.0), (Some("1"), 1.0), (Some(" 4 "), 4.0), (Some("inf"), MOST_LIT_FOG), (Some("99"), MOST_LIT_FOG)] {
+            assert_eq!(lit_fog_from(set), most, "{set:?}");
         }
     }
 
