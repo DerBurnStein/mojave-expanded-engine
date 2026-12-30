@@ -8,8 +8,9 @@
 //! edges without shifting any existing triangle indices.
 
 use crate::graph::{
-    bucket, sane_corners, slope_cos, EdgeKind, NavGraph, NavMesh, NavTri, Space, NONE,
+    sane_corners, slope_cos, EdgeKind, NavGraph, NavMesh, NavTri, Space, NONE,
 };
+use crate::squares::bounds;
 use std::collections::{HashMap, HashSet};
 
 /// Hard cap on walkable triangles accepted in a single runtime navmesh region.
@@ -293,15 +294,7 @@ impl NavGraph {
                 self.vertices[v[1] as usize],
                 self.vertices[v[2] as usize],
             ];
-            let min_x = bucket(c[0][0].min(c[1][0]).min(c[2][0]));
-            let max_x = bucket(c[0][0].max(c[1][0]).max(c[2][0]));
-            let min_y = bucket(c[0][1].min(c[1][1]).min(c[2][1]));
-            let max_y = bucket(c[0][1].max(c[1][1]).max(c[2][1]));
-            for by in min_y..=max_y {
-                for bx in min_x..=max_x {
-                    space_buckets.entry((bx, by)).or_default().push(t);
-                }
-            }
+            space_buckets.add(t, bounds(c));
         }
 
         self.recompute_areas_for_spaces(&[region.space]);
@@ -338,10 +331,7 @@ impl NavGraph {
 
         if let Some(space) = space {
             if let Some(space_buckets) = self.buckets.get_mut(&space) {
-                for list in space_buckets.values_mut() {
-                    list.retain(|&t| t < first_tri || t >= end_tri);
-                }
-                space_buckets.retain(|_, list| !list.is_empty());
+                space_buckets.remove(first_tri..end_tri);
             }
             if let Some(area_list) = self.area_triangles.get_mut(&space) {
                 area_list.retain(|&t| t < first_tri || t >= end_tri);

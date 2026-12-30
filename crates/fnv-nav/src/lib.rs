@@ -30,6 +30,7 @@ pub mod path;
 mod reach;
 pub mod record;
 pub mod runtime_patch;
+mod squares;
 
 pub use follow::{Follower, SkipCandidate, Steer, WalkEvent, Walker};
 pub use detour::DirectWay;

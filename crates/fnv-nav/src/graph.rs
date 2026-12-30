@@ -7,12 +7,15 @@
 //! cell. Coordinates are only comparable within a space.
 
 use crate::record::{link_kind, tri_flags, NavMeshRecord};
+use crate::squares::{bounds, Squares};
 use crate::NavRecords;
 use fnv_esm::{LoadOrder, Schema};
 use fnv_world::fields::{vec3, Fields};
 use fnv_world::index::global_of;
 use fnv_world::WorldIndex;
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 /// No triangle.
 pub const NONE: u32 = u32::MAX;
@@ -266,7 +269,7 @@ pub struct NavGraph {
     /// Spaces with any non-boundary edge crossing into a different space [design].
     pub(crate) cross_space_edges: HashSet<Option<Space>>,
     /// Triangle lists of each space's buckets ([`BUCKET`]-unit squares).
-    pub(crate) buckets: HashMap<Space, HashMap<(i32, i32), Vec<u32>>>,
+    pub(crate) buckets: HashMap<Space, Squares>,
     /// Existing-triangle `(tri, edge)` links patched to `EdgeKind::Portal` by each
     /// runtime navmesh region (`form_id`), restored to `Boundary` on removal [design].
     pub(crate) runtime_portals: HashMap<u32, Vec<(u32, usize)>>,
@@ -550,23 +553,17 @@ impl NavGraph {
             }
         }
         // Buckets.
-        for (ti, t) in g.tris.iter().enumerate() {
-            if t.has(tri_flags::DELETED) {
-                continue;
-            }
-            let Some(space) = g.meshes[t.mesh as usize].space else { continue };
-            let p = t.v.map(|v| g.vertices[v as usize]);
-            let lo_x = p.iter().map(|q| q[0]).fold(f32::INFINITY, f32::min);
-            let hi_x = p.iter().map(|q| q[0]).fold(f32::NEG_INFINITY, f32::max);
-            let lo_y = p.iter().map(|q| q[1]).fold(f32::INFINITY, f32::min);
-            let hi_y = p.iter().map(|q| q[1]).fold(f32::NEG_INFINITY, f32::max);
-            let b = g.buckets.entry(space).or_default();
-            for by in bucket(lo_y)..=bucket(hi_y) {
-                for bx in bucket(lo_x)..=bucket(hi_x) {
-                    b.entry((bx, by)).or_default().push(ti as u32);
-                }
+        let mut spans: HashMap<Space, Vec<Range<u32>>> = HashMap::new();
+        for m in &g.meshes {
+            if let Some(space) = m.space {
+                spans.entry(space).or_default().push(m.first_tri..m.first_tri + m.tri_count);
             }
         }
+        let touched = |t: u32| {
+            let t = &g.tris[t as usize];
+            (!t.has(tri_flags::DELETED)).then(|| bounds(t.v.map(|v| g.vertices[v as usize])))
+        };
+        g.buckets = spans.into_par_iter().map(|(space, spans)| (space, Squares::build(&spans, touched))).collect();
         g.stats.navmeshes = g.meshes.len();
         g.stats.triangles = g.tris.len();
         g.stats.vertices = g.vertices.len();
@@ -1032,7 +1029,7 @@ impl NavGraph {
 
     /// Triangles of `space` whose bounds may cover (x, y).
     pub fn candidates(&self, space: Space, x: f32, y: f32) -> &[u32] {
-        self.buckets.get(&space).and_then(|b| b.get(&(bucket(x), bucket(y)))).map_or(&[], |v| v.as_slice())
+        self.buckets.get(&space).map_or(&[], |b| b.get(bucket(x), bucket(y)))
     }
 
     /// Triangles of `space` whose bounds may come within `radius` (horizontally) of
@@ -1048,7 +1045,7 @@ impl NavGraph {
         let mut out = Vec::new();
         for by in bucket(y - radius)..=bucket(y + radius) {
             for bx in bucket(x - radius)..=bucket(x + radius) {
-                out.extend(b.get(&(bx, by)).map_or(&[][..], |v| v.as_slice()));
+                out.extend_from_slice(b.get(bx, by));
             }
         }
         out.sort_unstable();
@@ -1126,7 +1123,7 @@ impl NavGraph {
         let mut seen = std::collections::HashSet::new();
         for y in by.saturating_sub(r)..=by.saturating_add(r) {
             for x in bx.saturating_sub(r)..=bx.saturating_add(r) {
-                for &t in b.get(&(x, y)).map_or(&[][..], |v| v.as_slice()) {
+                for &t in b.get(x, y) {
                     if !seen.insert(t) || !self.usable(t) {
                         continue;
                     }

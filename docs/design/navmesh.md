@@ -34,6 +34,7 @@ Depends on `fnv-esm` and `fnv-world` only.
 | `record` | NAVM and NAVI from subrecord bytes (schema v1 cannot express NVGD's counted arrays or NVMI's union, so this reads bytes directly; the layouts are xEdit's) |
 | `load` | every NAVM/NAVI of the load order, last definition winning (`NavRecords`) |
 | `graph` | `NavGraph`: global triangle array, edges resolved (internal, portal, ledge, outline), outline vertices, a 512-unit bucket index per space, doors (XTEL), door locks (XLOC), walkable areas, the doors leaving each area; point location (`locate`, `nearest`), portals between triangles, `set_enabled` (`EnableNavMesh`/`DisableNavmesh`), `set_door_lock` |
+| `squares` | the bucket index of one space: every bucket's triangles one behind the other in one array, filled on all threads; buckets that a runtime region changes get lists of their own |
 | `doors` | doors that open in place (DOOR references without XTEL): where they stand on the navmesh (`in_place_doors`, `set_in_place_doors`), their footprint, opening and stand-off; locked ones close their triangles |
 | `path` | `find_path`, `door_route`, `can_reach`; A*, funnel, shortcut pass, `walkable_line`; door stops on legs (`door_stops`, `square_approach`) |
 | `follow` | `Follower` (where to head along a path; `Steer::OpenDoor`), `Unstuck` (detours, replans), `Walker` (moves an actor on the navmesh surface without physics; `update_with` waits at doors) |
