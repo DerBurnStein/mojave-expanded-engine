@@ -8,6 +8,7 @@
 //! - [`resolve`]: placed actor → [`resolve::Appearance`] (parts list, worn armour), placed
 //!   creature → [`resolve::CreatureAppearance`] (skeleton, NIFZ models, base scale)
 //! - [`facegen`]: `.egm`/`.egt` FaceGen morphs and applying coefficients to them
+//! - [`face_normals`]: normals that follow a face shape (an NVForever design feature)
 //! - [`tri`]: `.tri` FaceGen morph targets (mouth shapes, expressions, eyelids, brows)
 //! - [`mesh`]: how a part mesh joins the skeleton (skinned by bone name, rigid by `Prn`)
 //! - [`idle`]: IDLE records (idle animations) as data: model, links, group, raw conditions
@@ -38,6 +39,7 @@ pub mod anim_sounds;
 pub mod anims;
 pub mod clip_names;
 pub mod creator;
+pub mod face_normals;
 pub mod facegen;
 pub mod first_person;
 pub mod furniture;

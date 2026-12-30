@@ -1113,6 +1113,25 @@ original draws NPCs with these maps, and stops at 30 modes too where it has none
 player's face among others.] Open: whether the shape has a like limit (no shape
 reference is known; all 50 + 30 `.egm` modes are added); a side by side with the original.
 
+### 4.6 Normals that follow the face shape (an NVForever design feature, off)
+
+An `.egm` holds offsets of positions only [documented: FaceGen SDK manual, "File Formats"],
+and the engine draws a shaped head with the normals its model stores, so every face is lit as
+the unshaped one. `fnv_actor::face_normals` turns each stored normal, and its tangent, by the
+shortest turn from the surface's normal before the shape to the one after it [design]:
+
+- Vertices at one place are one point when every mode moves them alike (`Egm::alike`), so a
+  texture seam stays closed and lips that only touch stay two edges [design].
+- The longest open border keeps its normals and the turn fades in over two rings of
+  triangles. On `headhuman.nif` and `headfemale.nif` that border is the neck ring, which no
+  mode moves; the other three are the mouth and the eyes [observed].
+- No normal turns by more than 60° [design: a few thin triangles turn over almost completely
+  under the shapes of placed NPCs, observed].
+
+A face that starts to talk or blink gets a mesh of its own made from the model's
+(`lips.rs` `prepare`), so the same turn is needed there, or the light on the face would change
+at that moment. The moving mouth itself does not turn normals yet.
+
 ## 5. CLI contract
 
 - `fnvtool actor facegen-maps <Data> <plugins…> --schema <dir> [--body] [--stride n]
