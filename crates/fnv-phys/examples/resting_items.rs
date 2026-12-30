@@ -190,6 +190,37 @@ fn lying_still() {
     }
 }
 
+/// The walk over all items beside the walk over those that may have moved, 10 of them awake.
+fn only_what_moves() {
+    println!("\n10 of them kept awake: ms for the walk over all, for the walk over the list, and for a step with the list kept");
+    let one = [item()];
+    for n in [1_000usize, 5_000, 20_000] {
+        let mut w = settled(n, &one);
+        w.follow_stirred(true);
+        let ids: Vec<u32> = (0..n).map(|i| FIRST + i as u32).collect();
+        let look = |w: &PhysWorld, ids: &[u32]| ids.iter().filter(|&&id| w.ref_bodies(id).first().is_some_and(|b| !b.sleeping)).count();
+        let (mut all, mut list, mut step, mut named) = (Vec::new(), Vec::new(), Vec::new(), 0);
+        for i in 0..120 {
+            if i % 20 == 0 {
+                (0..10).for_each(|k| drop(w.lift_ref(ids[k * n / 10], 5.0)));
+            }
+            let t = Instant::now();
+            w.step();
+            step.push(ms(t));
+            let t = Instant::now();
+            let a = black_box(look(&w, &ids));
+            all.push(ms(t));
+            let t = Instant::now();
+            let stirred = w.take_stirred();
+            let b = black_box(look(&w, &stirred));
+            list.push(ms(t));
+            named = named.max(stirred.len());
+            assert_eq!(a, b);
+        }
+        println!("{n:>7} items: all {:>7.3}, list {:>7.4} (at most {named} named), step {:.3}", median(all), median(list), median(step));
+    }
+}
+
 fn adding() {
     println!("\nadded at run time, awake, each with its ray; whole time in ms");
     println!("{:>9} {:>7} {:>14} {:>12} {:>16}", "there", "added", "one by one", "each", "together, 1 query");
@@ -247,8 +278,12 @@ fn far_out() {
 
 fn main() {
     let only = std::env::args().nth(1).unwrap_or_default();
+    if only == "list" {
+        return only_what_moves();
+    }
     if only != "far" {
         lying_still();
+        only_what_moves();
         adding();
     }
     if only != "items" {
