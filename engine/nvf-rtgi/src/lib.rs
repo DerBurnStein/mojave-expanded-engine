@@ -92,11 +92,11 @@ mod volume;
 
 pub use bvh::{Corners, Ray};
 pub use export::{bounces, classified, meet, Bounce, Export, Near, Sheared, VolumePoint};
-pub use export::{gathered, window_gathered};
+pub use export::{fed_gathered, gathered, window_gathered};
 pub use failed::{Cancel, Failed, Reason};
 pub use fit::{FitConfig, FitOutcome, Fitted, Met, Population, Solution, Stock, MOST_KNEE, PHYSICAL_FITTED};
 pub use floor::{Floor, FloorLimits, Room, EYE};
-pub use gather::{directions, sky, Moments, Probe, Sky};
+pub use gather::{directions, sky, Moments, Probe, Sky, MOST_SENT_ON};
 pub use grid::{Classify, Coverage, Place};
 pub use light::{physical_colour, Cone, Directional, Lamp, LampTable, LightState, Source, PHYSICAL_CORE, PHYSICAL_LAMP_GAIN, PHYSICAL_SCALE, SRGB_KNEE, SRGB_LINEAR, SRGB_OFFSET, SRGB_POWER, SRGB_SCALE};
 pub use reach::{GatherConfig, GatherLimits, Reached, ReachedBy, MOST_RAYS};

@@ -19,6 +19,7 @@ use crate::light::{lit, Lights, Source};
 use crate::texture::Lookup;
 use crate::trace::{Hit, PreparedScene};
 use crate::vec3::V3;
+use crate::volume::Reader;
 
 // An albedo can overflow and be multiplied by a zero texel. That channel stays black.
 fn clipped(c: f32) -> f32 {
@@ -243,7 +244,7 @@ pub fn sky(world: &PreparedScene, at: V3, directions: &[V3]) -> Sky {
 /// The [`Probe`] at a point, its rays in the order of `directions`; `emission` is the share of the unlit
 /// surfaces' own light that counts.
 pub fn probe(world: &PreparedScene, lights: &Lights, at: V3, directions: &[V3], emission: f32, emission_gain: f32) -> Probe {
-    probe_in(world, lights, at, directions, emission, emission_gain, false)
+    probe_in(world, lights, at, directions, emission, emission_gain, false, None)
 }
 
 /// The [`Probe`] at a point of the exterior window ([design] #3009; nvf-rtgi-live `Config::window`): as [`probe`],
@@ -259,10 +260,35 @@ pub fn probe(world: &PreparedScene, lights: &Lights, at: V3, directions: &[V3], 
 /// are counted in [`Probe::shadow_rays`] after the lamps'. Without a directional it is [`probe`]'s light where the
 /// display sum's base is the ambient alone.
 pub fn window_probe(world: &PreparedScene, lights: &Lights, at: V3, directions: &[V3], emission: f32, emission_gain: f32) -> Probe {
-    probe_in(world, lights, at, directions, emission, emission_gain, true)
+    probe_in(world, lights, at, directions, emission, emission_gain, true, None)
 }
 
-fn probe_in(world: &PreparedScene, lights: &Lights, at: V3, directions: &[V3], emission: f32, emission_gain: f32, window: bool) -> Probe {
+/// The most of the light around that a surface sends on, per channel, in [`again`]: below 1, so that rounds of it
+/// settle whatever an albedo says ([design]).
+pub const MOST_SENT_ON: f32 = 0.9;
+
+/// What a surface sends on of the light around it that the last round found ([design]): `albedo x E`, with E the
+/// irradiance over pi that `last` has there ([`Reader::read`]), the albedo at most [`MOST_SENT_ON`]. Nothing where
+/// no point of it counts.
+pub fn again(hit: &Hit, last: &Reader) -> V3 {
+    let e = last.read(hit.p, hit.facing(), hit.shading()).e();
+    if e == V3::ZERO {
+        return e;
+    }
+    let a = hit.albedo(Lookup::Color);
+    V3(std::array::from_fn(|k| if a[k] > 0.0 { a[k].min(MOST_SENT_ON) * e[k] } else { 0.0 }))
+}
+
+/// [`probe`], or with `window` [`window_probe`], where every lit surface also sends on what `last` says of the light
+/// around it ([`again`]), after the display sum's clip. One round is one more bounce. An unlit surface and a hidden
+/// side send on nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn fed_probe(world: &PreparedScene, lights: &Lights, last: &Reader, at: V3, directions: &[V3], emission: f32, emission_gain: f32, window: bool) -> Probe {
+    probe_in(world, lights, at, directions, emission, emission_gain, window, Some(last))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn probe_in(world: &PreparedScene, lights: &Lights, at: V3, directions: &[V3], emission: f32, emission_gain: f32, window: bool, last: Option<&Reader>) -> Probe {
     let (mut out, mut asked) = (Probe::default(), Asked::default());
     for d in directions {
         let Some(h) = world.transport(&Ray::new(at, *d), f32::INFINITY) else { continue };
@@ -287,6 +313,9 @@ fn probe_in(world: &PreparedScene, lights: &Lights, at: V3, directions: &[V3], e
         };
         if explicit && lights.source() == Source::Display {
             light = light.min(V3([1.0; 3]));
+        }
+        if let Some(last) = last.filter(|_| !h.material().unlit) {
+            light = light + again(&h, last);
         }
         out.moments.add(*d, light);
     }

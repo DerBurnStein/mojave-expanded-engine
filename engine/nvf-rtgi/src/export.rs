@@ -4,7 +4,7 @@
 
 use crate::bvh::{self, Corners, Ray};
 use crate::failed::{guarded, unavailable, Cancel, Failed, Reason};
-use crate::gather::{counted, probe, window_probe};
+use crate::gather::{counted, fed_probe, probe, window_probe};
 use crate::grid::{point, Place};
 use crate::light::{LightState, Lights};
 use crate::parallel::cancellable;
@@ -115,6 +115,21 @@ pub fn window_gathered(scene: &PreparedScene, light: &LightState, at: &[V3], dir
     })
 }
 
+/// [`window_gathered`], or without `window` [`gathered`] with whole probes, where every lit surface also sends on what
+/// `last`, the volume of the round before, says of the light around it ([design]): one more bounce a round, and with
+/// the same points, rays and light every time it settles at all of them. `last` has to hold the light as it was
+/// gathered: one with a gain on it adds that gain once a bounce. Refused as [`gathered`] is.
+#[allow(clippy::too_many_arguments)]
+pub fn fed_gathered(scene: &PreparedScene, light: &LightState, last: &Reader, at: &[V3], directions: &[V3], config: &crate::GatherConfig, window: bool, cancel: Cancel) -> Result<Vec<crate::Probe>, Failed> {
+    guarded(|| {
+        if !(1..=MOST_THREADS).contains(&config.threads) || directions.len() != config.rays || !(1..=crate::MOST_RAYS).contains(&config.rays) || !EMISSIONS.contains(&config.emission) || !crate::GatherConfig::EMISSION_GAINS.contains(&config.emission_gain) {
+            return unavailable(Reason::Input("gather"));
+        }
+        let lights = Lights::new(light, cancel)?;
+        cancellable(at.len(), config.threads, cancel, |i| fed_probe(scene, &lights, last, at[i], directions, config.emission, config.emission_gain, window))
+    })
+}
+
 impl crate::ReachedBy {
     /// Bytes of the four slabs around these places, with the same shell and limits as the packer.
     pub fn atlas_bytes(&self, limit: u64) -> Result<u64, Failed> {
@@ -205,8 +220,9 @@ impl SolvedVolume {
 mod tests {
     use super::*;
     use crate::gather::directions;
-    use crate::gather::tests::{plain, rectangle};
+    use crate::gather::tests::{plain, rectangle, room, ALBEDO};
     use crate::reach::tests::{left, light, walled};
+    use crate::light::Source;
     use crate::reach::GatherConfig;
     use crate::scene::{Level, SceneInput, Texture, Wrap};
     use crate::solve::{Seeds, SolveConfig};
@@ -295,5 +311,117 @@ mod tests {
         for emission in [-0.1, 1.001, f32::NAN] {
             assert_eq!(bounces(&world, &light(), &rays, emission, 1, NEVER), Err(Failed::Unavailable(Reason::Input("emission"))));
         }
+    }
+
+    /// Rounds of a grid that is fed its own last volume; the light of `at` after each, the first without a volume.
+    fn rounds(world: &PreparedScene, light: &LightState, config: &GatherConfig, places: &[Place], count: usize) -> Vec<Vec<crate::Moments>> {
+        let (at, along) = (places.iter().map(|p| point(*p, config.spacing)).collect::<Vec<_>>(), directions(config.rays));
+        let solve = SolveConfig { gather: *config, ..SolveConfig::default() };
+        let mut out = vec![gathered(world, light, &at, &along, config, NEVER).unwrap()];
+        for _ in 1..count {
+            let points = places.iter().copied().zip(out.last().unwrap().iter().copied()).collect();
+            let last = SolvedVolume::of_points(&points, crate::Coverage::default(), &solve).unwrap();
+            let next = fed_gathered(world, light, &Reader::new(&last).unwrap(), &at, &along, config, false, NEVER).unwrap();
+            out.push(next.into_iter().map(|p| p.moments).collect());
+        }
+        out
+    }
+
+    /// The places of a box, both ends in it.
+    fn places(low: Place, high: Place) -> Vec<Place> {
+        let mut out = Vec::new();
+        for x in low[0]..=high[0] {
+            for y in low[1]..=high[1] {
+                out.extend((low[2]..=high[2]).map(|z| [x, y, z]));
+            }
+        }
+        out
+    }
+
+    /// A furnace: in a closed box whose walls send out 1 and reflect `a`, the light everywhere is 1 / (1 - a). Each
+    /// round comes nearer from below.
+    #[test]
+    fn all_bounces_of_a_furnace() {
+        let config = GatherConfig { rays: 256, threads: 2, emission: 0.0, emission_gain: 1.0, ..GatherConfig::default() };
+        let light = LightState { source: Source::Physical, ..LightState::default() };
+        for a in [0.2, 0.5, 0.8] {
+            let glows = Material { base: [a, a, a, 1.0], emission: [1.0; 3], ..Material::default() };
+            let world = room(glows);
+            let all = 1.0 / (1.0 - a);
+            let rounds = rounds(&world, &light, &config, &places([-1; 3], [1; 3]), 24);
+            let mut before = 0.0;
+            for (i, round) in rounds.iter().enumerate() {
+                // The sum of the bounces so far, 1 + a + a^2 ..., at every point.
+                let want = (1.0 - a.powi(i as i32 + 1)) / (1.0 - a);
+                let mean = round.iter().map(|m| m.c[0][1]).sum::<f32>() / round.len() as f32;
+                assert!(round.iter().all(|m| (m.c[0][1] - want).abs() < 0.03 * want), "{a}, round {i}: {mean}, not {want}");
+                assert!(mean >= before - 2e-3 && mean < all * 1.005, "{a}, round {i}: {before}, {mean}, {all}");
+                before = mean;
+            }
+            assert!((before - all).abs() < 0.03 * all, "{a}: {before}, not {all}");
+        }
+    }
+
+    /// A white surface settles too: it sends on 0.9.
+    #[test]
+    fn white_walls_settle() {
+        let config = GatherConfig { rays: 128, threads: 2, emission: 0.0, emission_gain: 1.0, ..GatherConfig::default() };
+        let light = LightState { source: Source::Physical, ..LightState::default() };
+        let world = room(Material { base: [1.0; 4], emission: [1.0; 3], ..Material::default() });
+        let rounds = rounds(&world, &light, &config, &places([-1; 3], [1; 3]), 80);
+        assert!(rounds.last().unwrap().iter().all(|m| (m.c[0][0] - 10.0).abs() < 0.3));
+    }
+
+    /// A volume without light, and one whose points are far away, change no bit; nor does any change an unlit surface.
+    #[test]
+    fn nothing_is_fed_by_nothing() {
+        let (parts, light) = crate::reach::tests::furnished();
+        let world = prepared(parts, 1);
+        let config = GatherConfig { rays: 64, threads: 2, ..GatherConfig::default() };
+        let along = directions(64);
+        let at: Vec<V3> = places([-5, 0, 0], [6, 3, 3]).iter().map(|p| point(*p, 64.0)).collect();
+        let of = |low: Place, high: Place, c: f32| {
+            let one = crate::Moments { c: [V3([c; 3]), V3::ZERO, V3::ZERO, V3::ZERO] };
+            let points = places(low, high).into_iter().map(|p| (p, one)).collect();
+            SolvedVolume::of_points(&points, crate::Coverage::default(), &SolveConfig::default()).unwrap()
+        };
+        let once = gathered(&world, &light, &at, &along, &config, NEVER).unwrap();
+        let sunny = window_gathered(&world, &light, &at, &along, &config, NEVER).unwrap();
+        for last in [of([-6, -1, -1], [7, 4, 4], 0.0), of([500; 3], [502; 3], 1.0)] {
+            let last = Reader::new(&last).unwrap();
+            let fed = |window| fed_gathered(&world, &light, &last, &at, &along, &config, window, NEVER).unwrap();
+            assert_eq!(fed(false).iter().map(|p| p.moments).collect::<Vec<_>>(), once);
+            assert_eq!(fed(true), sunny);
+        }
+        let shows = room(Material { unlit: true, ..plain() });
+        let bright = of([-2; 3], [2; 3], 1.0);
+        let fed = fed_gathered(&shows, &light, &Reader::new(&bright).unwrap(), &[V3::ZERO], &along, &config, false, NEVER).unwrap();
+        assert_eq!([fed[0].moments], gathered(&shows, &light, &[V3::ZERO], &along, &config, NEVER).unwrap()[..]);
+        // And a lit one sends on its albedo's part of an even light.
+        let lit = room(plain());
+        let dark = LightState::default();
+        let fed = fed_gathered(&lit, &dark, &Reader::new(&bright).unwrap(), &[V3::ZERO], &along, &config, false, NEVER).unwrap();
+        assert!((0..3).all(|k| (fed[0].moments.c[0][k] - ALBEDO[k]).abs() < 1e-3), "{:?}", fed[0].moments.c[0]);
+        assert_eq!(fed_gathered(&lit, &dark, &Reader::new(&bright).unwrap(), &[V3::ZERO], &[], &config, false, NEVER), Err(Failed::Unavailable(Reason::Input("gather"))));
+    }
+
+    /// What two closed rooms, a thin wall between them, make of each other when only one has a lamp: the strip of the
+    /// dark one's floor nearest to the wall reads points of the bright one, so some light gets through, and every
+    /// round sends it on. It has to stay a small part and to settle ([hypothesis]: a test of sight for each point
+    /// that is read would end it).
+    #[test]
+    fn a_thin_wall_leaks_a_little() {
+        let world = prepared(scene(walled(), Vec::new()), 1);
+        let config = GatherConfig { rays: 128, threads: 2, ..GatherConfig::default() };
+        let all = places([-6, 0, 0], [7, 3, 3]);
+        let rounds = rounds(&world, &light(), &config, &all, 12);
+        let of = |round: &[crate::Moments], lit: bool| all.iter().zip(round).filter(|(p, _)| (p[0] <= 0) == lit).map(|(_, m)| m.c[0][1]).sum::<f32>();
+        let most = |round: &[crate::Moments]| all.iter().zip(round).filter(|(p, _)| p[0] > 0).map(|(_, m)| m.c[0][1]).fold(0.0, f32::max);
+        let figures: Vec<[f32; 3]> = rounds.iter().map(|r| [of(r, true), of(r, false), most(r)]).collect();
+        println!("{figures:?}");
+        assert_eq!(figures[0][1], 0.0, "nothing is traced through a wall");
+        assert!(figures.windows(2).all(|f| f[1][0] >= f[0][0] * 0.9999), "{figures:?}");
+        let [lit, dark, _] = figures[11];
+        assert!(dark < 0.01 * lit && dark - figures[10][1] < 0.01 * dark, "{figures:?}");
     }
 }
