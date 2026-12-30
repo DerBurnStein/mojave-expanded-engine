@@ -91,7 +91,7 @@ ground is generated (`engine/nvforever/src/world_lod.rs`):
 | `radius` | ground is generated within this many squares of 4 x 4 cells, 0 to 64, as `--lodgen-radius` | as many as `near_distance` reaches; 4 without that |
 | `resolution` | texels per square's side, a power of two from 16 to 4096, as `--lodgen-res` | 1024 |
 | `far_resolution` | the same for squares more than 4 away, whose mesh then has a vertex every 4 landscape steps (512 units) | `resolution`, and the mesh of the near squares |
-| `game_ground` | `false`: the game's own distant ground files are never drawn there, also not while a square is being generated; files a mod ships are | `true` |
+| `game_ground` | `false`: the game's own distant ground files are never drawn there, also not while a square is being generated; files a mod ships are. Object blocks and trees appear with the ground under them, not before it | `true` |
 
 The file lies beside the game's `lodsettings\<worldspace>.dlodsettings`, which the original
 game reads and which this one does not replace. It is read like any other file of the data (loose, or in a

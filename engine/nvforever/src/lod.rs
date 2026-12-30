@@ -678,6 +678,33 @@ impl GenState {
     }
 }
 
+/// The level-4 chunks whose ground is still being made while nothing is drawn in its place
+/// ([`LodState::awaited_ground`]): what stands on it waits too [design].
+#[derive(Default)]
+pub(crate) struct AwaitedGround {
+    chunks: HashSet<Grid>,
+    /// The terrain chunks' grid.
+    origin: Grid,
+}
+
+impl AwaitedGround {
+    /// The chunks of `pending` bakes that have no coarser ground `ready` to show meanwhile.
+    fn new(pending: &HashSet<Bake>, ready: impl Fn(&Grid) -> bool, origin: Grid) -> AwaitedGround {
+        AwaitedGround { chunks: pending.iter().map(|b| b.0).filter(|ch| !ready(ch)).collect(), origin }
+    }
+
+    /// Whether cell `c`'s ground is awaited.
+    pub(crate) fn under(&self, c: Grid) -> bool {
+        !self.chunks.is_empty() && self.chunks.contains(&chunk_bit(c, self.origin).0)
+    }
+
+    /// Whether the ground of any cell of the level-4 square `sq` is (object blocks may be on
+    /// another grid than the ground).
+    fn under_square(&self, sq: Grid) -> bool {
+        !self.chunks.is_empty() && (0..CELLS).any(|i| self.under(chunk_cell(sq, i)))
+    }
+}
+
 struct GenChunk {
     detail: Detail,
     heights: Vec<Option<Vec<f32>>>,
@@ -737,6 +764,15 @@ impl LodState {
     /// Generated chunks still baking (0 when generation is off).
     pub fn gen_pending(&self) -> usize {
         self.gen.as_ref().map_or(0, GenState::pending)
+    }
+
+    /// The ground still being made where the game's own is not drawn meanwhile
+    /// ([`LodState::with_game_ground`]); none anywhere else.
+    pub(crate) fn awaited_ground(&self) -> AwaitedGround {
+        match &self.gen {
+            Some(g) if !self.game_ground => AwaitedGround::new(&g.pending, |ch| g.ready.contains_key(ch), self.origin),
+            _ => AwaitedGround::default(),
+        }
     }
 
     /// Turn distant LOD on or off (off: its entities are removed now).
@@ -1189,6 +1225,7 @@ pub fn update_lod(
     let blocks_started = std::time::Instant::now();
     let mut blocks_this_frame = 0usize;
     let mut waiting = 0usize;
+    let awaited = lod.awaited_ground();
     for &sq in &squares {
         let (full_mask, present) = masks.get(&sq).copied().unwrap_or_default();
         let key = BlockKey { full: full_mask, present };
@@ -1211,6 +1248,11 @@ pub fn update_lod(
             }
             b => {
                 let had = b.is_some();
+                // Without its ground a new block would hang in the air.
+                if !had && awaited.under_square(sq) {
+                    waiting += 1;
+                    continue;
+                }
                 // The block's model is prepared on a worker thread: until it is, a changed
                 // block stays as it is and a new square stays empty (tried again next
                 // frame, as nothing marks it done). Loading it here took up to a second
@@ -1725,6 +1767,24 @@ mod tests {
 
     fn square(lo: Grid, hi: Grid) -> HashSet<Grid> {
         (lo.0..=hi.0).flat_map(|x| (lo.1..=hi.1).map(move |y| (x, y))).collect()
+    }
+
+    #[test]
+    fn what_stands_on_ground_still_being_made_waits_for_it() {
+        // (0, 0) is being made; (4, 0) shows its coarser ground until the finer is done.
+        let pending = HashSet::from([((0, 0), Detail::Fine), ((4, 0), Detail::Fine)]);
+        let a = AwaitedGround::new(&pending, |ch| *ch == (4, 0), (0, 0));
+        assert!(a.under((0, 0)) && a.under((3, 3)));
+        assert!(!a.under((4, 0)) && !a.under((-1, 0)) && !a.under((0, 4)));
+        assert!(a.under_square((0, 0)) && !a.under_square((4, 0)));
+        // Blocks on a grid of their own wait for every chunk below them.
+        assert!(a.under_square((-2, -2)) && a.under_square((2, 2)) && !a.under_square((4, 2)));
+        // A bake that is done, failed or was left out is pending no more: nothing waits on.
+        let done = AwaitedGround::new(&HashSet::new(), |_| false, (0, 0));
+        assert!(!done.under((0, 0)) && !done.under_square((0, 0)));
+        // The chunks' own grid.
+        let shifted = AwaitedGround::new(&HashSet::from([((-2, 1), Detail::Far)]), |_| false, (-2, 1));
+        assert!(shifted.under((1, 4)) && !shifted.under((2, 4)) && !shifted.under((1, 0)));
     }
 
     #[test]

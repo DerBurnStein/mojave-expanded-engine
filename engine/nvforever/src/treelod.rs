@@ -277,6 +277,7 @@ pub fn update_distant_trees(
 ) {
     let (flag, far) = (lod.settings.trees, lod.settings.far);
     let dist = reach(flag, far, distances.map_or_else(|| start_part(flag, far), |d| d.trees));
+    let awaited = lod.awaited_ground();
     let lod = &mut *lod;
     let trees = &mut lod.trees;
     if !lod.enabled || dist <= 0.0 || drawn.streamer.interior.is_some() {
@@ -342,7 +343,8 @@ pub fn update_distant_trees(
             trees.cells.entry(g).or_insert_with(|| Arc::new(trees_of(world.lo, world.schema, world.index, &cell_refs(&world, g))));
         }
         if trees.cells.contains_key(&g) {
-            if missing.len() < per_frame {
+            // Without its ground a tree would hang in the air (lod.rs `AwaitedGround`).
+            if missing.len() < per_frame && !awaited.under(g) {
                 missing.push(g);
             }
         } else if on_read_threads {
