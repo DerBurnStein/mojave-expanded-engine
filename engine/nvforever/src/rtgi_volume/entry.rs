@@ -148,6 +148,8 @@ pub(crate) fn add(app: &mut App) {
     if super::made::wanted() {
         return warn!("rtgi entry: not with NVF_PLAY_DEBUG_RTGI_MADE, which asks for a volume of its own; the stock light");
     }
+    // A reference's skin baked in its stored pose is in no file: kept where the capture can copy it.
+    nvf_assets::model::keep_posed();
     // Under Physical lighting the bounce's gain and floor, fixed and said at the start (the look's).
     if super::light_source() == nvf_rtgi::Source::Physical {
         super::physical_look();

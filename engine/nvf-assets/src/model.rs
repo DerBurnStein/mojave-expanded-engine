@@ -42,7 +42,7 @@ pub use fnv_world::alt_textures::AltTexture;
 mod attachment;
 pub mod geometry;
 mod posed_skin;
-pub use posed_skin::ShapeSkin;
+pub use posed_skin::{keep_posed, ShapeSkin};
 pub use attachment::ModelObject;
 
 #[derive(Debug, Clone)]
