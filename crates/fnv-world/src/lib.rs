@@ -16,6 +16,7 @@
 //! - [`grass`]: grass types and the plants generated on a landscape's textures
 //! - [`lighting`]: interior cell lighting and light sources
 //! - [`loadscreen`]: loading screens and the places they belong to
+//! - [`river_flow`]: which way a worldspace's rivers flow, from a mod's file
 //! - [`sky`]: climate, weather and water records; time-of-day colours, sun and fog
 //! - [`transform`]: reference rotation convention
 //!
@@ -39,6 +40,7 @@ pub mod loadscreen;
 pub mod placed;
 pub mod radio;
 pub mod reach;
+pub mod river_flow;
 pub mod sky;
 pub mod transform;
 pub mod xrgd;
@@ -47,6 +49,7 @@ pub use bos::{BosLoadReport, BosTable};
 pub use index::{Cell, RefEntry, WorldIndex, Worldspace};
 pub use land::Land;
 pub use placed::{BaseObject, Placement};
+pub use river_flow::RiverFlow;
 
 /// Exterior cell edge length in world units [documented: UESP; observed: every exterior
 /// reference lies within 4096 units of its cell's grid square, see world.md].

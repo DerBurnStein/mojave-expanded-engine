@@ -1023,6 +1023,31 @@ stretches cross.
 water type's wind, bounded so its crests travel downstream. Actor ripples keep their
 world position. The current changes surface appearance only.
 
+**Rivers a mod ships** [design]. The table knows the game's own map. A mod that moves a
+river, or adds one, ships `nvforever\river-flow\<worldspace editor ID>.json` (loose or in
+its archive, read like any other file of `Data`):
+
+```json
+{
+  "reaches": [
+    { "x": [17, 19], "y": [2, 6], "height": -2300, "toward": "S" },
+    { "x": [17, 20], "y": [0, 1], "height": -2300, "toward": "SW" }
+  ]
+}
+```
+
+- `x`, `y`: the first and the last exterior cell of a rectangle, both included, west to
+  east and south to north.
+- `height`: the height of the water's surface in game units. Water more than 1 unit
+  higher or lower does not flow.
+- `toward`: where the water flows to: N, NE, E, SE, S, SW, W or NW.
+
+The first reach that holds a cell wins, and the speed is the table's. The file replaces
+the table for its worldspace, so an empty list makes all its water still. At most 16,384
+reaches. A file with an error is named in the log and counts as no file; without a file
+nothing changes. The reader is `crates/fnv-world/src/river_flow.rs`, asked once for each
+worldspace (`river_flow.rs`, `Rivers`).
+
 [observed, 2026-11-18, the first pattern (two noise octaves) and a current of 40 units a
 second; not repeated since] Fixed-camera captures show the light pattern on the Goodsprings
 Source trough floor and the Boulder Beach bed above and below water at noon. At midnight

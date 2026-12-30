@@ -58,7 +58,7 @@
 
 use crate::lod::LodState;
 use crate::reflection::{Reflection, WATER_LAYER};
-use crate::river_flow::{surface_flow, FlowDirection};
+use crate::river_flow::{FlowDirection, Rivers};
 use crate::ripples::Ripples;
 use crate::sky::SkyState;
 use crate::world::{Streamer, WorldData, WorldRoot};
@@ -296,6 +296,7 @@ pub fn lamps_kept(sum: Vec3, lost: Vec3) -> Vec3 {
 #[derive(Resource, Default)]
 pub struct WaterCache {
     materials: HashMap<(u32, bool, bool, FlowDirection), Handle<WaterMaterial>>,
+    rivers: Rivers,
     plane: Option<Handle<Mesh>>,
     /// The water-pixel counter ([`WaterMaterial::seen`]), made with the first material.
     seen: Option<Handle<ShaderBuffer>>,
@@ -533,7 +534,8 @@ pub fn water_material(world: &WorldData, wid: u32, reflects: bool, placed: bool,
     let wid = water.remaps.as_ref().map_or(wid, |r| r.resolve(wid));
     // A worldspace missing from the index (not expected) flows as one without a name.
     let direction = exterior_position.map_or(FlowDirection::STILL, |pos| {
-        surface_flow(world.index.worldspaces.get(&world.world).and_then(|ws| ws.edid.as_deref()), pos.truncate(), pos.z)
+        let name = world.index.worldspaces.get(&world.world).and_then(|ws| ws.edid.as_deref());
+        water.cache.rivers.flow(world.world, name, pos, |path| models.data.read(path))
     });
     let key = (wid, reflects, placed, direction);
     if let Some(m) = water.cache.materials.get(&key) {
