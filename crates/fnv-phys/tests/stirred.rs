@@ -66,9 +66,9 @@ fn walking_the_list_sees_what_walking_all_sees() {
     let mut quiet = 0;
     for step in 0..1_200u32 {
         match step {
-            300 => drop(w.lift_ref(FIRST + 10, 50.0)),
+            300 => assert_eq!(w.lift_ref(FIRST + 10, 50.0), 1),
             // Struck from the side, so that it runs into sleepers.
-            420 => drop(w.push_ref(FIRST + 24, place(24), [4_000.0, 0.0, 0.0], 400.0)),
+            420 => assert!(w.push_ref(FIRST + 24, place(24), [4_000.0, 0.0, 0.0], 400.0).is_some()),
             // One taken out awake, one put in its place under a new number.
             430 => {
                 w.lift_ref(FIRST + 30, 80.0);

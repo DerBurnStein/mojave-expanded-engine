@@ -202,7 +202,9 @@ fn only_what_moves() {
         let (mut all, mut list, mut step, mut named) = (Vec::new(), Vec::new(), Vec::new(), 0);
         for i in 0..120 {
             if i % 20 == 0 {
-                (0..10).for_each(|k| drop(w.lift_ref(ids[k * n / 10], 5.0)));
+                for k in 0..10 {
+                    w.lift_ref(ids[k * n / 10], 5.0);
+                }
             }
             let t = Instant::now();
             w.step();
