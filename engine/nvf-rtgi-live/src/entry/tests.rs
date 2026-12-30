@@ -237,6 +237,85 @@ fn the_extra_candidate_is_refused_before_its_wave() {
     assert_eq!((over.asked, over.lit), (POINTS, 0));
 }
 
+/// The places asked for on each grid, by its spacing.
+#[derive(Default)]
+struct Grids(Vec<(f32, usize)>);
+
+impl Waves for Grids {
+    fn reach(&mut self, room: &mut EntryRoom<'_>, _: &[Place], points: &[V3]) -> Result<Vec<[u32; 2]>, Failed> {
+        let spacing = room.config.gather.spacing;
+        if self.0.last().is_none_or(|(s, _)| *s != spacing) {
+            self.0.push((spacing, 0));
+        }
+        let asked = &mut self.0.last_mut().unwrap().1;
+        *asked += points.len();
+        assert!(*asked <= POINTS, "an over-limit wave on the grid of {spacing}");
+        Ok(vec![[1, 0]; points.len()])
+    }
+
+    fn moments(&mut self, _: &mut EntryRoom<'_>, points: &[V3]) -> Result<Vec<Moments>, Failed> {
+        Ok(vec![Moments::default(); points.len()])
+    }
+}
+
+/// A room of too many points is refused as ever where a wider grid is not asked for; asked for, it is entered on the
+/// first that holds it, its points and its reads' offset that grid's.
+#[test]
+fn a_room_of_too_many_points_is_entered_on_a_wider_grid() {
+    let world = scene(&[([0; 3], [159, 45, 40])]);
+    let go = |wider, waves: &mut Grids| enter(&world, &LightState::default(), &Seeds::at(vec![V3::ZERO]), &EntryConfig { wider, ..config() }, waves, &Budget::default(), &|| false);
+    let limit = Refusal::solver("reach", Failed::Unavailable(Reason::TooManyPoints { limit: POINTS }));
+    assert_eq!(go(false, &mut Grids::default()).unwrap_err(), limit);
+    let mut waves = Grids::default();
+    let entry = go(true, &mut waves).unwrap();
+    assert_eq!(entry.finer, [(1.0, limit.clone()), (1.5, limit)]);
+    assert_eq!(waves.0.iter().map(|g| g.0).collect::<Vec<_>>(), [1.0, 1.5, 2.0]);
+    let v = &entry.volume;
+    assert_eq!((v.spacing, v.offset, v.dimensions, v.low, v.origin), (2.0, 0.6, [80, 23, 21], [0; 3], [0.0; 3]));
+    assert_eq!((entry.reached.reached.len(), entry.reached.spacing, waves.0[2].1), (80 * 23 * 21, 2.0, 80 * 23 * 21));
+}
+
+/// Too large an atlas asks for a wider grid too; where none of them holds the room, the last one's reason is told.
+#[test]
+fn an_atlas_too_large_asks_for_a_wider_grid() {
+    let go = |side: i32| {
+        let world = scene(&[([0; 3], [0; 3]), ([side; 3], [side; 3])]);
+        let budget = Budget::default();
+        let done = enter(&world, &LightState::default(), &Seeds::at(vec![V3::ZERO, V3([side as f32; 3])]), &EntryConfig { wider: true, ..config() }, &mut Grids::default(), &budget, &|| false);
+        (done.map(|e| (e.volume.spacing, e.finer.len(), e.reached.reached.len())), budget.usage().held)
+    };
+    assert_eq!(go(180), (Ok((2.0, 2, 2)), 0));
+    let (refused, held) = go(600);
+    assert!(matches!(refused, Err(Refusal { stage: "pack", reason: Cause::Solver(Failed::Unavailable(Reason::TooManyBytes { limit: ATLAS_BYTES, .. })) })), "{refused:?}");
+    assert_eq!(held, 0);
+}
+
+/// A room its own grid holds is the same to the bit, asked for or not; and nothing else asks for a wider grid.
+#[test]
+fn a_room_that_fits_keeps_its_grid() {
+    let world = scene(&[([0; 3], [4, 2, 2])]);
+    let light = LightState { lamps: vec![nvf_rtgi::Lamp { position: V3::new(1.0, 1.0, 1.0), range: 8.0, display: V3([0.8; 3]), cone: None }], ..Default::default() };
+    let go = |wider, seeds| enter(&world, &light, &seeds, &EntryConfig { wider, ..config() }, &mut CpuWaves::default(), &Budget::default(), &|| false);
+    let (a, b) = (go(false, Seeds::at(vec![V3::ZERO])).unwrap(), go(true, Seeds::at(vec![V3::ZERO])).unwrap());
+    assert_eq!((&a.volume.rgba16f_le, a.volume.spacing, a.volume.offset), (&b.volume.rgba16f_le, b.volume.spacing, b.volume.offset));
+    assert!(a.finer.is_empty() && b.finer.is_empty());
+    let outside = || Seeds::at(vec![V3::new(500.0, 0.0, 0.0)]);
+    assert_eq!(go(true, outside()).unwrap_err(), go(false, outside()).unwrap_err());
+}
+
+/// On a wider grid the fit reads with that grid's offset, whatever the fit that was asked for says.
+#[test]
+fn the_fit_reads_with_the_wider_grids_offset() {
+    let world = scene(&[([0; 3], [0; 3]), ([180; 3], [180; 3])]);
+    let light = LightState { ambient: V3([0.2; 3]), lamps: vec![nvf_rtgi::Lamp { position: V3::ZERO, range: 8.0, display: V3([0.8; 3]), cone: None }], ..Default::default() };
+    let seeds = Seeds::at(vec![V3::ZERO, V3([180.0; 3])]);
+    let asked = FitConfig { emission: 0.375, offset: 0.3, groups: 8, ..Default::default() };
+    let cfg = EntryConfig { wider: true, fit: Some(asked), ..config() };
+    let (entry, fitted) = enter_and_fit(&world, &light, &seeds, &cfg, &mut CpuWaves::default(), &Budget::default(), &|| false).unwrap();
+    assert_eq!((entry.volume.spacing, entry.volume.offset), (2.0, 0.6));
+    assert_eq!(fitted, fit(&world, &light, &entry.volume, &seeds, &FitConfig { offset: 0.6, ..asked }, &|| false).unwrap());
+}
+
 #[test]
 fn wrong_lengths_are_internal_and_expired_work_never_starts() {
     let world = scene(&[([0; 3], [2; 3])]);

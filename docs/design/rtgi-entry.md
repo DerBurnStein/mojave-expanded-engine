@@ -284,7 +284,8 @@ on the machine Doc Mitchell's house ran out of it in two runs and the Prospector
 
 Each is the stock light for the whole visit and one line with its reason: stage one; the capture's
 limits; the room (a file, a texture an alpha test needs, its limits); the scene; the entry's stage
-two (the points past 65,536, the budget, a table, the atlas past 32 MiB, a device error); the fit
+two (the points past 65,536, the budget, a table, the atlas past 32 MiB, a device error; the first and
+the fourth not at once with `NVF_RT_LARGE_ROOMS=1`, "Large rooms" in rtgi-solver.md); the fit
 saying stock; the volume's texture (a side past the device's `max_texture_dimension_3d` or its bytes
 past 32 MiB, asked on the worker against the device's limits before it is made, as the bind's
 admission asks them, or an error its making and filling left in their error scope); the render

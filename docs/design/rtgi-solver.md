@@ -486,6 +486,18 @@ bounded dispatches. One 64-byte row per place comes back in a single read. `Solv
 packs the four slabs under a 32 MiB limit. `enter_and_fit` fits that volume over the full sphere
 with the entry light, emission and offset. The caller receives the CPU atlas and the fit together.
 
+**Large rooms** [design]. A room past the candidates' limit or the atlas's is refused, unless `EntryConfig::wider` is
+set (the engine: `NVF_RT_LARGE_ROOMS=1`, off by default). Then the flood runs again with the points 1.5, 2 and 3 times
+as far apart (`WIDER`: 96, 128 and 192 units), and the first grid that holds the room is the volume's; the structures
+are built once. Three times the spacing holds 27 times the air. The lookup's offset grows with the spacing, so that
+beside a wall the same share of the points about a surface counts as on the asked grid (at the least 0.375). Nothing
+else knows of it: the volume carries its spacing and offset, and the kernels, the live rounds and the surfaces' read
+take them from there. A room that its own grid holds never comes here and is the same to the bit. What a wider grid
+loses: light that changes within its spacing, and air narrower than it, where no point may be reached and the stock
+light stays. Each grid that is refused costs its flood first, up to 65,536 candidates; the engine logs the grids
+refused, the seeds that see no point and the time the reach took in all. Several blocks at the full spacing were not
+chosen: the texture, its read, the live rounds and the budget would all have to know of blocks.
+
 The worker checks cancellation and an absolute deadline between submits and while waiting for maps.
 A renderer can poll the device externally. The headless check uses short timed polls. The shared
 budget defaults to 512 MiB, estimates structure and scratch sizes, and keeps submitted resources

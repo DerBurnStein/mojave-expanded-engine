@@ -877,6 +877,7 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     let (gpu, [reach, moments]) = Progress::stage(progress, "kernels", || link.wait_for_kernels(deadline, cancel))?;
     let mut config = EntryConfig::new(deadline);
     config.further = crate::rt_settings::further_bounces();
+    config.wider = crate::rt_settings::large_rooms();
     config.gather.threads = threads;
     config.gather.emission_gain = crate::dev_aids::rtgi_emission_gain();
     // Look development: allow sheltered surfaces to lose more of the cell ambient
@@ -932,6 +933,14 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     // source's; its fit makes no constants (nvf_rtgi `PHYSICAL_FITTED`) and refuses only for no receivers or no bounce.
     if light.source == nvf_rtgi::Source::Physical {
         info!("rtgi entry: {:08X} visit {}: solved in physical mode: lamps and directional lit as the physical light loop draws them, no ambient, no display fit", here.cell, here.travels);
+    }
+    if !entered.finer.is_empty() {
+        let refused: Vec<String> = entered.finer.iter().map(|(spacing, why)| format!("{spacing} ({why})")).collect();
+        let (c, reach) = (entered.volume.coverage, entered.timings.reach.as_secs_f64() * 1e3);
+        info!(
+            "rtgi entry: {:08X} visit {}: a large room, its points {} units apart, not {}: {} of {} seeds see none, {} parts, the reach {reach:.1} ms in all",
+            here.cell, here.travels, entered.volume.spacing, refused.join(", nor "), c.failed, c.seeds, c.parts
+        );
     }
     if config.further > 0 {
         let more = &entered.further;

@@ -13,6 +13,9 @@ pub use gpu::WgpuWaves;
 
 const POINTS: usize = 65_536;
 const ATLAS_BYTES: u64 = 32 << 20;
+/// How many times wider than asked the grid is made, one after the other, where a room takes more points or a larger
+/// atlas than there may be ([`EntryConfig::wider`]) [design]: 96, 128 and 192 units from 64, so up to 27 times the air.
+pub const WIDER: [f32; 3] = [1.5, 2.0, 3.0];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cause {
@@ -66,13 +69,16 @@ pub struct EntryConfig {
     /// Bounces after the first ([design]), at the most: so many moments waves more, each fed the volume of the one
     /// before ([`Waves::again`]). 0 by default: the one bounce, by the waves and to the bits it always had.
     pub further: u32,
+    /// Whether a room too large for its grid is tried again on a wider one ([`WIDER`], [design]) in place of being
+    /// refused. False by default; a room whose own grid fits is the same to the bit either way.
+    pub wider: bool,
 }
 
 impl EntryConfig {
     pub fn new(deadline: Instant) -> Self {
         let mut gather = GatherConfig::default();
         gather.limits.points = POINTS;
-        Self { gather, offset: SolveConfig::default().offset, deadline, fit: None, further: 0 }
+        Self { gather, offset: SolveConfig::default().offset, deadline, fit: None, further: 0, wider: false }
     }
 
     /// The live flood counts all distinct candidates, including rejected ones.
@@ -80,6 +86,18 @@ impl EntryConfig {
         let mut gather = self.gather;
         gather.limits.points = POINTS;
         SolveConfig { gather, offset: self.offset, atlas_bytes: ATLAS_BYTES, census: false }
+    }
+
+    /// [`EntryConfig::solve`], and after it the wider grids there may be in its place. A read's offset off a surface
+    /// goes with the spacing: past a wall as many of the points about it count as on the grid asked for.
+    fn grids(&self) -> Vec<SolveConfig> {
+        let own = self.solve();
+        let wider = WIDER.iter().filter(|_| self.wider).map(|times| SolveConfig {
+            gather: GatherConfig { spacing: own.gather.spacing * times, ..own.gather },
+            offset: own.offset * times,
+            ..own
+        });
+        std::iter::once(own).chain(wider).collect()
     }
 }
 
@@ -94,6 +112,8 @@ pub struct EntryRoom<'a> {
     until: Until<'a>,
     refusal: Option<Refusal>,
     invalid_moment_points: usize,
+    /// The grids refused before the one in `config`: their spacings and why.
+    finer: Vec<(f32, Refusal)>,
 }
 
 impl EntryRoom<'_> {
@@ -288,6 +308,8 @@ pub struct Entered {
     /// GPU moments rows whose counters classify an already reached place as invalid.
     pub invalid_moment_points: usize,
     pub further: Further,
+    /// The grids refused as too large before the volume's own ([`EntryConfig::wider`]): their spacings and why.
+    pub finer: Vec<(f32, Refusal)>,
     /// Estimated peak admitted during this visit, including work still retiring from an earlier visit.
     pub peak_bytes: u64,
     /// The atlas's allowance. Keep it with the volume when handing it to the uploader.
@@ -339,17 +361,42 @@ fn bounce_on(room: &mut EntryRoom<'_>, waves: &mut impl Waves, points: &[V3], re
 /// What [`run`] leaves: the places, their light, the atlas's allowance and the bounces after the first.
 type Solved = (ReachedBy, SolvedVolume, Reservation, Further);
 
-fn run(room: &mut EntryRoom<'_>, seeds: &Seeds, waves: &mut impl Waves, further: u32, timings: &mut Timings) -> Result<Solved, Refusal> {
-    let start = Instant::now();
+/// The places the seeds reach on the room's grid, and the bytes their atlas takes.
+fn flooded(room: &mut EntryRoom<'_>, seeds: &Seeds, waves: &mut impl Waves) -> Result<(ReachedBy, u64), Refusal> {
     let (scene, config, stop) = (room.scene, room.config, room.stop);
     room.budget.set_stage("reach");
     let by = reach_by(scene, &seeds.points, &config.gather, &mut |places, points| waves.reach(room, places, points), stop);
     let reached = room.result("reach", by)?;
+    room.budget.set_stage("pack");
+    let bytes = reached.atlas_bytes(config.atlas_bytes).map_err(|e| Refusal::solver("pack", e))?;
+    Ok((reached, bytes))
+}
+
+/// Whether a wider grid may do where this one was refused: it had too many points, or too large an atlas.
+fn too_fine(why: &Refusal) -> bool {
+    matches!(why.reason, Cause::Solver(Failed::Unavailable(Reason::TooManyPoints { .. } | Reason::TooManyBytes { .. } | Reason::TooLarge { .. })))
+}
+
+/// `wider`: the grids to try, in this order, where the room's own is too fine for it.
+fn run<'a>(room: &mut EntryRoom<'a>, seeds: &Seeds, waves: &mut impl Waves, wider: &'a [SolveConfig], further: u32, timings: &mut Timings) -> Result<Solved, Refusal> {
+    let start = Instant::now();
+    let mut wider = wider.iter();
+    let (reached, bytes) = loop {
+        match flooded(room, seeds, waves) {
+            Ok(done) => break done,
+            Err(why) => match wider.next().filter(|_| too_fine(&why)) {
+                Some(next) => {
+                    room.finer.push((room.config.gather.spacing, why));
+                    room.config = next;
+                }
+                None => return Err(why),
+            },
+        }
+    };
+    let config = room.config;
     timings.reach = start.elapsed();
 
     let start = Instant::now();
-    room.budget.set_stage("pack");
-    let bytes = reached.atlas_bytes(config.atlas_bytes).map_err(|e| Refusal::solver("pack", e))?;
     let atlas = room.budget.reserve("atlas", bytes)?;
     room.until.check("pack")?;
     timings.pack = start.elapsed();
@@ -382,20 +429,21 @@ fn run(room: &mut EntryRoom<'_>, seeds: &Seeds, waves: &mut impl Waves, further:
 pub fn enter(scene: &PreparedScene, light: &LightState, seeds: &Seeds, cfg: &EntryConfig, waves: &mut impl Waves, budget: &Budget, cancel: Cancel) -> Result<Entered, Refusal> {
     let until = Until { deadline: cfg.deadline, cancel, poll: Poll::External };
     until.check("prepare")?;
-    let config = cfg.solve();
+    let grids = cfg.grids();
+    let config = &grids[0];
     if !(1..=nvf_rtgi::MOST_RAYS).contains(&config.gather.rays) {
         return Err(Refusal::solver("prepare", Failed::Unavailable(Reason::Input("rays"))));
     }
     let mut budget = budget.visit();
     budget.set_stage("prepare");
     let stop = || cancel() || Instant::now() >= cfg.deadline;
-    let mut room = EntryRoom { scene, light, config: &config, budget, stop: &stop, until, refusal: None, invalid_moment_points: 0 };
+    let mut room = EntryRoom { scene, light, config, budget, stop: &stop, until, refusal: None, invalid_moment_points: 0, finer: Vec::new() };
     let start = Instant::now();
     let mut timings = Timings::default();
     let answer = waves.prepare(&room).and_then(|()| {
         room.until.check("prepare")?;
         timings.prepare = start.elapsed();
-        run(&mut room, seeds, waves, cfg.further, &mut timings)
+        run(&mut room, seeds, waves, &grids[1..], cfg.further, &mut timings)
     }).and_then(|done| until.check("pack").map(|()| done));
     let kept = match &answer {
         Ok((reached, volume, ..)) => waves.keep(reached, volume),
@@ -412,7 +460,7 @@ pub fn enter(scene: &PreparedScene, light: &LightState, seeds: &Seeds, cfg: &Ent
         }
         return Err(why);
     }
-    Ok(Entered { reached, volume, timings, invalid_moment_points: room.invalid_moment_points, further, peak_bytes: room.budget.peak(), atlas_reservation, kept })
+    Ok(Entered { reached, volume, timings, invalid_moment_points: room.invalid_moment_points, further, finer: std::mem::take(&mut room.finer), peak_bytes: room.budget.peak(), atlas_reservation, kept })
 }
 
 /// Fit once over the full sphere, using the emission and offset of the gathered volume.
@@ -421,7 +469,11 @@ pub fn enter_and_fit(scene: &PreparedScene, light: &LightState, seeds: &Seeds, c
     let start = Instant::now();
     let until = Until { deadline: cfg.deadline, cancel, poll: Poll::External };
     let fitted = until.check("fit").and_then(|()| {
-        let config = cfg.fit.unwrap_or_else(|| FitConfig { emission: entered.volume.emission, offset: entered.volume.offset, threads: cfg.gather.threads, ..FitConfig::default() });
+        let mut config = cfg.fit.unwrap_or_else(|| FitConfig { emission: entered.volume.emission, offset: entered.volume.offset, threads: cfg.gather.threads, ..FitConfig::default() });
+        if !entered.finer.is_empty() {
+            // On a wider grid the reads' offset is the volume's, not the one asked for with the finer.
+            config.offset = entered.volume.offset;
+        }
         let answer = fit(scene, light, &entered.volume, seeds, &config, &|| cancel() || Instant::now() >= cfg.deadline);
         until.check("fit")?;
         answer.map_err(|e| Refusal::solver("fit", e))

@@ -453,6 +453,17 @@ pub(crate) fn outdoor_physical() -> bool {
     *ON.get_or_init(|| std::env::var(OUTDOOR_PHYSICAL).is_ok_and(|v| v.trim() == "1"))
 }
 
+/// `1` when the game starts: a room of more points than there may be (a large cave), or whose
+/// texture would be too large, is solved on a wider grid (nvf_rtgi_live `EntryConfig::wider`)
+/// where it is refused, and lit by the stock light, without; every other room is the same to the
+/// bit, in every build [design; off unless set, a settings row is to come].
+pub(crate) const LARGE_ROOMS: &str = "NVF_RT_LARGE_ROOMS";
+
+pub(crate) fn large_rooms() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var(LARGE_ROOMS).is_ok_and(|v| v.trim() == "1"))
+}
+
 /// How many bounces a room's light makes after its first, from when the game starts, in every build
 /// [design; none unless set, a settings row is to come]: the entry solves the room so many times
 /// more, each time with what the volume before says of the light around every surface, and live
