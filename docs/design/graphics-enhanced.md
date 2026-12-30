@@ -6785,6 +6785,18 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   fades into its pixels instead of flickering [checked: nvf-shader-tests `eye_glint.rs`].
   It costs one more read of the sky's cube and of the volume in the pixels of the spot
   alone. Under the display-value sum there is none.
+- **Fine relief of skin** (`NVF_SKIN_RELIEF=1`, read at the start; off by default, its look is
+  not settled) [design]: the value noise the skin has for pores tilts its normal by about a
+  hundredth of a degree on a face, which nobody sees [checked: nvf-shader-tests
+  `skin_relief.rs`]. In its place skin_relief.wesl makes a relief of its own, by rule and in
+  millimetres: fine lines that cross in two directions, pores on the nose and the inner cheek,
+  creases across the forehead, out from the eyes and down the lips, deeper on an old face, and
+  an uneven shine. The normal tilts by some degrees seen from close, and the mean of the
+  surface, its colour and its roughness stay. Each part fades out as its cells come near two
+  *drawn* pixels, so there is nothing for an upscaler to flicker with, and little is left on a
+  face more than about a metre away at 1706 x 960. Which skin it is goes by the name of the
+  colour picture (`skin_relief.rs` `skin_kind`); a ghoul's and a child's have none. No picture,
+  no binding: arithmetic in the pixels of near skin alone.
 - **Hair**: a strand BSDF (sss.wesl `NVF_HAIR`): the R and TRT lobes [documented:
   Marschner et al. 2003, "Light Scattering from Human Hair Fibers"] in the closed forms
   of Karis 2016 [documented: "Physically Based Hair Shading in Unreal", SIGGRAPH course
@@ -6851,6 +6863,8 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 | `NVF_GLINT_UP`, `NVF_GLINT_SIDE`, `NVF_GLINT_HALF`, `NVF_GLINT_SOFT` (sss.wesl) | 0.40, 0.26, (0.14, 0.19), 0.14, tangents | [design] the opening's place from the viewer, its half-widths and its soft edge |
 | `NVF_GLINT_SHARE` | 0.22 | [design] at most 0.16 of the light comes back: more than from a dark iris, less than from the white |
 | `NVF_GLINT_F0`, `NVF_GLINT_BALL` | 0.025, 0.84 units | [hypothesis] the textbook cornea index 1.376; an eyeball's radius of 12 mm |
+| `SKIN_LINES_…`, `SKIN_CREASE_…`, `SKIN_PORE` (skin_relief.wesl) | 0.040 to 0.144 mm | [hypothesis] furrows and pores of real skin are some hundredths to a tenth of a millimetre deep |
+| cells across the head texture | 430, 200, 125 (lines), 310 (pores) | [design] 1 to 3 mm on a face about 400 mm to the unit [observed: `headhuman.nif`]; a body's skin three times as many |
 | `EYE_LID_V`, `EYE_LID_CLEAR_V`, `EYE_LID_DARKEN` | 0.30, 0.64, 0.45 | [design] darkest at the lower edge of the lid band the eye textures paint (clear by 0.50 before 2026-11-26) |
 | `EYE_LOWER_LID_V`, `EYE_LOWER_LID_DARKEN`; socket tint | 0.72 to 0.88, 0.25; socket^(0.65, 0.92, 1.10) | [hypothesis] |
 | `EYE_CORNER_U`, `EYE_CORNER_DEEP_U`, `EYE_CORNER_DARKEN` | 0.20, 0.36, 0.30 | [design] |

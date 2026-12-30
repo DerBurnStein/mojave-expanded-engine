@@ -86,6 +86,7 @@ import bevy_pbr::{
 @if(NVF_SURFACE_WEATHER && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::{wet_ground, wet_clothing};
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint_from_derivatives, terrain_pbr_standard};
 @if(NVF_TERRAIN_MACRO && !PREPASS_PIPELINE) import nvf_assets::terrain_macro::terrain_macro_apply;
+@if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::skin_relief::skin_relief;
 
 @if(PREPASS_PIPELINE) import bevy_pbr::{
     prepass::io::{VertexOutput, FragmentOutput},
@@ -1226,6 +1227,9 @@ fn nif_fragment(
     @if(NVF_SKIN_SSS && !PREPASS_PIPELINE && VERTEX_UVS_B) let SKIN_CURVATURE_MIN = 0.10;
     @if(NVF_SKIN_SSS && !PREPASS_PIPELINE && VERTEX_UVS_B) pbr_input.material.thickness = clamp(in.uv_b.x * SKIN_CURVATURE_SCALE, SKIN_CURVATURE_MIN, 0.45);
     @if(NVF_SKIN_SSS && !PREPASS_PIPELINE && !VERTEX_UVS_B) pbr_input.material.thickness = clamp(0.15 + 0.02 * skin_curv_raw, 0.15, 0.18);
+    // The fine relief's factor on the skin's colour (skin_relief.wesl), laid on it once the
+    // face's tint is.
+    @if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) var skin_relief_tint = 1.0;
     // Skin's specular (nvforever sss.wesl `nvf_skin_sebum_specular`, which reads the oil back
     // from the roughness): a dielectric of F0 0.028 everywhere, IOR about 1.4 [documented:
     // Donner & Jensen 2006, "A Spectral BSSRDF for Shading Human Skin"]; Bevy's F0 is
@@ -1274,7 +1278,25 @@ fn nif_fragment(
         let skin_f0_base = 0.028 * (1.0 - skin_w_oil);
         pbr_input.material.reflectance = vec3(sqrt(skin_f0_base / 0.16));
         var skin_roughness = mix(0.66, 0.52, skin_oil);
-        @if(VERTEX_UVS_A) {
+        // The fine relief (skin_relief.wesl): its heights are millimetres, 14.3 to a game unit
+        // (sss_screen.wesl `MM_PER_UNIT`), and its slope goes from the texture's coordinates to
+        // the surface as micro_uv_bump's does. The pixel is a drawn one, the wider way.
+        @if(NVF_SKIN_RELIEF && VERTEX_UVS_A) {
+            let relief = skin_relief(in.uv, max(length(detail_duv_dx), length(detail_duv_dy)), surface.terrain.z);
+            let relief_r1 = cross(detail_dp_dy, pbr_input.N);
+            let relief_r2 = cross(pbr_input.N, detail_dp_dx);
+            let relief_det = dot(detail_dp_dx, relief_r1);
+            if abs(relief_det) >= 1e-12 {
+                let relief_u = (relief_r1 * detail_duv_dx.x + relief_r2 * detail_duv_dy.x) / relief_det;
+                let relief_v = (relief_r1 * detail_duv_dx.y + relief_r2 * detail_duv_dy.y) / relief_det;
+                let relief_tilt = (relief_u * relief.slope.x + relief_v * relief.slope.y) / 14.3;
+                // No steeper than 45 degrees, however a triangle's texture is squeezed.
+                pbr_input.N = normalize(pbr_input.N - relief_tilt / max(1.0, length(relief_tilt)));
+            }
+            skin_roughness = clamp(skin_roughness + relief.roughness, 0.35, 0.85);
+            skin_relief_tint = relief.tint;
+        }
+        @if(!NVF_SKIN_RELIEF && VERTEX_UVS_A) {
             let skin_detail_fade = 1.0 - smoothstep(0.0007, 0.0038, detail_uv_fw);
             let skin_bump = micro_uv_bump(in.uv, 420.0, detail_dp_dx, detail_dp_dy, detail_duv_dx, detail_duv_dy, pbr_input.N);
             pbr_input.N = normalize(pbr_input.N + skin_bump.xyz * (select(0.012, 0.045, skin_is_body) * skin_detail_fade));
@@ -1506,6 +1528,7 @@ fn nif_fragment(
         let tinted = facegen_tint(texel, facegen_offset_at(in.instance_index, uv));
         pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb + factor * (tinted - texel), pbr_input.material.base_color.a);
     }
+    @if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * skin_relief_tint, pbr_input.material.base_color.a);
     // Procedural dermal vascularity & chromophore variation on body skin (breaking up flat
     // neck/torso/limb peaches without altering calibrated head textures).
     @if(NVF_SKIN_SSS && VERTEX_UVS_A && !PREPASS_PIPELINE) {

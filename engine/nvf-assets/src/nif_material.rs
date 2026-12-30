@@ -676,6 +676,16 @@ fn eye_glint_def(on: bool, scattering: &[&str]) -> &'static [&'static str] {
     }
 }
 
+/// The def of the skin's fine relief (`on`: the run's [`crate::skin_relief::enabled`]), only
+/// beside the skin's own def in `scattering` ([`scattering_def`]).
+fn skin_relief_def(on: bool, scattering: &[&str]) -> &'static [&'static str] {
+    if on && scattering.contains(&"NVF_SKIN_SSS") {
+        &[crate::skin_relief::SKIN_RELIEF_DEF]
+    } else {
+        &[]
+    }
+}
+
 /// Select wet ground independently after the material has chosen its bounce path.
 pub fn surface_weather_opt_in(descriptor: &mut RenderPipelineDescriptor) {
     surface_weather_def(descriptor, SURFACE_WEATHER_REFUSED.load(std::sync::atomic::Ordering::Relaxed));
@@ -1191,6 +1201,9 @@ pub struct NifSurface {
     /// True for body/hand skin shapes (`nif_spawn::is_body_skin_shape`), packed into
     /// `NifSurfaceUniform.terrain.w` so body skin keeps anatomical muscle relief and grain.
     pub skin_body: bool,
+    /// What the fine relief of skin draws on this shape ([`crate::skin_relief`]), packed into
+    /// `NifSurfaceUniform.terrain.z` of a skin shape, which no outfit class uses.
+    pub skin_kind: crate::skin_relief::SkinKind,
     /// The material of [`TransmissionAnchor`]: it reads the frame's copy only to keep it,
     /// draws nothing, and so is not one of the refracting shapes that read the copy taken
     /// after the water ([`refracts_after_water`]); nor does it, alone before them, make
@@ -1231,8 +1244,8 @@ pub struct NifSurfaceUniform {
     pub pipboy_b: Vec4,
     /// x [`NifSurface::terrain_repeat`] (0 when it cannot place anti-tiled reads); y
     /// [`NifSurface::metal_gain`] (#2981; read only by the opted-in main pass of a view with
-    /// a reflection cube, on authored materials); z [`NifSurface::outfit_kind`]; w
-    /// [`NifSurface::skin_body`] (1 body skin, 0 head/other).
+    /// a reflection cube, on authored materials); z [`NifSurface::outfit_kind`], on a skin
+    /// shape [`NifSurface::skin_kind`]; w [`NifSurface::skin_body`] (1 body skin, 0 head/other).
     pub terrain: Vec4,
     /// [`NifSurface::env`], [`NifSurface::env_how`].
     pub env: Vec4,
@@ -1248,7 +1261,7 @@ pub const REFRACTION_SCREEN: f32 = 0.1;
 
 impl From<&NifSurface> for NifSurfaceUniform {
     fn from(s: &NifSurface) -> Self {
-        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft.with_w(if s.clear_black { 1.0 } else { 0.0 }), pipboy_a: s.pipboy_a, pipboy_b: s.pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, s.outfit_kind, if s.skin_body { 1.0 } else { 0.0 }), env: s.env, env_how: s.env_how }
+        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft.with_w(if s.clear_black { 1.0 } else { 0.0 }), pipboy_a: s.pipboy_a, pipboy_b: s.pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, if s.skin { f32::from(s.skin_kind as u8) } else { s.outfit_kind }, if s.skin_body { 1.0 } else { 0.0 }), env: s.env, env_how: s.env_how }
     }
 }
 
@@ -1441,6 +1454,7 @@ impl Default for NifSurface {
             hair: false,
             outfit_kind: 0.0,
             skin_body: false,
+            skin_kind: crate::skin_relief::SkinKind::None,
             transmission_anchor: false,
         }
     }
@@ -1683,6 +1697,7 @@ impl MaterialExtension for NifSurface {
             &key.bind_group_data,
         );
         let glint_def = eye_glint_def(crate::authored::eye_glint(), sss_def);
+        let relief_def = skin_relief_def(crate::skin_relief::enabled(), sss_def);
         // Outfits and armour without an authored set, by material class, under Physical lighting.
         let outfit_def: &[&str] = if crate::authored::physical_pbr()
             && key.bind_group_data.outfit
@@ -1707,7 +1722,7 @@ impl MaterialExtension for NifSurface {
         let view_defs = crate::authored::view().shader_defs();
         if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(glint_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
+                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(glint_def).chain(relief_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
             }
         }
         if skin_split_applies(crate::authored::screen_sss_enabled(), descriptor, key.mesh_key, &key.bind_group_data, view_defs.is_empty()) {
@@ -2222,6 +2237,8 @@ impl Plugin for NifMaterialPlugin {
         load_internal_asset!(app, crate::terrain_sampling::SAMPLING_SHADER, "terrain_sampling.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_sampling.wesl"));
         load_internal_asset!(app, crate::terrain_sampling::PBR_SHADER, "terrain_pbr.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_pbr.wesl"));
         load_internal_asset!(app, crate::terrain_macro::MACRO_SHADER, "terrain_macro.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_macro.wesl"));
+        // The fine relief of skin, imported by nif_material.wesl only with NVF_SKIN_RELIEF.
+        load_internal_asset!(app, crate::skin_relief::RELIEF_SHADER, "skin_relief.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/skin_relief.wesl"));
         // Every 3D camera gets the view transmission texture, as each one had before Bevy
         // 0.20 made `ScreenSpaceTransmission` opt-in: the refraction here and the water
         // (nvforever water.rs) read it, and their shaders bind it unconditionally.
@@ -2663,6 +2680,22 @@ mod tests {
         for other in [&["NVF_SKIN_SSS"][..], &["NVF_HAIR"][..], &[][..]] {
             assert_eq!(eye_glint_def(true, other), [""; 0], "{other:?}");
         }
+    }
+
+    /// The fine relief goes with the skin's own def alone, and a skin shape's kind takes the
+    /// uniform's lane that an outfit's class has on the others.
+    #[test]
+    fn only_scattering_skin_has_the_fine_relief() {
+        assert_eq!(skin_relief_def(true, &["NVF_SKIN_SSS"]), [crate::skin_relief::SKIN_RELIEF_DEF]);
+        assert_eq!(skin_relief_def(false, &["NVF_SKIN_SSS"]), [""; 0]);
+        for other in [&["NVF_EYE"][..], &["NVF_HAIR"][..], &[][..]] {
+            assert_eq!(skin_relief_def(true, other), [""; 0], "{other:?}");
+        }
+        use crate::skin_relief::SkinKind;
+        let lane = |s: NifSurface| NifSurfaceUniform::from(&s).terrain.z;
+        assert_eq!(lane(NifSurface { skin: true, skin_kind: SkinKind::OldFace, ..default() }), 2.0);
+        assert_eq!(lane(NifSurface { skin: true, ..default() }), 0.0);
+        assert_eq!(lane(NifSurface { outfit_kind: 3.0, ..default() }), 3.0);
     }
 
     #[test]

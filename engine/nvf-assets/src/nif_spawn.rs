@@ -2019,6 +2019,7 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     material.extension.decal = props.decal;
     material.extension.skin = props.skin;
     material.extension.skin_body = is_body_skin_shape(props, diffuse.map(String::as_str));
+    material.extension.skin_kind = crate::skin_relief::skin_kind(props.skin, diffuse.map(String::as_str));
     material.extension.eye = props.eye;
     material.extension.hair = props.hair;
     // Foliage translucency waits for the foliage detection (canopy, #4266).
