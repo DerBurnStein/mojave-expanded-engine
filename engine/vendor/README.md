@@ -361,6 +361,30 @@ or Android visual-corruption cause. CPU production-WESL controls and GPU qualifi
 are separate; remove/reconcile this patch when upstream provides equivalent guards.
 
 
+Place rests, marked `NVForever place rest`: a mesh near the view is drawn as steadily far
+from the world's origin as at it (docs/design/player-body.md, "The arms are placed near the
+eye"). `src/render/place_rest.rs` is the component `NvfPlaceRest`: what an entity's
+`GlobalTransform` translation lost to f32, this frame and the last. nvforever's
+`steady_view.rs` puts it on the first-person rig; nothing else has one, and a mesh without one
+takes the same path through the shaders as before.
+
+- `src/render/mesh.rs`, `mesh_types.wesl`, `mesh_preprocess.wesl` and bevy_render's
+  `src/occlusion_culling/mesh_preprocess_types.wesl` carry it per mesh instance: six 16-bit
+  parts and `MeshFlags::NVF_PLACE_REST` (bit 26). They fill what was padding, so neither
+  `MeshInputUniform` (112 bytes) nor `MeshUniform` (176) grows; the last word shares
+  `lightmap_uv_rect`, so a mesh with a lightmap has no rest.
+- `src/render/skin.rs` puts a joint's rest in the bottom row of its matrix, and
+  `skinning.wesl` keeps that row out of the vertices.
+- `mesh_functions.wesl` (`draws_from_eye` and after it), `skinning.wesl` (`skin_from_eye`),
+  `mesh.wesl` and `src/prepass/prepass.wesl`: a perspective view subtracts its eye from the
+  world place first, adds the rest, and takes the clip position from there. `world_position`
+  stays the world place for lighting and fog. Orthographic views (the sun's and the arms'
+  shade light's shadow maps) keep the world path.
+- Motion vectors do the same with the last frame's rest and eye: `PreviousViewData` in
+  bevy_core_pipeline (`src/prepass/mod.rs`, with its two shader copies) has the view's
+  `world_position` as a new last field.
+
+
 Bevy's 3D passes, for FSR upscaling (docs/design/fsr-upscaling.md), which draws the main
 passes at a lower resolution through `MainPassResolutionOverride`. Two changes, each marked
 by a comment starting `NVForever FSR integration`:

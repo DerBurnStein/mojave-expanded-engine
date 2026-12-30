@@ -212,6 +212,7 @@ pub fn update_previous_view_data(
             clip_from_view: camera.clip_from_view(),
             world_from_clip: Mat4::from(world_from_view) * view_from_clip,
             view_from_clip,
+            world_position: camera_transform.translation(),
         });
     }
 }
@@ -792,6 +793,7 @@ pub fn prepare_previous_view_uniforms(
                     clip_from_view: camera.clip_from_view,
                     world_from_clip: Mat4::from(world_from_view) * view_from_clip,
                     view_from_clip,
+                    world_position: camera.world_from_view.translation(),
                 }
             }
         };

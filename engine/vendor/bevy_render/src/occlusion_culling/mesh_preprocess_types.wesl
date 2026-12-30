@@ -26,7 +26,11 @@ struct MeshInput {
     ///
     /// If the mesh has no morph targets, this is `u32::MAX`.
     morph_descriptor_index: u32,
-    metadata_index: u32
+    metadata_index: u32,
+    /// NVForever place rest (bevy_pbr `place_rest.rs`), in what was padding.
+    place_rest_a: u32,
+    place_rest_b: u32,
+    place_rest_c: u32,
 }
 
 /// Per-mesh-instance data that we retain from the previous frame.

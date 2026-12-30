@@ -117,6 +117,7 @@ impl InstanceManager {
             world_from_local: transform.into(),
             previous_world_from_local: previous_transform.into(),
             flags: flags.bits(),
+            place_rest: [0; 3],
         };
 
         let mesh_material = mesh_material_ids.mesh_material(instance);

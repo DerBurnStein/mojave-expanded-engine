@@ -91,6 +91,22 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
 
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     out.position = position_world_to_clip(out.world_position.xyz);
+    // NVForever place rest: a mesh near the view, from the eye, as the main pass draws it.
+    let draws_from_eye = mesh_functions::draws_from_eye(vertex_no_morph.instance_index);
+    var from_eye = vec4<f32>(0.0);
+    if draws_from_eye {
+        @if(SKINNED)
+        let model_from_eye = skinning::skin_from_eye(
+            vertex.joint_indices,
+            vertex.joint_weights,
+            vertex_no_morph.instance_index,
+            view.world_position
+        );
+        @else
+        let model_from_eye = mesh_functions::mesh_from_eye(vertex_no_morph.instance_index);
+        from_eye = model_from_eye * vec4<f32>(vertex.position, 1.0);
+        out.position = mesh_functions::position_from_eye_to_clip(from_eye.xyz);
+    }
 @if(UNCLIPPED_DEPTH_ORTHO_EMULATION) {
     out.unclipped_depth = out.position.z;
     out.position.z = min(out.position.z, 1.0); // Clamp depth to avoid clipping
@@ -158,6 +174,28 @@ fn vertex(vertex_no_morph: Vertex) -> VertexOutput {
         prev_model,
         vec4<f32>(prev_vertex.position, 1.0)
     );
+
+    // NVForever place rest: such a mesh's motion from each frame's eye too. Both go to the
+    // fragment as directions (w = 0), which the views' `unjittered_clip_from_world` take to
+    // the x, y and w that the places would have, without the views' own places. Only where
+    // the motion is all that the fragment reads them for.
+    @if(!NORMAL_PREPASS && !DEFERRED_PREPASS && (!SKINNED || HAS_PREVIOUS_SKIN))
+    if draws_from_eye {
+        let previous_eye = prepass_bindings::previous_view_uniforms.world_position;
+        @if(SKINNED)
+        let previous_from_eye = skinning::skin_prev_from_eye(
+            prev_vertex.joint_indices,
+            prev_vertex.joint_weights,
+            vertex_no_morph.instance_index,
+            previous_eye
+        );
+        @else
+        let previous_from_eye =
+            mesh_functions::previous_mesh_from_eye(vertex_no_morph.instance_index, previous_eye);
+        out.world_position = vec4(from_eye.xyz, 0.0);
+        out.previous_world_position =
+            vec4((previous_from_eye * vec4<f32>(prev_vertex.position, 1.0)).xyz, 0.0);
+    }
 }
 
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)

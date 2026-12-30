@@ -277,7 +277,13 @@ itself turns exactly as the mouse says.
   still world places: none while the pose holds, and with a pose that breathes about 0.005
   units (root mean square; 0.013 at most) at the end of a made-up chain of 14 bones, about
   0.3 px at 1080 lines [design: a stand-alone f32 copy of the chain against f64, no game
-  run]. Only drawing the arms relative to the camera would take that away.
+  run], and more the further out: 1.8 px on average at (590000, 720000), on a map a mod
+  makes that large. So the arms are drawn relative to the eye (`steady_view.rs`): after
+  Bevy's propagation the rig is composed a second time from the eye, each node is given what
+  its world place lost (`NvfPlaceRest`), and the renderer adds it back after it has
+  subtracted the eye (engine/vendor/README.md, bevy_pbr, "Place rests"). The world places
+  stay as they are for everything that reads one: the muzzle, casings, lights, the shade
+  light's shadow map.
 - Bob: a dip at each footfall and one sideways swing a stride, at the phase of the
   movement clips (the footstep keys), growing with the ground speed to a run's
   (300 units/s): 0.9 units down, 0.6 across, 1.2° of tilt. Sneaking 60 %, down the sights

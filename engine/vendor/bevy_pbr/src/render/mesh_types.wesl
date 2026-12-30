@@ -24,6 +24,9 @@ struct Mesh {
     morph_descriptor_index: u32,
     /// The index of the mesh metadata buffer.
     metadata_index: u32,
+    /// NVForever place rest, with MESH_FLAGS_PLACE_REST_BIT (`mesh_functions.wesl`
+    /// `mesh_from_eye`): six signed 16-bit parts, the last two in `lightmap_uv_rect.x`.
+    place_rest: vec2<u32>,
 };
 
 @if(SKINNED)
@@ -72,6 +75,8 @@ struct MorphAttributes {
 
 // [2^0, 2^16)
 const MESH_FLAGS_VISIBILITY_RANGE_INDEX_BITS: u32     = (1u << 16u) - 1u;
+// NVForever place rest (place_rest.rs).
+const MESH_FLAGS_PLACE_REST_BIT: u32                  = 1u << 26u;
 const MESH_FLAGS_AABB_BASED_VISIBILITY_RANGE_BIT: u32 = 1u << 27u;
 const MESH_FLAGS_NO_FRUSTUM_CULLING_BIT: u32          = 1u << 28u;
 const MESH_FLAGS_SHADOW_RECEIVER_BIT: u32             = 1u << 29u;

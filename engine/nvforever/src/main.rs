@@ -332,6 +332,7 @@ mod head_bob;
 mod view_sway;
 mod weapon_lower;
 mod sprint_view;
+mod steady_view;
 mod third_motion;
 mod setup;
 mod shadow_anchor;

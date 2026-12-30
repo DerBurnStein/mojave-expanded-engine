@@ -5,7 +5,7 @@ import package::render::{
         VISIBILITY_RANGE_UNIFORM_BUFFER_SIZE
     },
     mesh_bindings::{mesh, metadata},
-    mesh_types::{MESH_FLAGS_SIGN_DETERMINANT_MODEL_3X3_BIT},
+    mesh_types::{MESH_FLAGS_PLACE_REST_BIT, MESH_FLAGS_SIGN_DETERMINANT_MODEL_3X3_BIT},
     view_transformations::position_world_to_clip,
 };
 import bevy_render::maths::{affine3_to_square, mat2x4_f32_to_mat3x3_unpack};
@@ -59,6 +59,56 @@ fn mesh_position_local_to_world(world_from_local: mat4x4<f32>, vertex_position: 
 fn mesh_position_local_to_clip(world_from_local: mat4x4<f32>, vertex_position: vec4<f32>) -> vec4<f32> {
     let world_position = mesh_position_local_to_world(world_from_local, vertex_position);
     return position_world_to_clip(world_position.xyz);
+}
+
+// NVForever place rest (place_rest.rs): a mesh near the view is drawn from the eye, so that
+// f32's steps far from the world's origin do not shake it.
+
+/// `NvfPlaceRest::RANGE`.
+const PLACE_REST_RANGE: f32 = 2.0;
+
+/// Whether this view takes the mesh's vertices from the eye: a perspective view of a mesh
+/// with a place rest. An orthographic one (a sun's shadow map) stands far from the mesh.
+@if(!MESHLET_MESH_MATERIAL_PASS)
+fn draws_from_eye(instance_index: u32) -> bool {
+    return (mesh[instance_index].flags & MESH_FLAGS_PLACE_REST_BIT) != 0u
+        && view.clip_from_view[3].w == 0.0;
+}
+
+/// `world_from_local` with its place taken from `eye`, on the world's axes. The two world
+/// places are subtracted before anything else is added: they are near each other, so the
+/// difference is exact.
+fn matrix_from_eye(world_from_local: mat4x4<f32>, rest: vec3<f32>, eye: vec3<f32>) -> mat4x4<f32> {
+    let from_eye = world_from_local[3].xyz - eye;
+    return mat4x4<f32>(
+        world_from_local[0],
+        world_from_local[1],
+        world_from_local[2],
+        vec4(from_eye + rest, 1.0)
+    );
+}
+
+/// The mesh's matrix from this view's eye.
+@if(!MESHLET_MESH_MATERIAL_PASS)
+fn mesh_from_eye(instance_index: u32) -> mat4x4<f32> {
+    let low = mesh[instance_index].place_rest;
+    let rest = vec3(unpack2x16snorm(low.x), unpack2x16snorm(low.y).x) * PLACE_REST_RANGE;
+    return matrix_from_eye(get_world_from_local(instance_index), rest, view.world_position);
+}
+
+/// The mesh's matrix of the previous frame, from that frame's eye.
+@if(!MESHLET_MESH_MATERIAL_PASS)
+fn previous_mesh_from_eye(instance_index: u32, previous_eye: vec3<f32>) -> mat4x4<f32> {
+    let first = unpack2x16snorm(mesh[instance_index].place_rest.y).y;
+    let rest = vec3(first, unpack2x16snorm(mesh[instance_index].lightmap_uv_rect.x)) * PLACE_REST_RANGE;
+    return matrix_from_eye(get_previous_world_from_local(instance_index), rest, previous_eye);
+}
+
+/// The clip position of a place taken from this view's eye on the world's axes. The first
+/// three columns of `clip_from_world` hold no place of the view's, and the eye itself is at
+/// the last column of `clip_from_view`.
+fn position_from_eye_to_clip(from_eye: vec3<f32>) -> vec4<f32> {
+    return view.clip_from_world * vec4(from_eye, 0.0) + view.clip_from_view[3];
 }
 
 @if(!MESHLET_MESH_MATERIAL_PASS)

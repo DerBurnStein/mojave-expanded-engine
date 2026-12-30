@@ -19,7 +19,7 @@ import bevy_render::occlusion_culling::mesh_preprocess_types::{
 };
 import package::render::mesh_types::{
     Mesh, MESH_FLAGS_AABB_BASED_VISIBILITY_RANGE_BIT, MESH_FLAGS_NO_FRUSTUM_CULLING_BIT,
-    MESH_FLAGS_VISIBILITY_RANGE_INDEX_BITS
+    MESH_FLAGS_PLACE_REST_BIT, MESH_FLAGS_VISIBILITY_RANGE_INDEX_BITS
 };
 import package::render::mesh_view_bindings::view;
 import package::render::occlusion_culling;
@@ -390,7 +390,16 @@ fn main(@builtin(global_invocation_id) global_invocation_id: vec3<u32>) {
     output[mesh_output_index].local_from_world_transpose_a = local_from_world_transpose_a;
     output[mesh_output_index].local_from_world_transpose_b = local_from_world_transpose_b;
     output[mesh_output_index].flags = current_input[input_index].flags;
-    output[mesh_output_index].lightmap_uv_rect = current_input[input_index].lightmap_uv_rect;
+    // NVForever place rest: its third word goes where a mesh without one has its lightmap's.
+    output[mesh_output_index].lightmap_uv_rect = select(
+        current_input[input_index].lightmap_uv_rect,
+        vec2(current_input[input_index].place_rest_c, 0u),
+        (current_input[input_index].flags & MESH_FLAGS_PLACE_REST_BIT) != 0u
+    );
+    output[mesh_output_index].place_rest = vec2(
+        current_input[input_index].place_rest_a,
+        current_input[input_index].place_rest_b
+    );
     output[mesh_output_index].first_vertex_index = current_input[input_index].first_vertex_index;
     output[mesh_output_index].current_skin_index = current_input[input_index].current_skin_index;
     output[mesh_output_index].material_and_lightmap_bind_group_slot =

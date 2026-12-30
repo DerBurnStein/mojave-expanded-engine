@@ -18,6 +18,13 @@ use bevy_transform::prelude::GlobalTransform;
 use offset_allocator::{Allocation, Allocator};
 use tracing::error;
 
+use super::place_rest::NvfPlaceRest;
+
+/// NVForever place rest: a joint's transform and what f32 dropped of its place.
+type JointPlace = (&'static GlobalTransform, Option<&'static NvfPlaceRest>);
+/// NVForever place rest: either one changed.
+type ChangedJointPlace = Or<(Changed<GlobalTransform>, Changed<NvfPlaceRest>)>;
+
 /// Maximum number of joints supported for skinned meshes.
 ///
 /// It is used to allocate buffers.
@@ -283,8 +290,8 @@ pub fn extract_skins(
         >,
     >,
     skinned_mesh_inverse_bindposes: Extract<Res<Assets<SkinnedMeshInverseBindposes>>>,
-    changed_transforms: Extract<Query<(Entity, &GlobalTransform), Changed<GlobalTransform>>>,
-    joints: Extract<Query<&GlobalTransform>>,
+    changed_transforms: Extract<Query<JointPlace, ChangedJointPlace>>,
+    joints: Extract<Query<JointPlace>>,
     mut removed_skinned_meshes_query: Extract<RemovedComponents<SkinnedMesh>>,
 ) {
     let skin_uniforms = skin_uniforms.into_inner();
@@ -335,7 +342,7 @@ fn add_or_delete_skins(
         )>,
     >,
     skinned_mesh_inverse_bindposes: &Assets<SkinnedMeshInverseBindposes>,
-    joints: &Query<&GlobalTransform>,
+    joints: &Query<JointPlace>,
 ) {
     // Find every skinned mesh that changed one of (1) visibility; (2) joint
     // entities (part of `SkinnedMesh`); (3) the associated
@@ -377,7 +384,7 @@ fn extract_joints_for_skin(
         )>,
     >,
     skinned_mesh_inverse_bindposes: &Assets<SkinnedMeshInverseBindposes>,
-    changed_transforms: &Query<(Entity, &GlobalTransform), Changed<GlobalTransform>>,
+    changed_transforms: &Query<JointPlace, ChangedJointPlace>,
 ) {
     // If we initialized the skin this frame, we already populated all
     // the joints, so there's no need to populate them again.
@@ -403,11 +410,12 @@ fn extract_joints_for_skin(
         .enumerate()
     {
         // Skip if the global transform for this joint didn't change.
-        let Ok((_, joint_transform)) = changed_transforms.get(joint) else {
+        let Ok((joint_transform, rest)) = changed_transforms.get(joint) else {
             continue;
         };
 
-        let joint_matrix = joint_transform.affine() * *skinned_mesh_inverse_bindpose;
+        let joint_matrix =
+            NvfPlaceRest::joint_matrix(joint_transform.affine(), skinned_mesh_inverse_bindpose, rest);
         skin_uniforms.current_staging_buffer[skin_uniform_info.offset() as usize + joint_index] =
             joint_matrix;
     }
@@ -419,7 +427,7 @@ fn add_skin(
     skinned_mesh: &SkinnedMesh,
     skin_uniforms: &mut SkinUniforms,
     skinned_mesh_inverse_bindposes: &Assets<SkinnedMeshInverseBindposes>,
-    joints: &Query<&GlobalTransform>,
+    joints: &Query<JointPlace>,
 ) {
     // Allocate space for the joints.
     let Some(allocation) = skin_uniforms.allocator.allocate(
@@ -456,8 +464,8 @@ fn add_skin(
                 skinned_mesh_inverse_bindposes.get(joint_index)
             });
         let joint_matrix = match (skinned_mesh_inverse_bindpose, joints.get(joint)) {
-            (Some(skinned_mesh_inverse_bindpose), Ok(transform)) => {
-                transform.affine() * *skinned_mesh_inverse_bindpose
+            (Some(skinned_mesh_inverse_bindpose), Ok((transform, rest))) => {
+                NvfPlaceRest::joint_matrix(transform.affine(), skinned_mesh_inverse_bindpose, rest)
             }
             _ => Mat4::IDENTITY,
         };

@@ -1484,6 +1484,7 @@ mod tests {
             clip_from_view,
             world_from_clip: world.to_matrix() * clip_from_view.inverse(),
             view_from_clip: clip_from_view.inverse(),
+            world_position: world.translation,
         };
         let prev = (previous.view_from_world.as_dmat4() * world.to_matrix().as_dmat4()).as_mat4();
         let m = (previous.clip_from_view * prev * clip_from_view.inverse()).to_cols_array();

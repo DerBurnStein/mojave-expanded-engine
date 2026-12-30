@@ -597,6 +597,8 @@ pub struct MeshTransforms {
     pub world_from_local: Affine3,
     pub previous_world_from_local: Affine3,
     pub flags: u32,
+    /// NVForever place rest: [`NvfPlaceRest::pack`], with [`MeshFlags::NVF_PLACE_REST`].
+    pub place_rest: [u32; 3],
 }
 
 #[derive(ShaderType, Clone)]
@@ -643,6 +645,10 @@ pub struct MeshUniform {
     pub morph_descriptor_index: u32,
     /// The index of the mesh metadata buffer.
     pub metadata_index: u32,
+    /// NVForever place rest, in what was the structure's padding: the first two words of
+    /// [`NvfPlaceRest::pack`], with [`MeshFlags::NVF_PLACE_REST`]. The third is then in
+    /// `lightmap_uv_rect.x`: a mesh with a rest has no lightmap.
+    pub place_rest: UVec2,
 }
 
 /// Information that has to be transferred from CPU to GPU in order to produce
@@ -713,9 +719,11 @@ pub struct MeshInputUniform {
     /// If the mesh has no morph targets, this is `u32::MAX`.
     pub morph_descriptor_index: u32,
     pub metadata_index: u32,
-    pub pad1: u32,
-    pub pad2: u32,
-    pub pad3: u32,
+    /// NVForever place rest, in what was padding: [`NvfPlaceRest::pack`], with
+    /// [`MeshFlags::NVF_PLACE_REST`].
+    pub place_rest_a: u32,
+    pub place_rest_b: u32,
+    pub place_rest_c: u32,
 }
 
 /// Per-mesh-instance data that we retain from the previous frame.
@@ -784,11 +792,18 @@ impl MeshUniform {
         );
         let material_and_lightmap_bind_group_slot =
             material_slot | ((lightmap_bind_group_slot as u32) << 16);
+        // NVForever place rest.
+        let [rest_a, rest_b, rest_c] = mesh_transforms.place_rest;
+        let has_rest = mesh_transforms.flags & MeshFlags::NVF_PLACE_REST.bits() != 0;
 
         Self {
             world_from_local: mesh_transforms.world_from_local.to_transpose(),
             previous_world_from_local: mesh_transforms.previous_world_from_local.to_transpose(),
-            lightmap_uv_rect: pack_lightmap_uv_rect(maybe_lightmap.map(|(_, uv_rect)| uv_rect)),
+            lightmap_uv_rect: if has_rest {
+                UVec2::new(rest_c, 0)
+            } else {
+                pack_lightmap_uv_rect(maybe_lightmap.map(|(_, uv_rect)| uv_rect))
+            },
             local_from_world_transpose_a,
             local_from_world_transpose_b,
             flags: mesh_transforms.flags,
@@ -801,6 +816,7 @@ impl MeshUniform {
                 None => u32::MAX,
             },
             metadata_index: metadata_index.unwrap_or(0),
+            place_rest: UVec2::new(rest_a, rest_b),
         }
     }
 }
@@ -817,6 +833,9 @@ bitflags::bitflags! {
         ///
         /// This will be `u16::MAX` if this mesh has no LOD.
         const LOD_INDEX_MASK              = (1 << 16) - 1;
+        /// NVForever place rest ([`NvfPlaceRest`]): a perspective view takes the mesh's
+        /// vertices from the eye.
+        const NVF_PLACE_REST              = 1 << 26;
         /// Whether visibility ranges use the center of the AABB to compute
         /// distance from the camera.
         ///
@@ -1139,6 +1158,8 @@ pub struct RenderMeshInstanceGpuBuilder {
     pub render_layers: Option<RenderLayers>,
     /// Various flags.
     pub mesh_flags: MeshFlags,
+    /// NVForever place rest: [`NvfPlaceRest::pack`], with [`MeshFlags::NVF_PLACE_REST`].
+    pub place_rest: [u32; 3],
 }
 
 /// The per-thread queues used during [`extract_meshes_for_gpu_building`].
@@ -1761,7 +1782,9 @@ impl RenderMeshInstanceGpuBuilder {
             tag: self.shared.tag,
             morph_descriptor_index,
             metadata_index,
-            ..Default::default()
+            place_rest_a: self.place_rest[0],
+            place_rest_b: self.place_rest[1],
+            place_rest_c: self.place_rest[2],
         };
 
         Some(RenderMeshInstanceGpuPrepared {
@@ -2047,6 +2070,7 @@ pub fn extract_meshes_for_cpu_building(
             Has<NoAutomaticBatching>,
             Option<&VisibilityRange>,
             Option<&RenderLayers>,
+            (Option<&NvfPlaceRest>, Has<Lightmap>),
         )>,
     >,
 ) {
@@ -2067,6 +2091,7 @@ pub fn extract_meshes_for_cpu_building(
             no_automatic_batching,
             visibility_range,
             render_layers,
+            (place_rest, lightmapped),
         )| {
             if !view_visibility.get() {
                 return;
@@ -2077,7 +2102,7 @@ pub fn extract_meshes_for_cpu_building(
                 lod_index = render_visibility_ranges.lod_index_for_entity(entity.into());
             }
 
-            let mesh_flags = MeshFlags::from_components(
+            let mut mesh_flags = MeshFlags::from_components(
                 transform,
                 lod_index,
                 visibility_range,
@@ -2085,6 +2110,7 @@ pub fn extract_meshes_for_cpu_building(
                 not_shadow_receiver,
                 transmitted_receiver,
             );
+            let place_rest = place_rest_of(place_rest, lightmapped, &mut mesh_flags);
 
             let mesh_material = mesh_material_ids.mesh_material(MainEntity::from(entity));
 
@@ -2113,6 +2139,7 @@ pub fn extract_meshes_for_cpu_building(
                         world_from_local: world_from_local.into(),
                         previous_world_from_local: previous_world_from_local.into(),
                         flags: mesh_flags.bits(),
+                        place_rest,
                     },
                     shared: (&shared).into(),
                     render_layers: render_layers.cloned(),
@@ -2158,6 +2185,7 @@ type GpuMeshExtractionQuery = (
     ),
     Option<Read<VisibilityRange>>,
     Option<Read<RenderLayers>>,
+    Option<Read<NvfPlaceRest>>,
 );
 
 /// Extracts meshes from the main world to thread-local buffers in the render
@@ -2190,6 +2218,7 @@ pub fn extract_meshes_for_gpu_building(
                     Changed<NotShadowCaster>,
                     Changed<NoAutomaticBatching>,
                     Changed<NoCpuCulling>,
+                    Changed<NvfPlaceRest>,
                 )>,
                 Changed<VisibilityRange>,
                 Changed<SkinnedMesh>,
@@ -2211,6 +2240,7 @@ pub fn extract_meshes_for_gpu_building(
         mut removed_visibility_range_query,
         mut removed_skinned_mesh_query,
         mut removed_render_layers_query,
+        mut removed_place_rest_query,
     ): (
         Extract<RemovedComponents<PreviousGlobalTransform>>,
         Extract<RemovedComponents<Lightmap>>,
@@ -2225,6 +2255,7 @@ pub fn extract_meshes_for_gpu_building(
         Extract<RemovedComponents<VisibilityRange>>,
         Extract<RemovedComponents<SkinnedMesh>>,
         Extract<RemovedComponents<RenderLayers>>,
+        Extract<RemovedComponents<NvfPlaceRest>>,
     ),
     all_meshes_query: Extract<Query<GpuMeshExtractionQuery>>,
     mut removed_meshes_query: Extract<RemovedComponents<Mesh3d>>,
@@ -2265,7 +2296,8 @@ pub fn extract_meshes_for_gpu_building(
             .chain(removed_no_cpu_culling_query.read())
             .chain(removed_visibility_range_query.read())
             .chain(removed_skinned_mesh_query.read())
-            .chain(removed_render_layers_query.read()),
+            .chain(removed_render_layers_query.read())
+            .chain(removed_place_rest_query.read()),
     );
 
     // We have to skip the meshes in the potential reextraction set if we
@@ -2353,6 +2385,22 @@ pub fn extract_meshes_for_gpu_building(
     }
 }
 
+/// NVForever place rest: a mesh's, packed, and its flag. A lightmap's rectangle goes where
+/// the rest would, so a mesh with a lightmap has none.
+fn place_rest_of(
+    place_rest: Option<&NvfPlaceRest>,
+    lightmapped: bool,
+    mesh_flags: &mut MeshFlags,
+) -> [u32; 3] {
+    match place_rest {
+        Some(place_rest) if !lightmapped => {
+            *mesh_flags |= MeshFlags::NVF_PLACE_REST;
+            place_rest.pack()
+        }
+        _ => [0; 3],
+    }
+}
+
 /// Extracts a single mesh from the main world to a thread-local buffer in the
 /// render world.
 fn extract_mesh_for_gpu_building(
@@ -2375,6 +2423,7 @@ fn extract_mesh_for_gpu_building(
         ),
         visibility_range,
         render_layers,
+        place_rest,
     ): <GpuMeshExtractionQuery as QueryData>::Item<'_, '_>,
     render_visibility_ranges: &RenderVisibilityRanges,
     render_mesh_instances: &RenderMeshInstancesGpu,
@@ -2394,7 +2443,7 @@ fn extract_mesh_for_gpu_building(
     }
 
     // Calculate the mesh flags.
-    let mesh_flags = MeshFlags::from_components(
+    let mut mesh_flags = MeshFlags::from_components(
         transform,
         lod_index,
         visibility_range,
@@ -2402,6 +2451,7 @@ fn extract_mesh_for_gpu_building(
         not_shadow_receiver,
         transmitted_receiver,
     );
+    let place_rest = place_rest_of(place_rest, lightmap.is_some(), &mut mesh_flags);
 
     // Calculate shared mesh data.
     let shared = RenderMeshInstanceSharedFlat::for_gpu_building(
@@ -2443,6 +2493,7 @@ fn extract_mesh_for_gpu_building(
         mesh_flags,
         previous_input_index,
         render_layers: render_layers.cloned(),
+        place_rest,
     };
 
     // Push that data onto the queue.
