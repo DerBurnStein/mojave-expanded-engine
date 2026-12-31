@@ -7037,6 +7037,8 @@ pub(crate) mod tests {
     /// stands where it was struck, in the way of the vehicle that struck it.
     #[test]
     fn a_walker_knocked_down_loses_its_character_in_that_frame() {
+        use super::{Activity, Clock, PhysState, Residents};
+        use crate::outfits::tests::{actor_forms, empty_world_data, game, OTHER};
         use fnv_game::unconscious::{Cause, KnockOut};
         let forms = Box::leak(Box::new(actor_forms(vec![])));
         let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
