@@ -66,6 +66,15 @@ fn without_its_definition_no_line_of_it_is_in_a_shader() {
         let ordinary = compiler.compile(MATERIAL, defs);
         let mut with = defs.to_vec();
         with.push("NVF_CONTACT_EDGE");
-        assert_eq!(ordinary.wgsl, compiler.compile(MATERIAL, &with).wgsl);
+        assert!(items(&ordinary.wgsl) == items(&compiler.compile(MATERIAL, &with).wgsl), "bindless={bindless}: the two shaders have other items");
     }
+}
+
+/// The top-level items of a composed shader in sorted order, each to the letter: the WESL
+/// compiler links them in another order from one composition to the next
+/// (camera_relative_derivatives.rs).
+fn items(wgsl: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = wgsl.split("\n\n").map(str::trim).filter(|i| !i.is_empty()).collect();
+    out.sort_unstable();
+    out
 }
