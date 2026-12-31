@@ -5,6 +5,7 @@
 
 use bevy::asset::{uuid_handle, Handle};
 use bevy::log::info;
+use bevy::reflect::Reflect;
 use bevy::shader::Shader;
 use std::sync::OnceLock;
 
@@ -107,7 +108,7 @@ pub fn weak_map(normal: &str) -> bool {
 
 /// The kind of skin a shape shows, which decides what the relief has where; its number is what
 /// the shader reads (`NifSurfaceUniform::terrain`, z on a skin shape).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Reflect)]
 pub enum SkinKind {
     /// No skin, or skin with a relief of its own: a ghoul's is ragged in its pictures, a
     /// child's smooth.
