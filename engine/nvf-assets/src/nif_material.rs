@@ -617,6 +617,22 @@ pub fn enable_foliage_canopy(descriptor: &mut RenderPipelineDescriptor) {
     push_canopy_def(descriptor, "NVF_PHYSICAL_PBR");
 }
 
+/// Whether the light goes into or through a shape ([`crate::soft_materials`]): under Physical
+/// lighting (`physical`), and not where the shape has skin's, an eye's or hair's own shading.
+fn lets_light_in(physical: bool, key: &NifSurfaceKey) -> bool {
+    physical && key.foliage && !(key.eye || key.skin || key.hair)
+}
+
+/// The def of such a shape's main pass.
+fn soft_material_opt_in(descriptor: &mut RenderPipelineDescriptor, key: &NifSurfaceKey) {
+    if !lets_light_in(crate::authored::physical_pbr(), key) || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        return;
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        push_shader_def_once(&mut fragment.shader_defs, &ShaderDefVal::from(crate::soft_materials::DEF));
+    }
+}
+
 /// The shader def under which the lighting takes the bounce light of a probe volume
 /// (nvforever rtgi_volume.rs, #3009). Nothing in bevy_pbr pushes it: a NIF surface's pipeline
 /// takes it by [`reads_rtgi_volume`].
@@ -1174,8 +1190,9 @@ pub struct NifSurface {
     /// The shape uses the game's skin shader (`fnv_pbr::shape::SHADER_SKIN`). CPU only; enables
     /// `NVF_SKIN_SSS` when `NVF_SSS=1`.
     pub skin: bool,
-    /// The shape is placed NIF foliage (`nif_spawn::is_foliage_shape`). CPU only;
-    /// enables `NVF_FOLIAGE_SSS` when `NVF_SSS=1` and foliage shadow thickening.
+    /// The shape has a soft material: a leaf, or cloth, fruit and the like
+    /// ([`crate::soft_materials`], whose numbers lie in the base material). CPU only; enables
+    /// `NVF_SOFT_MATERIAL` under Physical lighting and takes the place of an outfit's class.
     pub foliage: bool,
     /// The shape is an eye (`nif_spawn::is_eye_shape`). CPU only; enables `NVF_EYE` (iris
     /// depth and limbal ring, nif_material.wesl) when `NVF_SSS=1`.
@@ -1710,6 +1727,7 @@ impl MaterialExtension for NifSurface {
         // draws out of the depth prepass.
         apply_ambient_occlusion_policy(descriptor, &key.bind_group_data, key.mesh_key);
         rtgi_volume_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
+        soft_material_opt_in(descriptor, &key.bind_group_data);
         surface_weather_opt_in(descriptor);
         surface_detail_opt_in(descriptor, &key.bind_group_data, crate::surface_detail::enabled());
         surface_place_opt_in(descriptor, &key.bind_group_data, crate::surface_place::enabled());
@@ -3319,6 +3337,13 @@ mod tests {
         assert!(!NifSurfaceKey::from(&NifSurface::default()).lod_terrain);
         assert!(NifSurfaceKey::from(&NifSurface { skin: true, ..default() }).skin);
         assert!(NifSurfaceKey::from(&NifSurface { foliage: true, ..default() }).foliage);
+        // Its def: under Physical lighting, on no skin, eye or hair.
+        let soft = |physical: bool, s: NifSurface| lets_light_in(physical, &NifSurfaceKey::from(&s));
+        assert!(soft(true, NifSurface { foliage: true, ..default() }));
+        assert!(!soft(false, NifSurface { foliage: true, ..default() }));
+        for other in [NifSurface::default(), NifSurface { foliage: true, skin: true, ..default() }, NifSurface { foliage: true, eye: true, ..default() }, NifSurface { foliage: true, hair: true, ..default() }] {
+            assert!(!soft(true, other));
+        }
         assert!(NifSurfaceKey::from(&NifSurface { eye: true, ..default() }).eye);
         assert!(NifSurfaceKey::from(&NifSurface { outfit_kind: 1.0, ..default() }).outfit);
         assert_eq!(NifSurfaceUniform::min_size().get(), 176);

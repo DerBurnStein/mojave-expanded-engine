@@ -1372,6 +1372,7 @@ patchers made the same text at run time, in turn, by string anchors; they are re
 | The sun visibility, sun_visibility.rs `hook_patched` (`HOOK_EDITS`) | unconditional: its own `NVF_SUN_VISIBILITY` |
 | The ambient occlusion, ssao_lighting/hook.rs `hook_patched` / `physical_hook_patched` | `NVF_LIGHTS_DISPLAY` / `NVF_LIGHTS_PHYSICAL`, then its own `NVF_AMBIENT_OCCLUSION` |
 | Subsurface scattering, sss/hook.rs `hook_patched` | `NVF_LIGHTS_SSS` (where the run has it), then `NVF_SKIN_SSS`, `NVF_FOLIAGE_SSS`, `NVF_HAIR`, `NVF_OUTFIT`, `NVF_EYE_GLINT` |
+| Soft materials (leaves, cloth, fruit and the like), written in place | `NVF_LIGHTS_PHYSICAL`, then `NVF_SOFT_MATERIAL` (nvf-assets `soft_materials.rs`; nvforever `soft_materials.wesl`) |
 | The bounce light, rtgi_volume/hook.rs `hook_patched` / `physical_hook_patched` | `NVF_LIGHTS_DISPLAY` / `NVF_LIGHTS_PHYSICAL`, then its own `NVF_RTGI_VOLUME` |
 | The RT lamp shadows, rt_shadows/hook.rs `hook_patched` (their aid's hard arm) | `NVF_LIGHTS_RT_SHADOWS` (under Physical lighting only where `NVF_RT_LAMP_SHADOWS_PHYSICAL=1` asks), then `NVF_RT_SHADOWS` |
 | The reflection gate, lights/reflection_gate.rs `gate_patched` | `NVF_LIGHTS_DISPLAY`: both environment blocks under `NVF_PBR_REFLECT` |

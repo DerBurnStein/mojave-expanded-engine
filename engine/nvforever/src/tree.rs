@@ -58,6 +58,17 @@ pub struct TreeBillboards {
     pub wind: WindParams,
 }
 
+/// Light through the leaves in a run with soft materials (`NVF_SOFT_MATERIALS=1`): every leaf
+/// card and distant tree has one then ([`nvf_assets::soft_materials::of_tree_leaves`]).
+fn soft_leaves(descriptor: &mut RenderPipelineDescriptor) {
+    if !nvf_assets::soft_materials::enabled() || descriptor.vertex.shader_defs.contains(&"PREPASS_PIPELINE".into()) {
+        return;
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        fragment.shader_defs.push(nvf_assets::soft_materials::DEF.into());
+    }
+}
+
 impl MaterialExtension for TreeBillboards {
     fn vertex_shader() -> ShaderRef {
         SHADER.into()
@@ -79,6 +90,7 @@ impl MaterialExtension for TreeBillboards {
         nvf_assets::fade_prepass(descriptor, key.mesh_key);
         nvf_assets::enable_foliage_canopy(descriptor);
         nvf_assets::soft_edges(descriptor, key.mesh_key);
+        soft_leaves(descriptor);
         Ok(())
     }
 }
@@ -119,6 +131,7 @@ impl MaterialExtension for LeafCards {
                 fragment.shader_defs.push("NVF_CROWN_SHADOW".into());
             }
         }
+        soft_leaves(descriptor);
         Ok(())
     }
 }
@@ -536,7 +549,7 @@ fn build(
             m.insert_indices(bevy::mesh::Indices::U32(leaf_indices(&cards, k)));
             models.meshes.add(m)
         });
-        let mat = leaf_materials.add(LeafMaterial {
+        let mut mat = LeafMaterial {
             base: StandardMaterial {
                 base_color_texture: Some(image),
                 alpha_mode: AlphaMode::Mask(0.5),
@@ -547,7 +560,11 @@ fn build(
                 ..default()
             },
             extension: LeafCards { wind: WindParams { crown, ..wind } },
-        });
+        };
+        if let Some(soft) = nvf_assets::soft_materials::of_tree_leaves(texture) {
+            soft.apply(&mut mat.base);
+        }
+        let mat = leaf_materials.add(mat);
         parts.push(TreePart { mesh: orders[0].clone(), material: PartMaterial::Leaves(mat), aabb, leaf_orders: Some(Arc::new(orders)) });
     }
     (!parts.is_empty()).then_some(TreeVisual { parts, scale })

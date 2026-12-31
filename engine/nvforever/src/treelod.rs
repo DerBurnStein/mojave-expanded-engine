@@ -253,7 +253,7 @@ fn board(world: &WorldData, base: u32, models: &mut ModelCtx, materials: &mut As
     let (size, tex) = tree_billboard(world.lo, world.schema, base)?;
     let a = &mut *models;
     let image = a.textures.get(&tex, true, &a.data, &mut a.images, a.formats.as_deref())?;
-    let mat = materials.add(BillboardMaterial {
+    let mut mat = BillboardMaterial {
         base: StandardMaterial {
             base_color_texture: Some(image),
             alpha_mode: AlphaMode::Mask(0.5),
@@ -263,8 +263,11 @@ fn board(world: &WorldData, base: u32, models: &mut ModelCtx, materials: &mut As
             ..default()
         },
         extension: TreeBillboards::default(),
-    });
-    Some((mat, size))
+    };
+    if let Some(soft) = nvf_assets::soft_materials::of_far_tree(&tex) {
+        soft.apply(&mut mat.base);
+    }
+    Some((materials.add(mat), size))
 }
 
 #[allow(clippy::too_many_arguments)]

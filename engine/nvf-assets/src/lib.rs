@@ -42,6 +42,7 @@ pub mod terrain_sampling;
 pub mod texture;
 pub mod texture_namers;
 pub mod tone_input;
+pub mod soft_materials;
 
 pub use data::{ArchivePlugin, GameData};
 pub use particles::{ParticleSystemDef, PreparedParticles};
