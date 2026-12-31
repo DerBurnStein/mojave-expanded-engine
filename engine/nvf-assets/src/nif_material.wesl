@@ -1368,6 +1368,9 @@ fn nif_fragment(
                 // No steeper than 45 degrees, however a triangle's texture is squeezed.
                 pbr_input.N = normalize(pbr_input.N - relief_tilt / max(1.0, length(relief_tilt)));
             }
+            // Nose, lips, lids and forehead at least as oily as they are on real faces; the oil is
+            // read back from the roughness.
+            skin_roughness = min(skin_roughness, mix(0.66, 0.52, relief.oil));
             skin_roughness = clamp(skin_roughness + relief.roughness, 0.35, 0.85);
             skin_relief_tint = relief.tint * relief.pigment;
         }

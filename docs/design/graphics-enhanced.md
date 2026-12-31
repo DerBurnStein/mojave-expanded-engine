@@ -6806,6 +6806,13 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   below]; how strong and how large the patches are is by eye. The mean of the colour stays within
   3 %, and a face's edge has as much of it as a body, so no seam shows at the neck [checked:
   `skin_relief.rs`].
+  The nose, the lips, the lids and the forehead shine more than the rest, in that order
+  [documented: Weyrich et al. 2006, "Analysis of Human Faces using a Measurement-Based Skin
+  Reflectance Model": the strongest reflection of 149 people is there, and the nose is the
+  smoothest]. The oil above is read from the normal map's alpha, which was taken to be high on the
+  nose and the lips; on six of the game's eight maps of heads it is nearly the same all over and
+  lowest on the lips [observed: the mean of each part; the two raiders' maps alone are oily], so
+  lips looked as dry as cheeks. The mask still counts where it is higher.
 - **Folds of skin** (`NVF_SKIN_FOLDS=1`, read at the start; off by default, its look is not
   settled) [design]: the diffuse light of a face takes only a fifth of its normal map's tilt in
   red and half in green (`NVF_SKIN_NORMAL_SMOOTH`), toward the mesh's own normal and at every

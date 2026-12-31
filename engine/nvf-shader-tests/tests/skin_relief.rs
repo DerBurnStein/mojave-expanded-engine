@@ -48,7 +48,7 @@ fn the_mirror_is_of_this_text() {
     assert_eq!(sum, MIRRORED, "skin_relief.wesl's functions changed: change the mirror in this file with them, then put this sum ({sum:#x}) in MIRRORED");
 }
 
-const MIRRORED: u64 = 0xf636_bbcc_223b_16f1;
+const MIRRORED: u64 = 0xafbe_f31b_0ab1_1b0b;
 
 fn number(name: &str) -> f32 {
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -85,6 +85,7 @@ struct Constants {
     clouds: f32,
     spots: f32,
     age_spots: f32,
+    oily: [f32; 4],
 }
 
 fn constants() -> Constants {
@@ -107,12 +108,14 @@ fn constants() -> Constants {
         clouds: number("SKIN_CLOUDS"),
         spots: number("SKIN_SPOTS"),
         age_spots: number("SKIN_AGE_SPOTS"),
+        oily: ["NOSE", "LIPS", "LIDS", "BROW"].map(|part| number(&format!("SKIN_OIL_{part}"))),
     }
 }
 
 struct Relief {
     slope: Vec2,
     roughness: f32,
+    oil: f32,
     tint: f32,
     pigment: [f32; 3],
 }
@@ -220,7 +223,7 @@ fn relief(k: &Constants, uv: Vec2, pixel: f32, kind: f32) -> Relief {
     let scale = if kind > 3.5 { k.body } else { 1.0 };
     let (at, drawn) = (uv * scale, pixel * scale);
     if kind < 0.5 || drawn * k.shine_cells >= 0.5 {
-        return Relief { slope: vec2(0.0, 0.0), roughness: 0.0, tint: 1.0, pigment: [1.0; 3] };
+        return Relief { slope: vec2(0.0, 0.0), roughness: 0.0, oil: 0.0, tint: 1.0, pigment: [1.0; 3] };
     }
     let old = if kind > 1.5 && kind < 2.5 { 1.0 } else { 0.0 };
     let place = |x: f32, y: f32, w: f32, h: f32| if kind < 2.5 { oval(uv, vec2(x, y), vec2(w, h)) } else { 0.0 };
@@ -229,6 +232,7 @@ fn relief(k: &Constants, uv: Vec2, pixel: f32, kind: f32) -> Relief {
     let nose = place(0.0, 0.445, 0.055, 0.07);
     let cheek = place(0.115, 0.47, 0.11, 0.12);
     let lips = place(0.0, 0.58, 0.075, 0.04);
+    let lids = place(0.09, 0.385, 0.06, 0.03);
     let wide = wave(at * 23.0).0;
     let cloud = wave(at * 61.0 + vec2(7.0, 0.0)).0;
     let patchy = 0.675 + 0.325 * wide;
@@ -247,6 +251,7 @@ fn relief(k: &Constants, uv: Vec2, pixel: f32, kind: f32) -> Relief {
     let middle = far * wave(at * k.shine_cells + vec2(3.0, 0.0)).0;
     let small = show(120.0, drawn) * wave(at * 120.0 + vec2(0.0, 5.0)).0;
     let shine = 0.6 * middle + 0.4 * small;
+    let oil = far * [nose, lips, lids, brow].iter().zip(k.oily).fold(0.0, |most: f32, (at, oil)| most.max(at * oil));
     let red = nose.max(cheek);
     let flush = 0.35 * far * wide - 0.45 * middle + 0.40 * small;
     let blood = k.flush * (1.0 + 0.6 * red) * if flush > 0.0 { flush } else { 0.45 * flush };
@@ -254,7 +259,7 @@ fn relief(k: &Constants, uv: Vec2, pixel: f32, kind: f32) -> Relief {
     let aged = k.age_spots * old * (1.0 - lips) * spots(at, bend, 27.0, 0.22, drawn);
     let brown = k.clouds * (0.6 * far * cloud + 0.5 * show(210.0, drawn) * wave(at * 210.0 + vec2(11.0, 0.0)).0) + dots + aged;
     let pigment = std::array::from_fn(|c| (-(blood * k.blood[c] + brown * k.brown[c])).exp());
-    Relief { slope: slope * scale, roughness: k.shine * shine, tint: 1.0 - k.pore_tint * (deep * share).min(1.0) + 0.03 * shine, pigment }
+    Relief { slope: slope * scale, roughness: k.shine * shine, oil, tint: 1.0 - k.pore_tint * (deep * share).min(1.0) + 0.03 * shine, pigment }
 }
 // The mirror's end.
 
@@ -312,7 +317,7 @@ fn it_shows_nothing_finer_than_the_drawn_pixels() {
         assert_eq!(show(cells, 0.3 / cells), 1.0);
     }
     for r in patch(2.0, CHEEK, 0.3, 0.01) {
-        assert_eq!((r.slope, r.roughness, r.tint, r.pigment), (Vec2::ZERO, 0.0, 1.0, [1.0; 3]));
+        assert_eq!((r.slope, r.roughness, r.oil, r.tint, r.pigment), (Vec2::ZERO, 0.0, 0.0, 1.0, [1.0; 3]));
     }
 }
 
@@ -368,6 +373,26 @@ fn the_uneven_colour_ends_without_an_edge() {
     let neck = uneven(&patch(1.0, vec2(0.5, 0.92), 0.10, 0.5 / FACE_MM), 1);
     let body = uneven(&patch(4.0, vec2(0.3, 0.6), 0.10 * FACE_MM / BODY_MM, 0.5 / BODY_MM), 1);
     assert!((0.7..1.4).contains(&(neck / body)), "{neck} at the neck, {body} on the body");
+}
+
+/// The nose shines most, then lips, lids and forehead; the jaw, the neck, hands and bodies are
+/// left as their pictures have them, and far off everything is.
+#[test]
+fn the_nose_the_lips_the_lids_and_the_forehead_shine() {
+    let k = constants();
+    let near = 0.5 / FACE_MM;
+    let oil = |x: f32, y: f32| [1.0, 2.0].map(|kind| relief(&k, vec2(x, y), near, kind).oil);
+    let [nose, lips, lid, brow] = [(0.5, 0.445), (0.5, 0.58), (0.41, 0.385), (0.5, 0.28)].map(|(x, y)| oil(x, y)[0]);
+    assert!(nose >= lips && lips > lid && lid > brow && brow > 0.2 && nose < 0.8, "nose {nose}, lips {lips}, lid {lid}, forehead {brow}");
+    assert_eq!(oil(0.59, 0.385)[0], lid, "both sides alike");
+    for (part, x, y) in [("jaw", 0.25, 0.62), ("temple", 0.18, 0.30), ("neck", 0.5, 0.92)] {
+        assert_eq!(oil(x, y), [0.0; 2], "{part}");
+    }
+    for kind in [3.0, 4.0] {
+        assert!(patch(kind, vec2(0.5, 0.45), 0.5, near).iter().all(|r| r.oil == 0.0), "kind {kind}");
+    }
+    let fading = [0.5, 0.7, 0.9, 1.0].map(|part| relief(&k, vec2(0.5, 0.445), 0.5 / k.shine_cells * part, 1.0).oil);
+    assert!(fading[0] == nose && fading[1] < nose && fading[2] < fading[1] && fading[3] == 0.0, "{fading:?}");
 }
 
 /// Each part of the face has its own: creases run across the forehead and down the lips, an old

@@ -13,6 +13,8 @@ struct SkinRelief {
     slope: vec2<f32>,
     // Added to the perceptual roughness: skin's shine is uneven.
     roughness: f32,
+    // How oily this part of the face is at least, 0 to 1 (as `skin_oil` in nif_material.wesl).
+    oil: f32,
     // The colour's factor: darker in the pores.
     tint: f32,
     // The colour's factor for its two pigments, more in one place than in another.
@@ -29,6 +31,15 @@ const SKIN_CREASE_LIPS: f32 = 0.144;
 const SKIN_PORE: f32 = 0.090;
 const SKIN_SHINE: f32 = 0.10;
 const SKIN_PORE_TINT: f32 = 0.22;
+// Which parts of a face shine [documented: Weyrich et al. 2006, "Analysis of Human Faces using a
+// Measurement-Based Skin Reflectance Model", 149 people: the strongest reflection on the nose, the
+// lids, the lips and the forehead, the nose the smoothest]. The game's own masks hold nearly the
+// same everywhere, and least on the lips [observed: six of eight normal maps of heads]. How much
+// is by eye [design].
+const SKIN_OIL_NOSE: f32 = 0.62;
+const SKIN_OIL_LIPS: f32 = 0.60;
+const SKIN_OIL_LIDS: f32 = 0.45;
+const SKIN_OIL_BROW: f32 = 0.35;
 // Cells across one unit of the texture coordinates. A face and a hand are about 400 mm to the
 // unit, a body's skin about three times that [observed: the race models].
 const SKIN_PORE_CELLS: f32 = 310.0;
@@ -161,7 +172,7 @@ fn skin_relief(uv: vec2<f32>, pixel: f32, kind: f32) -> SkinRelief {
     let at = uv * scale;
     let drawn = pixel * scale;
     if kind < 0.5 || drawn * SKIN_SHINE_CELLS >= 0.5 {
-        return SkinRelief(vec2(0.0), 0.0, 1.0, vec3(1.0));
+        return SkinRelief(vec2(0.0), 0.0, 0.0, 1.0, vec3(1.0));
     }
     let old = select(0.0, 1.0, kind > 1.5 && kind < 2.5);
     var brow = 0.0;
@@ -169,12 +180,14 @@ fn skin_relief(uv: vec2<f32>, pixel: f32, kind: f32) -> SkinRelief {
     var nose = 0.0;
     var cheek = 0.0;
     var lips = 0.0;
+    var lids = 0.0;
     if kind < 2.5 {
         brow = skin_oval(uv, vec2(0.0, 0.28), vec2(0.20, 0.09));
         eye = skin_oval(uv, vec2(0.165, 0.39), vec2(0.05, 0.05));
         nose = skin_oval(uv, vec2(0.0, 0.445), vec2(0.055, 0.07));
         cheek = skin_oval(uv, vec2(0.115, 0.47), vec2(0.11, 0.12));
         lips = skin_oval(uv, vec2(0.0, 0.58), vec2(0.075, 0.04));
+        lids = skin_oval(uv, vec2(0.09, 0.385), vec2(0.06, 0.03));
     }
     // The fine lines are stronger in some places than in others, without a rule to the eye.
     let wide = skin_wave(at * 23.0).x;
@@ -202,6 +215,7 @@ fn skin_relief(uv: vec2<f32>, pixel: f32, kind: f32) -> SkinRelief {
     let middle = far * skin_wave(at * SKIN_SHINE_CELLS + vec2(3.0, 0.0)).x;
     let small = skin_show(120.0, drawn) * skin_wave(at * 120.0 + vec2(0.0, 5.0)).x;
     let shine = 0.6 * middle + 0.4 * small;
+    let oil = far * max(max(SKIN_OIL_NOSE * nose, SKIN_OIL_LIPS * lips), max(SKIN_OIL_LIDS * lids, SKIN_OIL_BROW * brow));
     // The pigments. A face's edges have as much as a body, so there is no seam at the neck.
     let red = max(nose, cheek);
     // Paler places less than redder ones: too little blood looks green.
@@ -211,5 +225,5 @@ fn skin_relief(uv: vec2<f32>, pixel: f32, kind: f32) -> SkinRelief {
     let aged = SKIN_AGE_SPOTS * old * (1.0 - lips) * skin_spots(at, bend, 27.0, 0.22, drawn);
     let brown = SKIN_CLOUDS * (0.6 * far * cloud + 0.5 * skin_show(210.0, drawn) * skin_wave(at * 210.0 + vec2(11.0, 0.0)).x) + spots + aged;
     let pigment = exp(-(blood * SKIN_BLOOD + brown * SKIN_BROWN));
-    return SkinRelief(slope * scale, SKIN_SHINE * shine, 1.0 - SKIN_PORE_TINT * min(pores.z, 1.0) + 0.03 * shine, pigment);
+    return SkinRelief(slope * scale, SKIN_SHINE * shine, oil, 1.0 - SKIN_PORE_TINT * min(pores.z, 1.0) + 0.03 * shine, pigment);
 }
