@@ -19,6 +19,9 @@ import bevy_pbr::render::mesh_bindings::mesh;
 // anti-tiling").
 @if(MESH_TERRAIN_BLEND && BINDLESS) import nvforever::terrain_weights::{terrain_height, terrain_ordered_shares, terrain_height_weights};
 @if(MESH_TERRAIN_BLEND && BINDLESS) import nvf_assets::terrain_sampling::{TerrainFootprint, TerrainTaps, terrain_hex3, terrain_normal_tap, terrain_unit_normal, terrain_world_normal};
+// [design] The torn contact edge (nif_contact.rs), only with the contact shape `edge`.
+@if(MESH_TERRAIN_BLEND && NVF_CONTACT_EDGE) import nvf_assets::nif_contact::{ContactFace, ContactLevels, contact_height, contact_levels, contact_luminance, contact_none, contact_normal_share, contact_place, contact_reach, contact_share, contact_soft, contact_step};
+@if(MESH_TERRAIN_BLEND && NVF_CONTACT_EDGE && NVF_PHYSICAL_PBR) import nvf_assets::terrain_macro::terrain_macro_apply;
 
 struct NifSurface {
     // x start angle (cosine), y stop angle (cosine), z start opacity, w stop opacity;
@@ -176,6 +179,10 @@ struct NifSurface {
     detail: f32,
     detail_colour: vec3<f32>,
     detail_normal: vec3<f32>,
+    // The torn edge: the height over the ground, what lies there, half the border's width.
+    @if(NVF_CONTACT_EDGE) above: f32,
+    @if(NVF_CONTACT_EDGE) levels: ContactLevels,
+    @if(NVF_CONTACT_EDGE) soft: f32,
 }
 
 // [design] Round 10a: what the lookup needs of the fragment besides its position: the
@@ -839,9 +846,10 @@ struct NifSurface {
 // the layers serve. `status` is LOOKUP_SUCCESS when either serves it. #2661 review: the
 // contact weight is faded by the face's steepness (`mesh_terrain_steepness` of
 // `inputs.up`), for every contact shape and so in the weight view too.
-@if(MESH_TERRAIN_BLEND) fn mesh_terrain_lookup(instance_index: u32, world: vec3<f32>, mesh_normal: vec3<f32>, inputs: MeshTerrainInputs) -> MeshTerrainLookup {
+@if(MESH_TERRAIN_BLEND) fn mesh_terrain_lookup(instance_index: u32, world: vec3<f32>, mesh_normal: vec3<f32>, inputs: MeshTerrainInputs, @if(NVF_CONTACT_EDGE) face: ContactFace) -> MeshTerrainLookup {
     let s = nif_surface(instance_index);
-    var r = MeshTerrainLookup(LOOKUP_OUT_OF_RANGE, 0.0, vec3(0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), 0.0, vec3(0.0), vec3(0.0, 1.0, 0.0));
+    @if(!NVF_CONTACT_EDGE) var r = MeshTerrainLookup(LOOKUP_OUT_OF_RANGE, 0.0, vec3(0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), 0.0, vec3(0.0), vec3(0.0, 1.0, 0.0));
+    @if(NVF_CONTACT_EDGE) var r = MeshTerrainLookup(LOOKUP_OUT_OF_RANGE, 0.0, vec3(0.0), vec3(0.0, 0.0, 1.0), vec3(0.0, 1.0, 0.0), 0.0, vec3(0.0), vec3(0.0, 1.0, 0.0), 0.0, contact_none(), 1.0);
     let game = vec3(world.x, -world.z, world.y);
     let cell = vec2<i32>(floor(game.xy / CELL_SIZE));
     let slot = cell - vec2<i32>(s.mesh_terrain_origin.xy);
@@ -875,7 +883,13 @@ struct NifSurface {
     let n_length = length(mesh_normal);
     let cos_angle = select(dot(mesh_normal / max(n_length, 1e-6), r.normal), 1.0, n_length < 1e-6);
     let widths = vec3(s.mesh_terrain_widths.x, s.mesh_terrain.x, s.mesh_terrain_widths.y);
-    let contact = mesh_terrain_weight(u32(s.mesh_terrain.z), widths, game.z - height, cos_angle) * mesh_terrain_steepness(inputs.up);
+    @if(!NVF_CONTACT_EDGE) let contact = mesh_terrain_weight(u32(s.mesh_terrain.z), widths, game.z - height, cos_angle) * mesh_terrain_steepness(inputs.up);
+    // The torn edge: 1 where the landscape can show at all; how much of it does is decided
+    // with both surfaces' heights, once they are read (`mesh_contact_edge`).
+    @if(NVF_CONTACT_EDGE) r.above = game.z - height;
+    @if(NVF_CONTACT_EDGE) r.levels = contact_levels(game.xy, r.above, select(mesh_normal.y / max(n_length, 1e-6), 1.0, n_length < 1e-6), vec4(widths.yxz, s.mesh_terrain_widths.z));
+    @if(NVF_CONTACT_EDGE) r.soft = contact_soft(max(abs(face.rise.x), abs(face.rise.y)), max(length(inputs.ddx), length(inputs.ddy)));
+    @if(NVF_CONTACT_EDGE) let contact = contact_reach(r.levels, r.above, r.soft);
     if contact == 0.0 && u32(s.mesh_terrain.y) == 0u { r.status = LOOKUP_NO_CONTACT; return r; }
     let quadrant = select(0u, 1u, local.x >= f32(GRID) * 0.5) + select(0u, 2u, local.y >= f32(GRID) * 0.5);
     let colour_quadrant = terrain_colour_valid(instance_index, slot, quadrant);
@@ -930,7 +944,10 @@ struct NifSurface {
         if colour_valid && r.detail < 1.0 { r.colour = terrain_colour_mips(instance_index, slot, uv, resolution, levels); }
         @if(BINDLESS) if r.detail > 0.0 {
             let entry = u32(slot.y * 3 + slot.x) * 4u + quadrant;
-            let d = mesh_terrain_detail(instance_index, entry, terrain_triangle(entry, quadrant, square, f, triangle), game.xy, cell, inputs);
+            @if(!NVF_CONTACT_EDGE) let d = mesh_terrain_detail(instance_index, entry, terrain_triangle(entry, quadrant, square, f, triangle), game.xy, cell, inputs);
+            // The torn edge goes up steep faces: the layers are read as if the ground were bent up.
+            @if(NVF_CONTACT_EDGE) let bent = MeshTerrainInputs(inputs.distance, contact_step(inputs.ddx, face.normal, face.rise.x), contact_step(inputs.ddy, face.normal, face.rise.y), inputs.bias, inputs.full, inputs.up);
+            @if(NVF_CONTACT_EDGE) let d = mesh_terrain_detail(instance_index, entry, terrain_triangle(entry, quadrant, square, f, triangle), contact_place(game.xy, face.normal, r.above), cell, bent);
             r.detail_colour = d.colour;
             r.detail_normal = d.normal;
         }
@@ -949,6 +966,58 @@ struct NifSurface {
     let mixed = mix(t.normal, t.detail_normal, t.detail);
     if dot(mixed, mixed) < 1e-12 { return t.detail_normal; }
     return normalize(mixed);
+}
+
+// [design] The torn edge's second half (nif_contact.wesl): the lookup's weight becomes the
+// landscape's share, and its targets the landscape as the ground beside the model is drawn:
+// with the broad variation of Physical lighting, and a normal that turns into the model's up
+// a steep face. `height` is the model's surface height (0 to 1), or negative where it has none:
+// then its colour as drawn, `colour`, stands in, against its picture's mean around `uv`.
+// `shading` is the model's shading normal. The ground's own height comes from its colour
+// against the colour cache's mean over about a metre, the level with 64 texels a cell.
+@if(MESH_TERRAIN_BLEND && NVF_CONTACT_EDGE) fn mesh_contact_edge(instance_index: u32, found: MeshTerrainLookup, world: vec3<f32>, camera: vec3<f32>, height: f32, colour: vec3<f32>, uv: vec2<f32>, shading: vec3<f32>) -> MeshTerrainLookup {
+    var r = found;
+    if r.status != LOOKUP_SUCCESS || r.weight <= 0.0 { return r; }
+    let origin = nif_surface(instance_index).mesh_terrain_origin.xy;
+    let place = vec2(world.x, -world.z) / CELL_SIZE;
+    let cell = floor(place);
+    let quadrant = select(0u, 1u, place.x - cell.x >= 0.5) + select(0u, 2u, place.y - cell.y >= 0.5);
+    let slot = vec2<i32>(cell - origin);
+    var middle = 0.0;
+    if terrain_colour_valid(instance_index, slot, quadrant) {
+        let resolution = terrain_resolution(instance_index);
+        let atlas = (place - origin) / 3.0;
+        middle = contact_luminance(terrain_colour_level(instance_index, slot, vec2(atlas.x, 1.0 - atlas.y), resolution, max(terrain_last_level(resolution) - 6, 0)));
+    }
+    var model = height;
+    if height < 0.0 {
+        let size = base_color_size(instance_index);
+        let around = base_color_texel_level(instance_index, (standard_material(instance_index).uv_transform * vec3(uv, 1.0)).xy, max(log2(f32(max(size.x, size.y))) - 4.0, 0.0));
+        model = contact_height(colour, contact_luminance(around.rgb));
+    }
+    r.weight *= contact_share(r.levels, r.above, model, contact_height(mesh_terrain_target_colour(r), middle), r.soft);
+    if r.weight <= 0.0 { return r; }
+    @if(NVF_PHYSICAL_PBR) {
+        let broad = terrain_macro_apply(world, camera, mesh_terrain_target_colour(r), vec3(0.0, 1.0, 0.0), LAND_ROUGHNESS).albedo;
+        r.colour = broad;
+        r.detail_colour = broad;
+    }
+    let normal = mesh_terrain_blend_normal(shading, mesh_terrain_target_normal(r), contact_normal_share(r.levels, r.above));
+    r.normal = normal;
+    r.detail_normal = normal;
+    return r;
+}
+
+// [design] The torn edge's input of the model's face: its geometric normal in game space, on
+// the interpolated normal's side (that one where the derivatives say nothing), and the
+// height's change across a pixel, from the world position's derivatives.
+@if(MESH_TERRAIN_BLEND && NVF_CONTACT_EDGE) fn mesh_contact_face(dx: vec3<f32>, dy: vec3<f32>, mesh_normal: vec3<f32>) -> ContactFace {
+    let across = cross(dx, dy);
+    let size = length(across);
+    var n = mesh_normal;
+    if size > 1e-6 * length(dx) * length(dy) { n = across * (select(1.0, -1.0, dot(across, mesh_normal) < 0.0) / size); }
+    n = n / max(length(n), 1e-6);
+    return ContactFace(vec3(n.x, -n.z, n.y), vec2(dx.y, dy.y));
 }
 
 // [design] The aid's view: 0 surface, 1 weight, 2 normal, 3 selection, 4 status.

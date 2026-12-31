@@ -1999,6 +1999,42 @@ burn-map binding or synchronization, so full shading still differs through scorc
 separately lit overflow layers (composed before lighting, above), shadows/occlusion and
 mesh geometry/coverage. The row stays height-8.
 
+**Torn edge** (shape `edge`; `NVF_MESH_BLEND_EDGE=1`, read at the start, makes the row draw it;
+off by default, its look and cost are not settled) [design]. The even band fades one sharp
+surface into another, which reads as an airbrushed smear beside high-resolution textures, and it
+stops where faces are steep, so walls and rocks keep a hard line at their foot. With `edge`
+(nvf-assets `nif_contact.wesl`, CPU statement and tests in `nif_contact.rs`) the landscape's
+material lies against the model as loose ground does:
+
+- a *pile* of uneven height at the foot, 1 to 17 units against steep faces and to 21 on slopes
+  and flat tops, from world-placed noise of about 2 m, 0.6 m and 0.2 m; the lowest 1.5 units
+  are always covered;
+- *drifts* on flat tops up to about 25 units over the ground, in patches where the pile is high;
+- *dirt* that thins out up steep faces, to 10 to 40 units.
+
+Floors, pavements, kerbs and platforms are kept clean: on the flat tops of models that are not the
+landscape's own (`kept_clean`: the folder `landscape`, or a file name with road, rock, cliff or
+boulder) pile and drifts lie 6 units lower, which leaves about a third of the sand and none more
+than 15 units over the ground. The path decides the amount only, never whether a shape blends;
+neither height nor shape tells a road from a floor. A source material that both kinds share gets one
+clone for each.
+
+Where they end, the two surfaces' fine heights compete: the model's (its height where it has
+one, else its colour as drawn against its picture's mean) moves the border by up to 6 units, the
+ground's (its colour against the cache's mean over about a metre) by up to 4, so cracks fill
+first, stones stay out, and the border is about 1.5 units wide close up, wider by a pixel's
+change of height with the distance. The pattern depends on the place in the world alone, never on a model's
+texture coordinates, so it goes on across the joint of two models.
+
+Up a steep face the layers are read as if the ground were bent up along it (`contact_place`: the
+place moves by the height over `1 + n.z`, against the face's horizontal normal), which keeps the
+texture's size on a face of any steepness; the 60 to 80 degree fade is not needed. The
+derivatives are bent with it. The shading normal turns from the ground's to the model's over the
+pile's height, a fillet. Under Physical lighting the target also takes the ground's broad
+variation (`terrain_macro_apply`), which the even band leaves out. The band scales every height
+(8: as above). The early stop is kept: the noise and the best case of both heights decide before
+any texture is read.
+
 **Test aid** `NVF_PLAY_TEST_MESH_BLEND=[band:]view[:shape[:resolution[:shading[:flat,steep]]]]`
 overrides the row for comparison runs and is not stored; a malformed value is refused in
 the log and the row decides. Omitted parts take the row's look.
@@ -2007,10 +2043,10 @@ the log and the row decides. Omitted parts take the row's look.
 | --- | --- | --- |
 | band | positive finite number | 8 |
 | view | `surface`; diagnostics `weight` (blue 0 to red 1, unlit), `normal` (the ground triangle's game-space normal as `0.5 + 0.5 n`, unlit), `selection` (a lit green tint on converted shapes), `status` (unlit: magenta outside the region, red no height, orange the quadrant's colour not captured, cyan a bilinear tap rejected, green success brightening with the weight) | (required) |
-| shape | `height`; aid-only `penetration` (`1 - smoothstep(-2, 0, d)`), `hybrid` (v2: the band widened with the angle between the unperturbed mesh normal and the ground, from the flat width parallel to the ground ramping to the band at 5 degrees, the band from 5 to 35 degrees, ramping to the steep width at 75 degrees; the larger of that height band and the penetration term), `hybrid-v1` (round 5's orientation-gated band) | `height` |
+| shape | `height`; aid-only `penetration` (`1 - smoothstep(-2, 0, d)`), `hybrid` (v2: the band widened with the angle between the unperturbed mesh normal and the ground, from the flat width parallel to the ground ramping to the band at 5 degrees, the band from 5 to 35 degrees, ramping to the steep width at 75 degrees; the larger of that height band and the penetration term), `hybrid-v1` (round 5's orientation-gated band), `edge` (the torn edge, above) | `height` |
 | resolution | `512`, `1024`, `2048` | `512` (round 10b; `1024` before) |
 | shading | `albedo` (colour only), `full` | `full` |
-| flat,steep | hybrid's widths, `flat <= band <= steep`; only with `hybrid` | `band / 16`, `6 band` |
+| flat,steep | hybrid's widths, `flat <= band <= steep`; with `edge` the strengths of its drifts and its dirt, 0 to 1; with no other shape | `band / 16`, `6 band`; `1,1` |
 
 Old short forms keep working with these defaults (`24:status` is band 24, `height`, 512,
 full). `NVF_PLAY_TEST_MESH_BLEND_DETAIL=colour` (round 10a) keeps the colour cache alone for
