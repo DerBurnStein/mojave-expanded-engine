@@ -1217,9 +1217,14 @@ impl DirtySpecializations {
                     .chain(self.iter_visible_changed_renderables(render_visible_mesh_entities)),
             )
         })
+        // NVForever patch: as in `iter_to_specialize`, only those that are still visible. One that
+        // left the view while it waited would be binned unseen, and again when it comes back.
         .chain(
             last_frame_view_pending_queues
                 .iter()
+                .filter(|(entity, main_entity)| {
+                    render_visible_mesh_entities.entity_pair_is_visible(*entity, *main_entity)
+                })
                 .map(|(entity, main_entity)| (entity, main_entity)),
         );
 

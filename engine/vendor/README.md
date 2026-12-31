@@ -347,7 +347,10 @@ while the main pass's program for it in the same view is not built
 thing newly in view was drawn seconds before its colour and the clear colour stood in
 its place [observed 2026-12-31, a cold cache: 3 to 10 s, a warm one 14 ms]. It comes
 whole, as soon as its colour can be drawn. Deferred materials and views without a main
-pass are as before.
+pass are as before. With it, `../bevy_render/src/camera.rs`
+`DirtySpecializations::iter_to_queue` retries a pending thing only while it is visible, as
+`iter_to_specialize` does: one that left the view while it waited was binned unseen, and
+again when it came back, which panics (tested in nvforever `pipeline_gate.rs`).
 
 Motion-vector prepass work ([design, #4934]): `src/prepass/mod.rs` updates
 previous mesh transforms only while an active 3D or shadow view uses
