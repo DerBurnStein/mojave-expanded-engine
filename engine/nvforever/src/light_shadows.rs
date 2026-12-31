@@ -180,6 +180,14 @@
 //!   under the loading screen (<f> faces, <s> into the static cache, <m> moving casters kept
 //!   out of it); <c> casting, <u> of them not drawn yet; <o> of those pre-drawn out of view`.
 //!   Aid `NVF_LIGHT_SHADOW_PREDRAW=0` (none pre-drawn, in view or not).
+//!   Whoever walks, and every fan and flag, marks the faces it is in each frame, so with any of
+//!   them near a lamp the wait ends only at [`PREDRAW_CAP_SECS`] [observed: worker 35's runs of
+//!   2026-12-31: it was the last thing 95 of 138 travel screens waited for, 2.95 s each, rooms
+//!   ready after about 1 s; one screen drew 12,166 faces of 8 lamps]. With
+//!   `NVF_LIGHT_SHADOW_STILL=1` (off by default) the pre-draw is for what stands still
+//!   ([`owes`]): a lamp never drawn, faces whose cache is out of date or is to be composited, and
+//!   a redraw that is due for casters that were not ready. What only moves draws on the lamps'
+//!   budget and turns meanwhile, as in play, so it is as far as in play when the screen goes.
 //! - **Kept shadow phases** (2026-11-19, the patched bevy_pbr: engine/vendor/README.md "kept
 //!   shadow phases"). A held light's shadow phases, pipeline keys and specialized pipelines
 //!   outlive its views while it keeps its slot, so switching it on again queues and
@@ -776,6 +784,14 @@ struct LampState {
     drew_fresh: bool,
 }
 
+/// Whether the pre-draw under a loading screen still has something to do at a lamp that no moving
+/// caster will mark again a frame later (`NVF_LIGHT_SHADOW_STILL=1`): its first draw, a cache out
+/// of date, the moving casters to be put back over a cache drawn anew, a redraw that is due. A
+/// lamp on the plain path has no cache: one that moves marks itself in full each frame.
+fn owes(s: &LampState) -> bool {
+    s.fresh || s.settle_at != 0 || (!s.plain && (s.static_dirty | s.pending) != 0)
+}
+
 impl LampState {
     fn dirty_all_maps(&mut self) {
         (self.dirty, self.static_dirty, self.pending) = (ALL_FACES, ALL_FACES, 0);
@@ -830,6 +846,9 @@ struct LampShadowState {
     since: f32,
     /// The performance pass's counts since the last summary ([`Pass`]).
     pass: Pass,
+    /// The pre-draw under a loading screen is for what stands still ([`owes`],
+    /// `NVF_LIGHT_SHADOW_STILL=1`).
+    still: bool,
     /// What the lamps drew under the loading screen that is up ([`predrawing`]).
     predraw: Predraw,
     /// The point lights' cube side before a mode set its own, given back when the row is
@@ -1014,8 +1033,12 @@ pub struct LightShadowsPlugin(pub LightShadowMode);
 
 impl Plugin for LightShadowsPlugin {
     fn build(&self, app: &mut App) {
+        let still = std::env::var("NVF_LIGHT_SHADOW_STILL").is_ok_and(|v| v.trim() == "1");
+        if still {
+            info!("light shadows: a loading screen waits for the shadows of what stands still only (NVF_LIGHT_SHADOW_STILL=1)");
+        }
         app.insert_resource(LightShadows::of(self.0))
-            .init_resource::<LampShadowState>()
+            .insert_resource(LampShadowState { still, ..default() })
             .init_resource::<LightShadowsIdle>()
             .init_resource::<MapTextureInputs>()
             .init_resource::<HoldLightShadowMaps>()
@@ -2096,6 +2119,9 @@ fn shadow_lights(
     // the screen comes down.
     let screen_up = loading.as_ref().is_some_and(|l| l.active());
     let predraw = predrawing(tune.is_some(), predraw_on(), screen_up, loading.as_ref().is_some_and(|l| l.render_busy));
+    // Which lamps it is for: all, or those that owe something that stands still ([`owes`]).
+    let still = state.still;
+    let ahead = move |s: &LampState| predraw && (!still || owes(s));
     if predraw && state.predraw.began.is_none() {
         state.predraw.began = Some(time.elapsed_secs());
     }
@@ -2725,7 +2751,7 @@ fn shadow_lights(
     // are done: shown to Bevy's culling (vendored bevy_light `NvfShadowLightsShown`), which
     // finds their casters and marks them visible, so the renderer draws their maps; the
     // nearest few a frame. Their faces out of view go into the static cache as any.
-    let to_draw = |s: &LampShadowState, e: &Entity| s.lamps.get(e).is_some_and(|s| s.fresh || s.dirty != 0);
+    let to_draw = |s: &LampShadowState, e: &Entity| s.lamps.get(e).is_some_and(|s| if still { owes(s) } else { s.fresh || s.dirty != 0 });
     let shown_now = if predraw {
         // Only a lamp in view never drawn keeps the others waiting (it draws this frame,
         // with no budget): one whose faces are marked again every frame (a fan, a flag in
@@ -2758,13 +2784,13 @@ fn shadow_lights(
     // The faces of each point light that can show in the camera's view (all for a spot
     // light, one never drawn, a transient, or with face culling off): a marked face out of
     // view stays marked, held, until it comes into view.
-    let cull = face_cull_on() && !hold_all && !predraw;
+    let cull = face_cull_on() && !hold_all;
     let in_view: Vec<u8> = lamps
         .iter()
         .map(|l| {
-            let fresh = state.lamps.get(&l.entity).is_none_or(|s| s.fresh);
+            let whole = state.lamps.get(&l.entity).is_none_or(|s| s.fresh || ahead(s));
             match view {
-                Some(v) if cull && !l.spot && !l.transient && !fresh => faces_in_view(v, l.at, l.range, FACE_VIEW_MARGIN),
+                Some(v) if cull && !l.spot && !l.transient && !whole => faces_in_view(v, l.at, l.range, FACE_VIEW_MARGIN),
                 _ => ALL_FACES,
             }
         })
@@ -2820,7 +2846,7 @@ fn shadow_lights(
         let budget = if l.transient { &mut transient_draws } else { &mut draws };
         // A light that changed cube texture draws whatever the frame's draws: until it has,
         // its new cubes cast nothing.
-        let draw = if want != 0 && l.seen && takes_budget(budget, hold_all || predraw || s.reslot) { want } else { 0 };
+        let draw = if want != 0 && l.seen && takes_budget(budget, hold_all || ahead(s) || s.reslot) { want } else { 0 };
         s.waiting = if want != 0 && draw == 0 { s.waiting.saturating_add(1) } else { 0 };
         if s.waiting > 0 && l.seen {
             state.pass.waited += 1;
@@ -2887,8 +2913,8 @@ fn shadow_lights(
     // composites may follow) or lamps, seen or not, still have marked faces; at most
     // PREDRAW_CAP_SECS. When the screen comes down, what was pre-drawn is logged.
     let busy = predraw && {
-        let drew = lamps.iter().any(|l| !l.transient && drawing.contains_key(&l.entity));
-        let waiting = lamps.iter().any(|l| !l.transient && state.lamps.get(&l.entity).is_some_and(|s| s.fresh || s.dirty != 0 || s.settle_at != 0));
+        let drew = !still && lamps.iter().any(|l| !l.transient && drawing.contains_key(&l.entity));
+        let waiting = lamps.iter().any(|l| !l.transient && state.lamps.get(&l.entity).is_some_and(|s| owes(s) || (!still && s.dirty != 0)));
         predraw_busy(drew, waiting, state.predraw.began.map_or(0.0, |b| time.elapsed_secs() - b))
     };
     if let Some(loading) = loading.as_mut() {
@@ -4279,6 +4305,73 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_still_pre_draw_owes_nothing_for_what_only_moves() {
+        assert!(!owes(&test_state(false, 0)), "drawn");
+        assert!(!owes(&test_state(false, ALL_FACES)), "marked by an actor: the composite, on its turn");
+        assert!(owes(&test_state(true, ALL_FACES)), "never drawn");
+        assert!(owes(&LampState { static_dirty: 1, ..test_state(false, 1) }), "a cache out of date");
+        assert!(owes(&LampState { pending: 2, ..test_state(false, 2) }), "the moving ones to be put back over a new cache");
+        assert!(owes(&LampState { settle_at: 9, ..test_state(false, 0) }), "casters were not ready: a redraw is due");
+        assert!(!owes(&LampState { plain: true, static_dirty: ALL_FACES, ..test_state(false, ALL_FACES) }), "a lamp that moves");
+    }
+
+    /// Somebody walks about before a lamp in view while a loading screen is up. Through the plugin
+    /// itself: the pre-draw for all marked faces never has an end, that for what stands still has
+    /// one, and the walker's shadow is still drawn anew in every frame, then and after the screen.
+    #[test]
+    fn a_walker_by_a_lamp_does_not_hold_a_screen_that_waits_for_what_stands_still() {
+        #[derive(Resource)]
+        struct Walker(Entity);
+        for still in [false, true] {
+            let mut sky = crate::sky::SkyState::default();
+            (sky.shadow_distance, sky.shadow_reach) = (4000.0, 1.0);
+            let mut app = App::new();
+            // As above: without a renderer some of Bevy's systems are skipped.
+            app.set_error_handler(bevy::ecs::error::warn)
+                .add_plugins((MinimalPlugins, AssetPlugin::default(), TransformPlugin))
+                .init_asset::<Image>()
+                .add_plugins((bevy::mesh::MeshPlugin, bevy::camera::CameraPlugin, bevy::light::LightPlugin))
+                .insert_resource(sky)
+                .insert_resource(nvf_play::loading::Loading::starting_for_test(false))
+                .add_plugins(LightShadowsPlugin(LightShadowMode::Quality))
+                .add_systems(Update, |walker: Res<Walker>, mut at: Query<&mut Transform>, mut n: Local<f32>| {
+                    *n += 7.0;
+                    at.get_mut(walker.0).unwrap().translation.x = *n % 60.0;
+                });
+            let world = app.world_mut();
+            world.resource_mut::<LampShadowState>().still = still;
+            world.spawn((Camera3d::default(), crate::fly::FlyCam { yaw: 0.0, pitch: 0.0, speed: 0.0 }));
+            let light = PointLight { range: 600.0, intensity: 1000.0, ..default() };
+            let light = world.spawn((light, ShadowSource(SourceKind::Attached), Transform::from_xyz(0.0, 0.0, -300.0))).id();
+            let bounds = Aabb::from_min_max(Vec3::splat(-150.0), Vec3::splat(150.0));
+            world.spawn((Mesh3d::default(), Transform::from_xyz(0.0, 0.0, -500.0), Visibility::Visible, bounds));
+            let rig = crate::limbs::ActorRig { reference: 7, base: 8, body: 8, skeleton: String::new(), skel: default(), nodes: vec![], base_scale: 1.0 };
+            let rig = world.spawn((rig, Transform::default(), Visibility::Visible)).id();
+            let part = world.spawn((Mesh3d::default(), Transform::from_xyz(0.0, 0.0, -450.0), Visibility::Visible, bounds, ChildOf(rig))).id();
+            world.insert_resource(Walker(part));
+            let mut held = Vec::new();
+            let mut drawn = 0;
+            for _ in 0..24 {
+                app.update();
+                held.push(app.world().resource::<nvf_play::loading::Loading>().lamp_shadows_busy);
+                drawn += usize::from(app.world().resource::<LampShadowState>().lamps.get(&light).is_some_and(|s| s.composite != 0));
+            }
+            let state = app.world().resource::<LampShadowState>();
+            assert!(state.lamps.get(&light).is_some_and(|s| !s.fresh), "still {still}: the lamp casts and has drawn");
+            assert!(held[..6].contains(&true), "still {still}: the screen waited for its first draw: {held:?}");
+            assert_eq!(held[16..], [!still; 8], "still {still}: {held:?}");
+            assert!(drawn >= 8, "still {still}: the walker is drawn over the lamp's cache as it goes: {drawn}");
+            // The screen goes: the walker's shadow goes on.
+            app.world_mut().insert_resource(nvf_play::loading::Loading::default());
+            for _ in 0..3 {
+                app.update();
+                let s = app.world().resource::<LampShadowState>().lamps[&light];
+                assert!(s.composite != 0 && !owes(&s), "still {still}: drawn in the frame it moved in");
+            }
+        }
     }
 
     #[test]
