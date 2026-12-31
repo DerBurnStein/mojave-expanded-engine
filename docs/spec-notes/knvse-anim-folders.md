@@ -173,6 +173,11 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
     apart; only the frame they fall on differs between actors, and with it the order in
     which different actors' conditions run [design: all on one frame, the conditions of a
     crowd took 7 to 8 ms of it, measured on the Strip with 209 animation pack files].
+  - An actor that starts an idle or takes a seat before its first turn is evaluated then
+    (`nvforever`, `anim_paths::evaluate_first`): the clip is picked once and played to its
+    end, so a turn a few frames later would come too late for it. Once for each actor, only
+    for one that is drawn, and with the played world in the game, which entries by weapon
+    and by condition read [design].
   - Prior recorded [decision: the original checks a condition when the animation starts,
     or continually with `pollCondition` (hypothesis); a quarter second covers both closely
     enough, so `pollCondition` is read but changes nothing.]
@@ -197,7 +202,10 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
   NPC's idles take the replacement that stands for the idle's file (`idles.rs`,
   `clip_path_for`), and its attack, reload, block and aim-form clips the one that stands for
   the clip (`attack_anims.rs`, #1461), the later of two [hypothesis: as the locomotion
-  files]; the next point says which clip that is. A
+  files]; the next point says which clip that is. The loop of an actor on furniture goes by
+  its file in the same way, the clips that get it on and off do not (`furniture.rs`,
+  `loop_clip`) [hypothesis: as the idles; design: a body's way onto a seat and off it is
+  measured from those clips]. A
   file's group is read from its name, not its sequence [hypothesis, as knvse-anim.md §2;
   the mods' `1hpReloadL v2.14.kf` shows names can differ].
 - **Which clip a file stands for** (#9842, `crates/fnv-actor/src/clip_names.rs`, asked by

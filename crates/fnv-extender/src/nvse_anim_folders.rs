@@ -1182,6 +1182,44 @@ mod tests {
         assert_eq!(g.anim_folders.cached_non_polled.len(), 40);
     }
 
+    /// What evaluating one actor early costs, with made-up entries: one for each of 200
+    /// actors, then also 68 for every actor with a condition.
+    #[test]
+    #[ignore = "a measurement: run with --ignored --nocapture"]
+    fn the_cost_of_evaluating_actors_one_by_one() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(root.join("fnv")).unwrap();
+        let load_order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let forms = fnv_sim::FormStore::build(&load_order, &schema);
+        let refs = fnv_sim::RefTable::build(&load_order, &schema);
+        let path = root.join("script/functions.json");
+        let catalog = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let table = fnv_script::FunctionTable::load(&path).unwrap();
+        let data = fnv_game::data::GameData::build(&load_order, &schema, table, &catalog, &refs);
+        let actors: Vec<FormId> = (0..200).map(|i| FormId(0x0100_0800 + i)).collect();
+        for conditions in [0, 68] {
+            let mut g = Game::new(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+            g.anim_folders.loaded = true;
+            for &a in &actors {
+                g.anim_folders.entries.push(FolderEntry { forms: vec![a], third: vec![format!("{a}\\sit.kf")], ..Default::default() });
+            }
+            for _ in 0..conditions {
+                g.anim_folders.entries.push(FolderEntry { condition: Some("this != Player".into()), third: vec!["all.kf".into()], ..Default::default() });
+            }
+            for round in ["first", "again"] {
+                let mut took: Vec<f64> = actors.iter().map(|&a| {
+                    let began = std::time::Instant::now();
+                    g.refresh_anim_folders_for(a);
+                    began.elapsed().as_secs_f64() * 1e6
+                }).collect();
+                let all: f64 = took.iter().sum();
+                took.sort_by(f64::total_cmp);
+                println!("{conditions} conditions, {round}: {:.2} ms for 200 actors, middle {:.1} us, longest {:.1} us", all / 1e3, took[100], took[199]);
+            }
+            assert_eq!(g.anim_folders.cached_non_polled.len(), 200);
+        }
+    }
+
     /// A folder left out by the listing is one the file walk finds nothing in: for every
     /// spelling tried, either the folder is looked for or the walk gives no files.
     #[test]

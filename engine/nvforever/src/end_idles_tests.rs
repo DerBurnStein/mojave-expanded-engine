@@ -43,6 +43,7 @@ const NPC: u32 = 0xC01;
 const DAD: u32 = 0xD01;
 const OTHER: u32 = 0xD02;
 const CELL: u32 = 0xE01;
+const GUN: u32 = 0xF01;
 const SKELETON: &str = "Characters\\_Male\\skeleton.nif";
 const THIGH: &str = "Bip01 L Thigh";
 
@@ -122,7 +123,8 @@ fn plugin() -> Vec<u8> {
     let npcs = [record(b"NPC_", 7, &[name("Player")]), record(b"NPC_", NPC, &[name("Dad")])].concat();
     let actors: Vec<u8> = [DAD, OTHER].into_iter().flat_map(|id| record(b"ACHR", id, &[sub(b"NAME", NPC.to_le_bytes().to_vec()), sub(b"DATA", vec![0; 24])])).collect();
     let cell = [record(b"CELL", CELL, &[name("Purifier")]), group(CELL.to_le_bytes(), 6, &group(CELL.to_le_bytes(), 8, &actors))].concat();
-    [head, group(*b"NPC_", 0, &npcs), group(*b"IDLE", 0, &idles), group(*b"PACK", 0, &packs), group(*b"CELL", 0, &group([0; 4], 2, &group([0; 4], 3, &cell)))].concat()
+    let guns = record(b"WEAP", GUN, &[name("Gun")]);
+    [head, group(*b"WEAP", 0, &guns), group(*b"NPC_", 0, &npcs), group(*b"IDLE", 0, &idles), group(*b"PACK", 0, &packs), group(*b"CELL", 0, &group([0; 4], 2, &group([0; 4], 3, &cell)))].concat()
 }
 
 struct Scene {
@@ -500,4 +502,74 @@ fn killed_by_a_script_standing_he_is_laid_out_as_before() {
     s.run(0.05, false);
     assert!(s.app.world().get::<Corpse>(s.dad).unwrap().laid_out);
     assert_ne!(*s.app.world().get::<Transform>(s.dad).unwrap(), Transform::IDENTITY);
+}
+
+/// Puts a world of its own in play, as `SimState` holds it between frames while the game
+/// keeps a stand-in; `set` says which reference in it the drawn person is.
+fn play_in_a_world_of_its_own(s: &mut Scene, set: fn(&mut fnv_sim::World<'static>) -> FormId) -> FormId {
+    let (forms, refs) = (s.game().world.forms, s.game().world.placed);
+    let mut world = fnv_sim::World::new(forms, refs, Default::default());
+    let who = set(&mut world);
+    s.app.insert_resource(nvf_play::sim::SimState { forms, refs, world });
+    let dad = s.dad;
+    let mut dad = s.app.world_mut().entity_mut(dad);
+    dad.insert(RefVisual(who.0));
+    dad.get_mut::<ActorRig>().unwrap().reference = who.0;
+    who
+}
+
+/// The replacement files of who starts an idle before its turn in the poll are judged by
+/// the played world: its weapon, a condition on it, the base of somebody created in play.
+#[test]
+fn a_first_idle_is_judged_by_the_played_world() {
+    use fnv_game::ext_state::nvse_anim_folders::FolderEntry;
+    type Set = fn(&mut fnv_sim::World<'static>) -> FormId;
+    let armed: Set = |w| {
+        let mut inventory = fnv_sim::Inventory::new();
+        inventory.add(FormId(GUN), 1);
+        inventory.set_equipped(FormId(GUN));
+        w.get(FormId(DAD)).unwrap().inventory = Some(inventory);
+        FormId(DAD)
+    };
+    let high_up: Set = |w| {
+        w.get(FormId(DAD)).unwrap().pos = [0.0, 0.0, 500.0];
+        FormId(DAD)
+    };
+    let created: Set = |w| w.place(FormId(NPC), Some(FormId(CELL)), [0.0; 3], [0.0; 3], 1).unwrap();
+    let by_form = |form: u32| FolderEntry { forms: vec![FormId(form)], ..Default::default() };
+    let on = |condition: &str| FolderEntry { condition: Some(condition.into()), ..Default::default() };
+    for (what, set, entry, holds) in [
+        ("its weapon", armed, by_form(GUN), true),
+        ("a condition of the played world", high_up, on("GetPos Z > 100"), true),
+        ("a condition of the stand-in", high_up, on("GetPos Z < 100"), false),
+        ("the base of a created person", created, by_form(NPC), true),
+    ] {
+        let mut s = Scene::new();
+        let who = play_in_a_world_of_its_own(&mut s, set);
+        let game = s.game();
+        game.anim_folders.loaded = true;
+        game.anim_folders.entries.push(FolderEntry { third: vec!["AnimGroupOverride\\Own\\_male\\other.kf".into()], ..entry });
+        assert!(game.ask_idle(who, FormId(WAVE), fnv_game::idles::IdleSource::Script));
+        s.run(0.05, false);
+        let folders = &s.game().anim_folders;
+        assert!(folders.cached_non_polled.contains_key(&who), "{what}: evaluated");
+        assert_eq!(folders.active.contains_key(&(who, false)), holds, "{what}");
+    }
+}
+
+/// Only the drawn are evaluated for an idle: somebody asked while not drawn is asked again
+/// and again, and a crowd of them would be evaluated each time.
+#[test]
+fn nobody_who_is_not_drawn_is_evaluated_for_an_idle() {
+    use fnv_game::ext_state::nvse_anim_folders::FolderEntry;
+    let mut s = Scene::new();
+    let game = s.game();
+    game.anim_folders.loaded = true;
+    game.anim_folders.entries.push(FolderEntry { third: vec!["all.kf".into()], ..Default::default() });
+    for who in (0..40).map(|i| 0x0100_0800 + i).chain([OTHER, DAD]) {
+        game.ask_idle(FormId(who), FormId(WAVE), fnv_game::idles::IdleSource::Script);
+    }
+    s.run(0.05, false);
+    let evaluated: Vec<FormId> = s.game().anim_folders.cached_non_polled.keys().copied().collect();
+    assert_eq!(evaluated, [FormId(DAD)]);
 }

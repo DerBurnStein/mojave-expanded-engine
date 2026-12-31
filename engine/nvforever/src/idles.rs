@@ -2121,6 +2121,7 @@ pub fn drive(
                 failed(st, "the actor is not drawn");
                 continue;
             }
+            with_world(game, &mut |game| crate::anim_paths::evaluate_first(game, actor));
             // Its clip read on a worker thread rather than in this frame (#1429).
             let ready = clip_ready(&mut ctx, game, actor, pov, idle);
             let waited = since.map_or(std::time::Duration::ZERO, |t| t.elapsed());
@@ -3895,6 +3896,36 @@ mod tests {
         p.third.cur.as_mut().unwrap().holds = true;
         assert!(p.third.playing().is_some());
         assert!(!p.holds_camera());
+    }
+
+    /// An idle started before the actor's turn in the poll plays its own file already; the
+    /// entries are evaluated once for that, not for each idle. Made-up names.
+    #[test]
+    fn the_first_idle_of_an_actor_finds_its_own_file() {
+        let empty = crate::outfits::tests::empty_world_data();
+        let forms = crate::outfits::tests::actor_forms(vec![]);
+        let refs = fnv_sim::RefTable::default();
+        let functions = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/script/functions.json");
+        let table = fnv_script::FunctionTable::load(&functions).unwrap();
+        let json = serde_json::from_str(&std::fs::read_to_string(functions).unwrap()).unwrap();
+        let mut data = fnv_game::GameData::build(empty.lo, empty.schema, table, &json, &refs);
+        let idle = FormId(0x9001);
+        data.idles.insert(idle, fnv_game::data::IdleDef { model: Some("Made\\Up.kf".into()), ..Default::default() });
+        let mut game = fnv_extender::new_game(&data, fnv_sim::World::new(&forms, &refs, Default::default()), Default::default());
+        let (one, other) = (FormId(0x2000), FormId(0x2001));
+        game.anim_folders.loaded = true;
+        game.anim_folders.entries.push(fnv_game::ext_state::nvse_anim_folders::FolderEntry { forms: vec![one], third: vec!["AnimGroupOverride\\One\\_male\\Up.kf".into()], ..Default::default() });
+        let shared = Some("meshes\\made\\up.kf".to_string());
+        assert_eq!(clip_path_for(&game, one, None, idle, |_| false), shared);
+        for actor in [one, other] {
+            crate::anim_paths::evaluate_first(&mut game, actor);
+        }
+        assert_eq!(clip_path_for(&game, one, None, idle, |_| false).as_deref(), Some("meshes\\animgroupoverride\\one\\_male\\up.kf"));
+        assert_eq!(clip_path_for(&game, other, None, idle, |_| false), shared);
+        // Evaluated already: left to the poll.
+        game.anim_folders.active.clear();
+        crate::anim_paths::evaluate_first(&mut game, one);
+        assert!(game.anim_folders.active.is_empty());
     }
 
     #[test]
