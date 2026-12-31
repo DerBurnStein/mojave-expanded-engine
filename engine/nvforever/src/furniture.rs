@@ -632,13 +632,9 @@ impl<'a, 'w> GameAnswers<'a, 'w> {
 /// again, before its turn in the poll) has them evaluated here [design].
 fn own_files(script: &mut Option<ResMut<ScriptState>>, actor: u32) -> Vec<String> {
     let actor = FormId(actor);
-    let evaluated = |s: &ScriptState| s.rt.as_ref().is_none_or(|rt| rt.game.anim_folders.cached_non_polled.contains_key(&actor));
-    if !script.as_deref().is_none_or(evaluated) {
-        if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-            rt.game.refresh_anim_folders_for(actor);
-        }
-    }
-    script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(Vec::new, |rt| rt.game.anim_overrides(actor, false))
+    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return Vec::new() };
+    crate::anim_paths::evaluate_first(&mut rt.game, actor);
+    rt.game.anim_overrides(actor, false)
 }
 
 /// The loop the tree names at `named`, as its user plays it, and its VFS path: the user's

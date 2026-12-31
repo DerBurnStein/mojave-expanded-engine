@@ -76,6 +76,17 @@ pub fn replaced(files: &[String], path: &str, exists: impl Fn(&str) -> bool) -> 
     clip_names::replacement(files, path, |name| stock_beside(path, name, &exists)).map(|f| fnv_actor::idle::meshes_path(f))
 }
 
+/// Evaluate `actor`'s `AnimGroupOverride` entries now if they never were. A drawn actor's
+/// turn in the poll comes up to `REFRESH_FRAMES` frames after it is first drawn; an idle
+/// started before that would play the shared file to its end. Only an actor that starts
+/// one is evaluated early, so a crowd drawn in one frame stays spread over the poll
+/// [design]. With no entries nothing is done.
+pub fn evaluate_first(game: &mut fnv_game::Game, actor: FormId) {
+    if !game.anim_folders.cached_non_polled.contains_key(&actor) {
+        game.refresh_anim_folders_for(actor);
+    }
+}
+
 /// The up or down form of an attack's kNVSE replacement at `path` (`meshes\…`), from its own
 /// folder: the first of `aim_variants` that exists, else the one among the actor's files
 /// there that stands for the form (`2hrAttack3Up v2.kf` beside `2hrAttack3 v1.9.kf`,
