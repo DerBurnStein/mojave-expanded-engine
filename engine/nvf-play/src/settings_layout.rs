@@ -602,6 +602,7 @@ mod shared_table_tests {
         ("distant-lights", "Graphics"),
         ("volumetric-light", "Graphics"),
         ("volumetric-light-strength", "Graphics"),
+        ("volumetric-lamp-light", "Graphics"),
         ("interior-beams", "Graphics"),
         ("water-reflections", "Graphics"),
         ("water-effects", "Graphics"),
@@ -1050,6 +1051,15 @@ mod shared_table_tests {
         // The strength is greyed while its switch is off; the volumetric rows run under
         // Physical lighting too (graphics-enhanced.md §3.25).
         assert_eq!(needs("volumetric-light-strength"), vec![Rule { parent: "volumetric-light", choices: &[], why: "Needs Volumetric Light." }]);
+        // The lamps' share right after it, greyed without the light or without Physical lighting.
+        assert_eq!(at("volumetric-lamp-light"), "Graphics > Lighting and Effects");
+        assert_eq!(
+            needs("volumetric-lamp-light"),
+            vec![
+                Rule { parent: "volumetric-light", choices: &[], why: "Needs Volumetric Light." },
+                Rule { parent: "physical-pbr", choices: &[], why: "Needs Physical Lighting." },
+            ]
+        );
         assert_eq!(needs("volumetric-light"), vec![]);
         assert_eq!(needs("volumetric-clouds"), vec![]);
         // #4727 part B: Cloud height right after Volumetric clouds, greyed unless the archetype

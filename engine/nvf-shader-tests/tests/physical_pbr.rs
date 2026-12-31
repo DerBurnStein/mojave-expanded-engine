@@ -827,6 +827,20 @@ fn grass_scrub_translucency_reads_the_combined_sun_visibility() {
     }
 }
 
+/// The hold of driven effect shapes at white (nif_material.rs `effect_hold`) is in the NIF
+/// shader of a Physical lighting run and in nothing the original's lighting order composes.
+#[test]
+fn driven_effect_shapes_are_held_under_physical_lighting_alone() {
+    for blend in [&["BLEND_ALPHA"][..], &["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA", "VIEW_TRANSMISSION_TEXTURE"]] {
+        for (physical, mut compiler) in [(true, Compiler::with_physical_pbr()), (false, Compiler::with_ambient_occlusion_hook())] {
+            let mut defs = blend.to_vec();
+            if physical { defs.push("NVF_PHYSICAL_PBR"); }
+            let shader = compiler.compile("nvf_assets/nif_material.wesl", &defs);
+            assert_eq!(has_fn(&shader, "effect_hold"), physical, "{defs:?}");
+        }
+    }
+}
+
 /// #7403: the folded terrain's march with the Terrain parallax contrast curve composes and
 /// validates under Display lighting and Physical lighting (where the self-shadow reads the
 /// same reshaped heights), beside height blending; without TERRAIN_PARALLAX neither the curve

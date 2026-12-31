@@ -13,6 +13,10 @@
 //! is invisible by day in game; its window light rays name NVInteriorRegion, whose
 //! weather has warm sunlight by day and black at night, and in game they are warm yellow.
 //!
+//! Under Physical lighting an unlit shape that blends or adds over the frame (a glow card, a
+//! beam) is held at white with its hue kept ([`held_at_white`]) [design]; the original's
+//! lighting order draws the values as they come.
+//!
 //! Each (material, source) pair gets its own material copy, recoloured when the hour
 //! moves; references without XEMI keep the shared material.
 //!
@@ -165,7 +169,11 @@ impl EmittanceState {
         if let Some(h) = self.copies.get(&(shared.id(), xemi)) {
             return Some(h.clone());
         }
-        let m = materials.get(shared)?.clone();
+        let mut m = materials.get(shared)?.clone();
+        // Only the shapes that take the image space's scale (x 0): the mark keeps it.
+        if m.extension.emissive_rule.x == 0.0 && held_at_white(m.base.unlit, m.base.alpha_mode, nvf_assets::authored::physical_pbr()) {
+            m.extension.emissive_rule.x = nvf_assets::nif_material::EFFECT_HELD;
+        }
         let (base_color, emissive, unlit) = (m.base.base_color.to_linear(), m.base.emissive, m.base.unlit);
         let copy = materials.add(m);
         self.copies.insert((shared.id(), xemi), copy.clone());
@@ -315,6 +323,13 @@ fn note_weather_sources(state: &mut EmittanceState, sky: &SkyState) {
     }
 }
 
+/// Whether a driven copy is held at white (nif_material.rs `effect_hold`): an unlit shape that
+/// blends or adds over the frame, under Physical lighting (`physical`) only [design]. Opaque and
+/// cut-out shapes (neon, signs, lamp glass) burn as authored, lit ones have their own rules.
+fn held_at_white(unlit: bool, alpha_mode: AlphaMode, physical: bool) -> bool {
+    physical && unlit && matches!(alpha_mode, AlphaMode::Blend | AlphaMode::Premultiplied | AlphaMode::Add)
+}
+
 fn scale(a: LinearRgba, b: LinearRgba) -> LinearRgba {
     LinearRgba::new(a.red * b.red, a.green * b.green, a.blue * b.blue, a.alpha)
 }
@@ -408,6 +423,24 @@ mod tests {
     fn scales_per_channel() {
         let s = scale(LinearRgba::new(1.0, 0.5, 0.25, 0.3), LinearRgba::rgb(0.5, 1.0, 0.0));
         assert_eq!((s.red, s.green, s.blue, s.alpha), (0.5, 0.5, 0.0, 0.3));
+    }
+
+    #[test]
+    fn only_blended_and_added_effect_shapes_are_held_and_only_physically() {
+        let modes = [
+            (AlphaMode::Blend, true),
+            (AlphaMode::Premultiplied, true),
+            (AlphaMode::Add, true),
+            (AlphaMode::Opaque, false),
+            (AlphaMode::Mask(0.5), false),
+            (AlphaMode::AlphaToCoverage, false),
+            (AlphaMode::Multiply, false),
+        ];
+        for (mode, held) in modes {
+            assert_eq!(held_at_white(true, mode, true), held, "{mode:?}");
+            assert!(!held_at_white(false, mode, true), "{mode:?}: a lit shape");
+            assert!(!held_at_white(true, mode, false), "{mode:?}: the original's lighting order");
+        }
     }
 
     #[test]

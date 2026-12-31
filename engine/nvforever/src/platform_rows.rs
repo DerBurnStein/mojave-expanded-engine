@@ -2022,6 +2022,9 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         shafts_status(w.get_resource::<AirWanted>().is_some_and(|a| a.0), aid, w.get_resource::<AirStrengthSetting>().copied().unwrap_or_default().0)
     });
     add_setting(app, Setting::slider(VOLUMETRIC_LIGHT_STRENGTH_KEY, GROUP_GRAPHICS, "Volumetric light strength", VOLUMETRIC_LIGHT_STRENGTH_NOTE, air_strength_slider()));
+    // The lamps' share of that light, 0 to 100 % in steps of 5: greyed while the light is off or
+    // the run is not under Physical lighting (`settings_layout::NEEDS`), which alone draws it.
+    add_setting(app, Setting::slider(VOLUMETRIC_LAMP_LIGHT_KEY, GROUP_GRAPHICS, "Volumetric lamp light", VOLUMETRIC_LAMP_LIGHT_NOTE, lamp_air_slider()));
 }
 
 /// Why the Sun shafts row cannot apply: the light in the air is wanted (so drawn on this device)
@@ -2041,6 +2044,33 @@ pub(crate) const VOLUMETRIC_LIGHT_NOTE: &str = "On: sunlight and moonlight show 
 
 /// The strength slider's note [design].
 pub(crate) const VOLUMETRIC_LIGHT_STRENGTH_NOTE: &str = "How strongly the light in the air brightens lit air and darkens shaded air: 100% is the look as tuned, 0% none.";
+
+/// The Volumetric lamp light row's key (medium_air_demand.rs `LampAirSetting`).
+pub(crate) const VOLUMETRIC_LAMP_LIGHT_KEY: &str = "volumetric-lamp-light";
+
+/// The Volumetric lamp light row's note [design].
+pub(crate) const VOLUMETRIC_LAMP_LIGHT_NOTE: &str = "How strongly lamps light the air around them: 100% is the look as tuned, 0% none. Sunlight and moonlight in the air, dust and mist stay as they are.";
+
+/// The lamps' slider: the share itself (0..=1) in steps of 0.05 (5 %); read from and written to
+/// `LampAirSetting`, as [`air_strength_slider`] is [design].
+fn lamp_air_slider() -> Slider {
+    use crate::medium_air_demand::LampAirSetting;
+    Slider {
+        get: |w| w.get_resource::<LampAirSetting>().copied().unwrap_or_default().part(),
+        set: |w, v| {
+            let next = LampAirSetting::from_part(v);
+            match w.get_resource_mut::<LampAirSetting>() {
+                Some(mut s) => {
+                    s.set_if_neq(next);
+                }
+                None => w.insert_resource(next),
+            }
+        },
+        min: 0.0,
+        step: 0.05,
+        shown: Some(LampAirSetting::shown),
+    }
+}
 
 /// The strength's slider: the part strength / 2 (0..=1) in steps of 0.05 (10 %), shown as
 /// 0 to 200 %; read from and written to `AirStrengthSetting` (made when it is not there yet:
@@ -4268,6 +4298,7 @@ dlss-model=Preset K
             ("distant-lights", &["--graphics", "--graphics-only"]),
             (VOLUMETRIC_LIGHT_KEY, &["--graphics-only"]),
             (VOLUMETRIC_LIGHT_STRENGTH_KEY, &[]),
+            (VOLUMETRIC_LAMP_LIGHT_KEY, &[]),
             ("interior-beams", &["--graphics-only"]),
             ("water-reflections", &["--graphics", "--graphics-only"]),
             ("water-effects", &["--graphics", "--graphics-only"]),
@@ -4431,6 +4462,38 @@ dlss-model=Preset K
         assert_eq!(fnv_install::ini_get(&ini, nvf_play::settings::SECTION, VOLUMETRIC_LIGHT_KEY), Some("1".to_string()), "{ini}");
         let again = ini_app(&path, &ini, UpscalerChoice::Off, GivenSwitches::default());
         assert_eq!(*again.world().resource::<AirStrengthSetting>(), AirStrengthSetting(0.5), "50 % at the next start");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Volumetric lamp light row: 0 to 100 % in steps of 5 from 100 %, greyed while
+    /// Volumetric light or Physical lighting is off, kept in the INI by its key.
+    #[test]
+    fn the_volumetric_lamp_light_row_scales_greys_and_is_kept() {
+        use crate::medium_air_demand::LampAirSetting;
+        let app = rows_app();
+        let i = row(&app, VOLUMETRIC_LAMP_LIGHT_KEY);
+        let s = app.world().resource::<Settings>().list()[i];
+        assert_eq!((s.group, s.label, s.note, s.switches), (GROUP_GRAPHICS, "Volumetric lamp light", VOLUMETRIC_LAMP_LIGHT_NOTE, ""));
+        let slider = s.slider.expect("a slider");
+        assert_eq!(nvf_play::settings::slider_values(&slider), 21);
+        assert_eq!((slider.text(0.0), slider.text(slider.step), slider.text(1.0)), ("0%".to_string(), "5%".to_string(), "100%".to_string()));
+        assert_eq!((slider.get)(app.world()), 1.0, "all of it by default (no resource yet: the default)");
+        assert!(app.world().resource::<Settings>().disabled_status(app.world(), i).is_some(), "greyed in a vanilla start");
+        let needs: Vec<_> = nvf_play::settings_layout::needs(VOLUMETRIC_LAMP_LIGHT_KEY).iter().map(|r| r.parent).collect();
+        assert_eq!(needs, [VOLUMETRIC_LIGHT_KEY, "physical-pbr"]);
+
+        let dir = std::env::temp_dir().join(format!("nvf-volumetric-lamp-light-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("NVForever.ini");
+        let mut app = ini_app(&path, "[Settings]\nvolumetric-light=1\nphysical-pbr=1\nvolumetric-lamp-light=0.15\n", UpscalerChoice::Off, GivenSwitches::default());
+        assert_eq!(*app.world().resource::<LampAirSetting>(), LampAirSetting(0.15), "the stored 15 %");
+        let i = row(&app, VOLUMETRIC_LAMP_LIGHT_KEY);
+        nvf_play::settings::set_slider(app.world_mut(), i, 0.3);
+        let ini = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(fnv_install::ini_get(&ini, nvf_play::settings::SECTION, VOLUMETRIC_LAMP_LIGHT_KEY), Some("0.30".to_string()), "{ini}");
+        let again = ini_app(&path, &ini, UpscalerChoice::Off, GivenSwitches::default());
+        assert_eq!(*again.world().resource::<LampAirSetting>(), LampAirSetting(0.3), "30 % at the next start");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

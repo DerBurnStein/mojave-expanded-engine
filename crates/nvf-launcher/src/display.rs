@@ -123,6 +123,9 @@ pub fn steps(key: &str) -> Option<Vec<String>> {
         // settings.rs `air_strength_slider`: the stored part is strength / 2), and the terrain
         // parallax's depth, likewise (`parallax_depth_slider`, #7342).
         "volumetric-light-strength" | "terrain-parallax-depth" => Some((0..21).map(|i| format!("{}%", 10 * i)).collect()),
+        // The lamps' share of the light in the air, 0 % to 100 % in steps of 5 (engine
+        // settings.rs `lamp_air_slider`: the stored part is the share itself).
+        "volumetric-lamp-light" => Some((0..21).map(|i| format!("{}%", 5 * i)).collect()),
         // The terrain parallax's contrast, 0 % to 100 % in steps of 10 (engine settings.rs
         // `parallax_contrast_slider`: the stored part is the contrast itself, #7403).
         "terrain-parallax-contrast" => Some((0..11).map(|i| format!("{}%", 10 * i)).collect()),
@@ -479,6 +482,9 @@ mod tests {
         assert_eq!(strength[(0.75f64 * 20.0).round() as usize], "150%");
         assert_eq!(steps("terrain-parallax-depth"), Some(strength), "the terrain parallax's depth: the same steps (#7342)");
         assert!(settings_source().contains("shown: Some(TerrainParallaxDepth::shown)") && engine("terrain.rs").contains("pub const PARALLAX_DEPTH_MOST: f32 = 2.0;"));
+        // The lamps' 21 steps; a stored 0.15 reads 15 %, as the game's page shows it.
+        let lamps = steps("volumetric-lamp-light").unwrap();
+        assert_eq!((lamps.len(), lamps[0].as_str(), lamps[3].as_str(), lamps[20].as_str()), (21, "0%", "15%", "100%"));
         // #7403: the contrast's 11 steps; a stored 0.3 reads 30 %, as the game's page shows it.
         let contrast = steps("terrain-parallax-contrast").unwrap();
         assert_eq!((contrast.len(), contrast[0].as_str(), contrast[3].as_str(), contrast[10].as_str()), (11, "0%", "30%", "100%"));

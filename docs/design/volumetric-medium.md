@@ -697,7 +697,8 @@ with its slider "Volumetric light strength" (`volumetric-light-strength`, 0 to 2
 finite number above 0 asks for the light). `AirWanted` (medium_air_demand.rs) is the row or the aid. The strength k is one
 overall scale of the whole applied correction, 0 to 2 (1 the look as tuned; at 0 the gate stays
 closed): the aid's value when the aid asks, else the slider's, which a slider move changes live
-[design]. The
+[design]. The lamps' part under Physical lighting has a share of its own on top
+(`volumetric-lamp-light`, 0 to 100 %; graphics-enhanced.md §3.25). The
 aid works in a played run (it does not make the run unattended). While the light is wanted the
 main view stays HDR (graphics.rs `apply`, as the Volumetric clouds row keeps it): the light is
 composed in the linear HDR picture. The screen-space Sun shafts yield in the render world, per

@@ -15,7 +15,7 @@
 
 use crate::fly::FlyCam;
 use crate::medium_air::AirGrid;
-use crate::medium_air_demand::{AirStrengthSetting, AirWanted};
+use crate::medium_air_demand::{AirStrengthSetting, AirWanted, LampAirSetting};
 use crate::medium_air_grid::{AirCamera, AirGpuUniform, AirState, AirViewGpu, AIR_FORMAT, AIR_USAGES};
 use crate::place_layers::{PlaceSlots, Slot};
 use bevy::prelude::*;
@@ -348,13 +348,20 @@ fn consider_light(
     })
 }
 
+/// The lamps' scattering this frame: [`BASE_LOCAL_SIGMA`] x the whole light's strength `k` x the
+/// air's own `density` ([`local_density_modifier`]) x the lamps' share ([`LampAirSetting`]; at 1
+/// the value is the one without it, bit for bit).
+fn lamp_sigma(k: f32, density: f32, lamps: LampAirSetting) -> f32 {
+    BASE_LOCAL_SIGMA * k * density * lamps.part()
+}
+
 /// Main-world `PostUpdate` system: collects the top 32 visible near-field point and spot
 /// lights plus weather/terrain-driven Mojave ground dust and valley/water mist parameters
 /// under Physical lighting when Volumetric light is enabled.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn collect_air_local_lights(
     wanted: Option<Res<AirWanted>>,
-    strength: Option<Res<AirStrengthSetting>>,
+    (strength, lamps): (Option<Res<AirStrengthSetting>>, Option<Res<LampAirSetting>>),
     (sky, slots): (Option<Res<crate::sky::SkyState>>, Option<Res<PlaceSlots>>),
     world: Option<Res<crate::world::WorldData>>,
     time: Option<Res<Time>>,
@@ -389,9 +396,11 @@ pub(crate) fn collect_air_local_lights(
     let light_unit = crate::sky::light_unit();
     let indoors = air_cam.is_some_and(|c| !c.outdoors) || sky.as_deref().is_some_and(|s| s.interior.is_some());
 
+    let lamps = lamps.map_or_else(LampAirSetting::default, |l| *l);
+    let lamps_drawn = lamps.part() > 0.0;
     let current = slots.as_deref().map_or(Slot::A, |s| s.current);
     let mut candidates: Vec<Candidate> = Vec::with_capacity(64);
-    for (tf, light, vis, layers) in &points {
+    for (tf, light, vis, layers) in points.iter().filter(|_| lamps_drawn) {
         if vis.is_some_and(|v| !v.get()) || !light_on_world_layer(layers, current) {
             continue;
         }
@@ -399,7 +408,7 @@ pub(crate) fn collect_air_local_lights(
             candidates.push(c);
         }
     }
-    for (tf, light, vis, layers) in &spots {
+    for (tf, light, vis, layers) in spots.iter().filter(|_| lamps_drawn) {
         if vis.is_some_and(|v| !v.get()) || !light_on_world_layer(layers, current) {
             continue;
         }
@@ -424,7 +433,7 @@ pub(crate) fn collect_air_local_lights(
     }
 
     let count = candidates.len();
-    let sigma_s = BASE_LOCAL_SIGMA * k * local_density_modifier(air_cam);
+    let sigma_s = lamp_sigma(k, local_density_modifier(air_cam), lamps);
 
     // Ground-hugging Mojave dust & valley/water mist parameters derived from WTHR + sky + worldspace.
     let outdoors = air_cam.is_some_and(|c| c.outdoors);
@@ -778,6 +787,21 @@ mod tests {
         assert!((rad - want).length() < 1e-4, "rad={rad:?} want={want:?}");
         assert!(rad.x > rad.y && rad.y > rad.z, "warm lamp preserves chromatic order");
         assert_eq!(decode_local_light_radiance(Color::WHITE, 0.0, unit), Vec3::ZERO);
+    }
+
+    /// The lamps' share scales their scattering alone and in proportion; at 100 % it is the
+    /// value without the row to the last bit, at 0 % nothing.
+    #[test]
+    fn the_lamps_share_scales_their_scattering_alone() {
+        for (k, density) in [(1.0f32, 0.85f32), (0.7, 1.2), (2.0, 1.45)] {
+            let whole = BASE_LOCAL_SIGMA * k * density;
+            assert_eq!(lamp_sigma(k, density, LampAirSetting::default()).to_bits(), whole.to_bits());
+            assert_eq!(lamp_sigma(k, density, LampAirSetting(0.0)), 0.0);
+            for share in [0.15f32, 0.3, 0.5] {
+                assert!((lamp_sigma(k, density, LampAirSetting(share)) - whole * share).abs() < 1e-7);
+            }
+            assert_eq!(lamp_sigma(k, density, LampAirSetting(f32::NAN)).to_bits(), whole.to_bits(), "no number: the default");
+        }
     }
 
     #[test]
