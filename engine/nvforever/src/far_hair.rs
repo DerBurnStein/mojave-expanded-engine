@@ -95,7 +95,7 @@ pub fn mark(commands: &mut Commands, world: &ActorWorld, ctx: &mut ActorCtx, a: 
         let Some(model) = far_model(&p.model).filter(|m| ctx.models.data.vfs.exists(m)) else { continue };
         let Some(part) = ctx.part(&model).filter(|part| part.root.abs_diff_eq(used.part.root, 1e-3)) else { continue };
         let shape = a.shape_facegen(world.race_facegen).filter(|_| world.facegen_enabled);
-        let bent = shape.map(|shape| world.facegen.lock().expect("facegen cache").morph(ctx, &part, &model, &shape));
+        let bent = shape.map(|shape| world.facegen.lock().expect("facegen cache").morph(ctx, &part, &model, &shape, false));
         for (k, &e) in spawned.drawn.iter().enumerate().filter(|(k, _)| spawned.part_of[*k] == u) {
             let i = spawned.shape_of[k];
             let Some(s) = used.part.shapes.get(i) else { continue };
