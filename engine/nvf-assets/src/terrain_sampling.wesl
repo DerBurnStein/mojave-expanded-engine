@@ -19,7 +19,8 @@
 
 // sqrt(3) / 2: the height of an equilateral triangle of side 1.
 const TERRAIN_HEX_H: f32 = 0.8660254037844386;
-// The lattice's side, in texture repeats (1024 world units at the game's 256).
+// The lattice's side, in texture repeats (1024 world units at the game's 256);
+// NVF_TERRAIN_LATTICE=2 puts 2.0 here (terrain_sampling.rs `sampling_source`).
 const TERRAIN_LATTICE_REPEATS: f32 = 4.0;
 // Hash salts of a corner's offset (x, y) and rotation.
 const TERRAIN_SALT_OFFSET_X: u32 = 0x25510001u;

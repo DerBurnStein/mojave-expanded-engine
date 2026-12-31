@@ -1313,6 +1313,14 @@ LOD noise are prior art only; no code was taken from any of them.
   corner, so it stays small far from the origin; the tests compare it with an f64
   reference near ±200,000 units (f32 positions there are 1/64 unit apart, about 0.03 texel
   of a 512-texel texture over 256 units). No promise is made past that range.
+- **A finer lattice to compare** (`NVF_TERRAIN_LATTICE=2`, read once at the start; 4 and
+  unset are the lattice above, other values are named in the log and ignored) [design]. Half
+  the side, two repeats: a lattice triangle then covers under 2 repeats of the texture instead
+  of about 7, so a striking mark in the texture comes back fewer times in the same place and
+  turn, and forms fewer rows from a distance; the price is that more of the ground lies where
+  two or three reads are mixed on a small scale, and that long shapes are cut up more.
+  The number is put into the module's text, so neither value adds work to the shader, and the
+  number of reads is the same. Which one looks better is not settled.
 - **Hex3.** All three corners as hex cells, offsets and rotations, the barycentric
   weights to the fourth power made to sum to 1. Continuous (a corner's weight is 0 on
   the edge across from it). The curve narrows the blend; it is not a histogram transform
