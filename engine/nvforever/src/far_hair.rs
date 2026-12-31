@@ -50,7 +50,7 @@ impl Plugin for FarHairPlugin {
             // Where `mesh_lod` changes meshes, for the same reasons.
             app.insert_resource(Reach(reach)).add_systems(
                 PostUpdate,
-                swap::<With<crate::fly::WorldCamera>>
+                swap::<crate::fly::WorldCamera>
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(bevy::camera::visibility::VisibilitySystems::CalculateBounds)
                     .before(mark_3d_meshes_as_changed_if_their_assets_changed),
