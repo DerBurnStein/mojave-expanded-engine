@@ -635,6 +635,7 @@ fn knock_sound(
 }
 
 /// Knocks of loose bodies (see the module notes).
+#[allow(clippy::too_many_arguments)]
 fn knocks(
     mut ws: ResMut<WorldSounds>,
     sfx: Option<Res<Sfx>>,
