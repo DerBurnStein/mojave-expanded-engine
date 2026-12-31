@@ -27,7 +27,8 @@
 //! aid is read or the graphics settings change (so a test that sets [`AirWanted`] itself, with no graphics settings, keeps
 //! its value). The strength the light starts from is the aid's value when the aid asks, else
 //! the row's slider ([`AirStrengthSetting`], Volumetric light strength, 0 to 200 %); both
-//! rows take effect while the game runs (medium_air_light.rs).
+//! rows take effect while the game runs (medium_air_light.rs). The lamps' part of it has a share
+//! of its own on top ([`LampAirSetting`], Volumetric lamp light, 0 to 100 %; medium_air_local.rs).
 
 use bevy::prelude::*;
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
@@ -100,6 +101,37 @@ impl AirStrengthSetting {
     }
 }
 
+/// The Volumetric lamp light row's value: how much of the light that lamps put into the air
+/// round them is drawn, 0..=1 (the slider's 0 to 100 %), 1 by default: the look as tuned. It
+/// scales the lamps' scattering alone (medium_air_local.rs `lamp_sigma`), after
+/// [`AirStrengthSetting`]; the light of the sun and moon in the air, the dust and the mist do
+/// not read it. Kept apart from `Graphics` as [`AirStrengthSetting`] is [design].
+#[derive(Resource, Clone, Copy, PartialEq, Debug)]
+pub struct LampAirSetting(pub f32);
+
+impl Default for LampAirSetting {
+    fn default() -> Self {
+        LampAirSetting(1.0)
+    }
+}
+
+impl LampAirSetting {
+    /// The slider's part, which is the share itself (0..=1; NaN the default).
+    pub fn part(self) -> f32 {
+        if self.0.is_nan() { LampAirSetting::default().0 } else { self.0.clamp(0.0, 1.0) }
+    }
+
+    /// The share for a slider part.
+    pub fn from_part(part: f32) -> LampAirSetting {
+        LampAirSetting(LampAirSetting(part).part())
+    }
+
+    /// The row's value as the page shows it, in percent.
+    pub fn shown(part: f32) -> String {
+        format!("{:.0}%", part * 100.0)
+    }
+}
+
 /// Whether the aid's text `v` asks for the light: a finite number above 0.
 #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
 pub fn wanted_from_aid(v: Option<&str>) -> bool {
@@ -117,7 +149,7 @@ pub fn granted(asked: bool, supported: impl FnOnce() -> Option<bool>) -> bool {
     asked && supported().unwrap_or(true)
 }
 
-/// Registers [`AirWanted`] and [`AirStrengthSetting`], with the developer aids [`AirAid`] (the aid
+/// Registers [`AirWanted`], [`AirStrengthSetting`] and [`LampAirSetting`], with the developer aids [`AirAid`] (the aid
 /// read once at the start), and follows the row (added by `MediumAirPlugin`).
 pub struct AirDemandPlugin;
 
@@ -128,6 +160,7 @@ impl Plugin for AirDemandPlugin {
             .init_resource::<AirOpen>()
             .init_resource::<AirSupport>()
             .init_resource::<AirStrengthSetting>()
+            .init_resource::<LampAirSetting>()
             .add_systems(PreUpdate, follow_demand);
         #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
         app.init_resource::<AirAid>().add_systems(Startup, read_aid);
@@ -209,6 +242,7 @@ mod tests {
         assert_eq!(*app.world().resource::<AirWanted>(), AirWanted(false));
         assert_eq!(AirWanted::default(), AirWanted(false));
         assert_eq!(*app.world().resource::<AirStrengthSetting>(), AirStrengthSetting(1.0));
+        assert_eq!(*app.world().resource::<LampAirSetting>(), LampAirSetting(1.0), "the lamps' share: all of it");
     }
 
     /// The demand is the row or the aid: from the row, from the aid, from both, from neither.
@@ -292,5 +326,18 @@ mod tests {
         assert_eq!(AirStrengthSetting::shown(0.05), "10%");
         assert_eq!(AirStrengthSetting::shown(1.0), "200%");
         assert_eq!(AirStrengthSetting::shown(0.0), "0%");
+    }
+
+    /// The lamps' share is the slider's part itself: 0 to 100 %, all of it by default.
+    #[test]
+    fn the_lamp_row_maps_its_part_to_0_to_100_percent() {
+        assert_eq!(LampAirSetting::default().part(), 1.0);
+        for part in [0.0f32, 0.15, 0.3, 1.0] {
+            assert_eq!(LampAirSetting::from_part(part), LampAirSetting(part));
+            assert_eq!(LampAirSetting(part).part().to_bits(), part.to_bits());
+        }
+        assert_eq!([-1.0, 3.0].map(|p| LampAirSetting::from_part(p).0), [0.0, 1.0]);
+        assert_eq!(LampAirSetting::from_part(f32::NAN), LampAirSetting::default());
+        assert_eq!([0.0, 0.15, 0.3, 1.0].map(LampAirSetting::shown), ["0%", "15%", "30%", "100%"]);
     }
 }

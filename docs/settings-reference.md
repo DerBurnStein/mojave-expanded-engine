@@ -2034,6 +2034,16 @@ The combat controls are the tab's own rows (above); after Block stands how aimin
 - 0 % to 200 % in steps of 10 %, 100 % by default; greyed while Volumetric light is off.
 - Registered in `engine/nvforever/src/platform_rows.rs`
 
+### `volumetric-lamp-light`: Volumetric lamp light
+
+- On the page: How strongly lamps light the air around them: 100% is the look as tuned, 0%
+  none. Sunlight and moonlight in the air, dust and mist stay as they are.
+- 0 % to 100 % in steps of 5 %, 100 % by default; greyed while Volumetric light or Physical
+  lighting is off (only Physical lighting draws the lamps' light in the air). It comes on top of
+  Volumetric light strength.
+- More: docs/design/graphics-enhanced.md §3.25
+- Registered in `engine/nvforever/src/platform_rows.rs`
+
 ### `interior-beams`: Interior light beams (experimental)
 
 - On the page: Daylight through windows shows as soft beams in the air indoors, in place of the flat ray cards. Not in the original.

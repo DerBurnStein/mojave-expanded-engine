@@ -308,6 +308,8 @@ pub const TABLE: [(&str, Entry); 59] = [
     ("volumetric-light", effect(FREE)),
     // A strength of Volumetric light (greyed while it is off): its cost is that row's.
     ("volumetric-light-strength", Entry::AtMost(FREE)),
+    // The lamps' share of that light: at 0 % their part of the pass is left out, unmeasured.
+    ("volumetric-lamp-light", Entry::AtMost(FREE)),
     // Off in both looks, unmeasured (#4698).
     // Slice 2: Off at Low, Medium and Steam Deck.
     ("interior-beams", effect(FREE)),
