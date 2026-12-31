@@ -625,7 +625,7 @@ pub(crate) mod tests {
         weapon.model = Some("weapon.nif".into());
         weapon.mod_models[4] = Some("modded.nif".into());
         ActorWorld {
-            actors, forms: Default::default(), facegen_enabled: false, facegen: Default::default(),
+            actors, forms: Box::leak(Default::default()), facegen_enabled: false, facegen: Default::default(),
             race_facegen: false, show_disabled: false, pose: crate::actors::ActorPose::Bind,
             pose_time: None, walk_test: None, weapon_mode: crate::weapons::WeaponMode::Holstered,
             weapon_test: None, anims: Default::default(), rolls: Default::default(),
@@ -858,7 +858,7 @@ pub(crate) mod tests {
         let mut record = world.actors.weapons[&WEAPON].clone();
         record.anim_type = Some("Pistol - Ballistic (1 Hand)".into());
         world.actors.weapons.insert(record_weapon, record);
-        world.forms = actor_forms(vec![Entry::new(record_weapon, 1)]);
+        world.forms = Box::leak(Box::new(actor_forms(vec![Entry::new(record_weapon, 1)])));
         assert_eq!(world.resolve(OTHER.0, 100).unwrap().weapon, Some(record_weapon));
         let mut app = App::new();
         app.insert_resource(world).insert_resource(data)
@@ -1373,11 +1373,13 @@ pub(crate) mod tests {
         use fnv_sim::forms::{ActorBase, BaseData, BaseForm};
         use fnv_sim::inventory::{Extra, Inventory};
         let mut world = appearance_world();
-        world.forms.sigs.insert(OTHER, *b"NPC_");
-        world.forms.bases.insert(OTHER, BaseForm {
+        let mut forms = fnv_sim::FormStore::default();
+        forms.sigs.insert(OTHER, *b"NPC_");
+        forms.bases.insert(OTHER, BaseForm {
             id: OTHER, sig: *b"NPC_", edid: None, name: None, script: None, prompt: None,
             voice_filter: false, data: BaseData::Actor(ActorBase { entries: vec![], attributes: None }),
         });
+        world.forms = Box::leak(Box::new(forms));
         let refs = fnv_sim::RefTable::default();
         let mut sim = fnv_sim::World::new(&world.forms, &refs, Default::default());
         assert_eq!(Equipment::of(&world, None, 100), None);
@@ -1404,7 +1406,7 @@ pub(crate) mod tests {
     #[test]
     fn equipment_is_kept_until_the_inventory_or_outfitting_changes() {
         let mut world = appearance_world();
-        world.forms = actor_forms(vec![]);
+        world.forms = Box::leak(Box::new(actor_forms(vec![])));
         let refs = fnv_sim::RefTable::default();
         let mut sim = fnv_sim::World::new(&world.forms, &refs, Default::default());
         let id = sim.place(OTHER, None, [0.0; 3], [0.0; 3], 1).unwrap();

@@ -126,12 +126,16 @@ impl WorldData {
         bos_sources: Vec<(String, String)>,
         merge_region_lists: bool,
         bos_seed: Option<u64>,
+        // Told of the plugins before the index is built, which takes its time: other tables
+        // can be made beside it (start_ahead.rs).
+        on_plugins: impl FnOnce(&'static LoadOrder<'static>, &'static EsmSchema),
     ) -> Result<WorldData, String> {
         let schema: &'static EsmSchema =
             Box::leak(Box::new(EsmSchema::load_dir(schema_dir).map_err(|e| format!("{}: {e}", schema_dir.display()))?));
         let OpenedPlugins { plugins, dropped: dropped_plugins, left_out: _ } = opened;
         let plugins: &'static [EsmPlugin] = Box::leak(plugins.into_boxed_slice());
         let lo: &'static LoadOrder<'static> = Box::leak(Box::new(LoadOrder::new(plugins).map_err(|e| e.to_string())?));
+        on_plugins(lo, schema);
         let mut built = WorldIndex::build(lo, schema);
         if merge_region_lists {
             built.set_merge_region_lists(true);

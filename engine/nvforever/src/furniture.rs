@@ -302,6 +302,20 @@ fn hex(s: &str) -> Option<u32> {
     u32::from_str_radix(s.trim().trim_start_matches("0x").trim_start_matches("0X"), 16).ok()
 }
 
+/// The furniture records and the furniture part of the IDLE tree.
+pub struct FurnitureRecords {
+    bases: HashMap<u32, Furniture>,
+    tree: UseIdles,
+}
+
+impl FurnitureRecords {
+    pub fn read(lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema) -> FurnitureRecords {
+        let mut issues = fnv_sim::extract::Issues::default();
+        let bases = furn::furniture(lo, schema, &mut issues).into_iter().map(|f| (f.id.0, f)).collect();
+        FurnitureRecords { bases, tree: UseIdles::build(&Idles::build(lo, schema), lo) }
+    }
+}
+
 impl Furnishings {
     /// Read the furniture records and the furniture part of the IDLE tree, and turn the
     /// `--npc-sit ACTOR=FURNITURE[:SECONDS]` requests into trips for `NavState` (returned;
@@ -309,11 +323,11 @@ impl Furnishings {
     /// point nearest the actor's placed position, not at the furniture's origin: walked to
     /// the origin, the actor stood in the chair and was then slid backwards out of it to
     /// the entry point (owner 2026-10-16: Easy Pete "moonwalks" before sitting).
-    pub fn build(world: &WorldData, data: &GameData, sit: &[String], first_trip: usize) -> Result<(Furnishings, Vec<String>), String> {
+    ///
+    /// `begun`: the records when they were read already (start_ahead.rs).
+    pub fn build(world: &WorldData, data: &GameData, begun: Option<FurnitureRecords>, sit: &[String], first_trip: usize) -> Result<(Furnishings, Vec<String>), String> {
         let t0 = std::time::Instant::now();
-        let mut issues = fnv_sim::extract::Issues::default();
-        let bases: HashMap<u32, Furniture> = furn::furniture(world.lo, world.schema, &mut issues).into_iter().map(|f| (f.id.0, f)).collect();
-        let tree = UseIdles::build(&Idles::build(world.lo, world.schema), world.lo);
+        let FurnitureRecords { bases, tree } = begun.unwrap_or_else(|| FurnitureRecords::read(world.lo, world.schema));
         let startup =
             vec![format!("furniture: {} bases, {} idles for using them, read in {:.2}s", bases.len(), tree.len(), t0.elapsed().as_secs_f64())];
         let mut f = Furnishings { bases, tree, markers: HashMap::new(), orders: Vec::new(), users: HashMap::new(), stats: Stats::default(), startup };

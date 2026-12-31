@@ -345,11 +345,11 @@ impl RadioPlaces {
 
 fn init(mut commands: Commands, d: Res<PlayWorld>) {
     let d = d.0;
-    crate::start_read::start(&mut commands, "nvf-radio-read", move || read_places(d));
+    crate::start_read::start(&mut commands, "nvf-radio-read", move || crate::ahead::taken().unwrap_or_else(|| read_places(d)));
 }
 
 /// [`RadioPlaces`] from the plugins, on its own thread (`crate::start_read`).
-fn read_places(d: crate::PlayData) -> RadioPlaces {
+pub(crate) fn read_places(d: crate::PlayData) -> RadioPlaces {
     let t = std::time::Instant::now();
     let forms = RadioForms::build(d.lo, d.schema);
     let (stations, receivers) = radio::placed(d.lo, d.schema, d.index, &forms, d.index.cells.keys().copied());

@@ -513,7 +513,7 @@ pub struct ImpactPicked {
 
 fn init(mut commands: Commands, d: Res<PlayWorld>, data: Option<Res<nvf_assets::GameData>>) {
     let t = std::time::Instant::now();
-    let forms = SoundForms::build(d.lo);
+    let forms: SoundForms = crate::ahead::taken().unwrap_or_else(|| SoundForms::build(d.lo));
     let sound_extender = match data.as_deref() {
         Some(gd) => fnv_game::sound_extender::SoundExtenderTable::load_from_vfs(d.lo, &gd.vfs),
         None => fnv_game::sound_extender::SoundExtenderTable::load_from_mod_files(d.lo),

@@ -4093,7 +4093,7 @@ fn sync_player_anim_events(
 pub fn init_combat(mut commands: Commands, d: Res<PlayWorld>) {
     let t = std::time::Instant::now();
     let tracer_hold = std::env::var("NVF_PLAY_TEST_TRACERS").ok().and_then(|v| v.trim().parse().ok()).filter(|s: &f32| *s > 0.0);
-    let forms = CombatForms::build(d.lo, d.schema);
+    let forms: CombatForms = crate::ahead::taken().unwrap_or_else(|| CombatForms::build(d.lo, d.schema));
     info!("combat: {} weapons, {} ammo, {} projectiles, {} explosions read in {:.0} ms", forms.weapons.len(), forms.ammo.len(), forms.projectiles.len(), forms.explosions.len(), t.elapsed().as_secs_f64() * 1000.0);
     let mut combat = Combat::from_forms(forms);
     combat.no_spread = std::env::var_os("NVF_PLAY_TEST_NO_SPREAD").is_some_and(|v| v != "0");

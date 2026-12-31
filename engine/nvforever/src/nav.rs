@@ -260,17 +260,21 @@ fn resolve(world: &WorldData, refs: &RefTable, spec: &str, space: Space) -> Resu
     Ok((Place { space, pos: r.pos }, Some(id.0), r.edid.clone().unwrap_or_else(|| format!("{id}"))))
 }
 
-impl NavState {
-    /// Build the nav graph and plan each `ACTOR=TARGET` trip.
-    /// `data` gives the models of the obstacles, cut by what is solid of them; without it
-    /// they cut by their object bounds.
-    pub fn build(world: &WorldData, data: Option<&crate::GameData>, trips: &[String], speed: f32, ledges: bool, show: bool, follow: bool) -> Result<NavState, String> {
+/// The navigation graph of a run, with its obstacles cut to their models, and what building
+/// it found.
+pub struct GraphBuilt {
+    graph: NavGraph,
+    startup: Vec<(bool, String)>,
+}
+
+impl GraphBuilt {
+    /// `data`: see [`NavState::build`].
+    pub fn of(lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema, index: &fnv_world::WorldIndex, records: &NavRecords, data: Option<&crate::GameData>) -> GraphBuilt {
         let mut startup: Vec<(bool, String)> = Vec::new();
         let t0 = std::time::Instant::now();
-        let records = NavRecords::read(world.lo);
-        let mut graph = NavGraph::build(world.lo, world.schema, world.index, &records);
+        let mut graph = NavGraph::build(lo, schema, index, records);
         let fit = std::time::Instant::now();
-        let fitted = data.map_or(0, |d| graph.fit_obstacles_to_models(world.lo, world.schema, |path| nvf_assets::guard::guarded(|| fnv_collide::nif::still_parts(&d.vfs.read(path).ok_or("not found")?.map_err(|e| e.to_string())?, &d.schema).ok_or_else(String::new)).ok()));
+        let fitted = data.map_or(0, |d| graph.fit_obstacles_to_models(lo, schema, |path| nvf_assets::guard::guarded(|| fnv_collide::nif::still_parts(&d.vfs.read(path).ok_or("not found")?.map_err(|e| e.to_string())?, &d.schema).ok_or_else(String::new)).ok()));
         let fit_ms = fit.elapsed().as_secs_f64() * 1e3;
         let s = &graph.stats;
         startup.push((true, format!(
@@ -291,6 +295,50 @@ impl NavState {
             graph.obstacles.values().filter(|o| o.enabled).count(),
             graph.cut_triangles()
         )));
+        GraphBuilt { graph, startup }
+    }
+}
+
+/// A navigation state whose graph may still be being built (start_ahead.rs).
+pub enum Later {
+    Ready(NavState),
+    /// Nobody walks a planned trip in it, so the start goes on without it for now.
+    Graph { graph: nvf_play::ahead::Ahead<GraphBuilt>, show: bool, follow: bool },
+}
+
+impl Later {
+    /// The trips planned so far.
+    pub fn travellers(&self) -> &[Traveller] {
+        match self {
+            Later::Ready(n) => &n.travellers,
+            Later::Graph { .. } => &[],
+        }
+    }
+
+    /// The state, its graph waited for.
+    pub fn finish(self) -> NavState {
+        match self {
+            Later::Ready(n) => n,
+            Later::Graph { graph, show, follow } => {
+                let GraphBuilt { graph, startup } = graph.join();
+                NavState { show, follow, startup, ..NavState::from_graph(std::sync::Arc::new(graph)) }
+            }
+        }
+    }
+}
+
+impl NavState {
+    /// Build the nav graph and plan each `ACTOR=TARGET` trip.
+    /// `data` gives the models of the obstacles, cut by what is solid of them; without it
+    /// they cut by their object bounds.
+    pub fn build(world: &WorldData, data: Option<&crate::GameData>, trips: &[String], speed: f32, ledges: bool, show: bool, follow: bool) -> Result<NavState, String> {
+        let records = NavRecords::read_for_graph(world.lo);
+        Self::with_graph(GraphBuilt::of(world.lo, world.schema, world.index, &records, data), world, trips, speed, ledges, show, follow)
+    }
+
+    /// [`NavState::build`] with the graph as it was built (start_ahead.rs builds it ahead).
+    pub fn with_graph(built: GraphBuilt, world: &WorldData, trips: &[String], speed: f32, ledges: bool, show: bool, follow: bool) -> Result<NavState, String> {
+        let GraphBuilt { graph, mut startup } = built;
         // `--npc-ledges`: the paths may go over the navmesh's ledge links, jumping
         // (docs/spec-notes/actor-jumps.md).
         let params = PathParams { ledges, ..PathParams::default() };

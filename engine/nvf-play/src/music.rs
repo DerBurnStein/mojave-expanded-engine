@@ -699,11 +699,11 @@ fn script_markers(places: Option<ResMut<AudioPlaces>>, music: Option<Res<Music>>
 
 fn init(mut commands: Commands, d: Res<PlayWorld>) {
     let d = d.0;
-    crate::start_read::start(&mut commands, "nvf-audio-read", move || read_places(d));
+    crate::start_read::start(&mut commands, "nvf-audio-read", move || crate::ahead::taken().unwrap_or_else(|| read_places(d)));
 }
 
 /// [`AudioPlaces`] from the plugins, on its own thread (`crate::start_read`).
-fn read_places(d: crate::PlayData) -> AudioPlaces {
+pub(crate) fn read_places(d: crate::PlayData) -> AudioPlaces {
     let t = std::time::Instant::now();
     let forms = AudioForms::build(d.lo, d.schema);
     let (am, sm) = audio::markers(d.lo, d.schema, d.index, d.index.cells.keys().copied());
