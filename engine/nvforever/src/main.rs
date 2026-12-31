@@ -618,6 +618,25 @@ fn forget_missing_mod_models(data: Res<GameData>, world: Option<ResMut<actors::A
     }
 }
 
+/// The environment variable of the sharper hands ([`larger_hand_pictures`]).
+const HAND_PICTURES_ENV: &str = "NVF_HAND_PICTURES";
+
+/// With `NVF_HAND_PICTURES=1` (read once, at the start; off by default) people's hands are drawn
+/// with the game's first-person picture of the same hand, where there is one: the same picture in
+/// the same layout at four times the width [observed, docs/spec-notes/actors.md §3.1], found by
+/// its path, with the normal map beside it. A mod's own hands stay
+/// (`fnv_vfs::Vfs::stock_first_person_picture`) [design].
+fn larger_hand_pictures(data: Res<GameData>, world: Option<ResMut<actors::ActorWorld>>) {
+    if !std::env::var(HAND_PICTURES_ENV).is_ok_and(|v| v.trim() == "1") {
+        return;
+    }
+    let Some(mut world) = world else { return };
+    let changed = world.actors.repaint_hands(|picture| data.vfs.stock_first_person_picture(picture));
+    let races: std::collections::BTreeSet<_> = changed.iter().map(|(race, _, _)| race).collect();
+    let pictures: std::collections::BTreeSet<_> = changed.iter().map(|(_, _, new)| new).collect();
+    info!("hands: {} races take the first-person pictures {pictures:?} ({HAND_PICTURES_ENV}=1)", races.len());
+}
+
 fn report_archives(data: Res<GameData>, world: Res<WorldData>) {
     info!("archives: {}", data.vfs.archives().collect::<Vec<_>>().join(", "));
     // How many files each base archive lists, so a log shows a rewritten one (#7951).
@@ -2331,7 +2350,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(PostUpdate, shadow_rate::share_mirror_casters.after(sky::sun_casters_over_slice).after(player_body::near_shade_casters))
     // The sun's cascades' far bounds and texel sizes, logged when they change.
     .add_systems(PostUpdate, sky::log_sun_cascades.after(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades).before(shadow_anchor::anchor_cascades))
-    .add_systems(Startup, (crash::report_start, report_archives, forget_missing_mod_models))
+    .add_systems(Startup, (crash::report_start, report_archives, forget_missing_mod_models, larger_hand_pictures))
     .add_systems(Startup, move || cpu_placed.report())
     .add_systems(Startup, move || {
         if let Some(w) = &known_crash_warning {

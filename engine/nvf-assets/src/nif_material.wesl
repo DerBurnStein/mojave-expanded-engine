@@ -91,6 +91,8 @@ import bevy_pbr::{
 @if(NVF_SURFACE_PLACE_READS && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::surface_place::place_reads_colour;
 @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::own_cover_texel;
 @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE && NVF_SURFACE_DETAIL) import nvf_assets::surface_detail::{DetailSurface, detail_surface_by_place};
+@if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::skin_relief::skin_relief;
+@if(NVF_OUTFIT && NVF_OUTFIT_GRAIN && NVF_PHYSICAL_PBR && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::outfit_grain::{outfit_grain, outfit_picture_size};
 
 @if(PREPASS_PIPELINE) import bevy_pbr::{
     prepass::io::{VertexOutput, FragmentOutput},
@@ -133,6 +135,13 @@ import bevy_pbr::{
 // The screen-space skin split's fog (nvforever sss.wesl `nvf_skin_split_fogged`, #6854), only
 // in the skin pipelines that split their light (nif_material.rs `skin_split_applies`).
 @if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_SPLIT) import nvforever::sss::{nvf_skin_split_post, nvf_skin_split_spec, nvf_skin_split_fogged};
+// Light through skin's thin parts (nvforever sss.wesl `nvf_skin_through`).
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_THROUGH && !SHADE_LIGHT) import nvforever::sss::{nvf_skin_deep, nvf_skin_pixel};
+// The folds of skin's normal map in its diffuse light (`skin_fold_level`; nvforever sss.wesl).
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_FOLDS) import nvforever::sss::nvf_skin_fold_normal;
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && (NVF_SKIN_FOLDS || NVF_SKIN_WOMEN) && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) import nvf_assets::nif_surface_bindings::{normal_map_texel_level, normal_map_size};
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && (NVF_SKIN_FOLDS || NVF_SKIN_WOMEN) && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) import bevy_pbr::render::pbr_functions::{apply_normal_mapping, calculate_tbn_mikktspace, winding_corrected_front_facing};
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && (NVF_SKIN_FOLDS || NVF_SKIN_WOMEN) && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT;
 
 import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_material, holes_alpha, facegen_size, facegen_texel, base_color_texel, base_color_texel_level, base_color_size, normal_map_texel};
 @if(NVF_PBR_VIEW_OCCLUSION && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::occlusion_texel;
@@ -1060,6 +1069,36 @@ const EYE_CORNER_DARKEN: f32 = 0.30;
     return select(t, mixed / m_len, m_len > 1e-4);
 }
 
+// NVF_SKIN_FOLDS (skin_relief.rs): the level at which a normal map `size` texels wide has texels
+// of about 3 mm on the skin: folds and creases are in it, pores are not. Light spreads about
+// 1.2 mm in skin, red farthest (sss.wesl's profile), so what this level holds is not for the
+// scattering to smooth. `SKIN_FOLD_CELLS` texels to a unit of the texture's coordinates, about
+// 400 mm on a face and a hand, 1300 on a body [observed: skin_relief.wesl]; kinds as there.
+// Never finer than the level drawn (`dx`, `dy` the coordinates' change across a drawn pixel).
+@if(NVF_SKIN_SSS && NVF_SKIN_FOLDS && !PREPASS_PIPELINE) const SKIN_FOLD_CELLS: f32 = 128.0;
+@if(NVF_SKIN_SSS && NVF_SKIN_FOLDS && !PREPASS_PIPELINE) const SKIN_FOLD_CELLS_BODY: f32 = 416.0;
+@if(NVF_SKIN_SSS && NVF_SKIN_FOLDS && !PREPASS_PIPELINE) fn skin_fold_level(size: f32, dx: vec2<f32>, dy: vec2<f32>, bias: f32, kind: f32) -> f32 {
+    let cells = select(SKIN_FOLD_CELLS, SKIN_FOLD_CELLS_BODY, kind > 3.5);
+    let drawn = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)) * size * size, 1e-12)) + bias;
+    return max(max(log2(size / cells), drawn), 0.0);
+}
+
+// NVF_SKIN_WOMEN (skin_relief.rs `weak_map`): the game's normal maps of a woman's face and body
+// hold about half the relief of a man's between 1 and 6 mm, so her face looks flat beside his.
+// What such a map has between texels of SKIN_WOMEN_FINE and of SKIN_WOMEN_COARSE is added to the
+// normal once more, by this gain [design: with 0.8 a face's bands from 1.6 to 6.4 mm come to 0.9
+// to 1.1 of the man's, the finest to two thirds]. Finer is compression, coarser is the shape of
+// the face. Far off both levels are the one drawn, and nothing is added.
+@if(NVF_SKIN_SSS && NVF_SKIN_WOMEN && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP && !PREPASS_PIPELINE) const SKIN_WOMEN_GAIN: f32 = 0.8;
+@if(NVF_SKIN_SSS && NVF_SKIN_WOMEN && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP && !PREPASS_PIPELINE) const SKIN_WOMEN_FINE: f32 = 0.8;
+@if(NVF_SKIN_SSS && NVF_SKIN_WOMEN && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP && !PREPASS_PIPELINE) const SKIN_WOMEN_COARSE: f32 = 6.4;
+// The level of a map `size` texels wide with texels of `mm` on a skin `width` millimetres across
+// (400 a face, 1300 a body, as SKIN_FOLD_CELLS), never finer than the level drawn.
+@if(NVF_SKIN_SSS && NVF_SKIN_WOMEN && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP && !PREPASS_PIPELINE) fn skin_women_level(size: f32, mm: f32, width: f32, dx: vec2<f32>, dy: vec2<f32>, bias: f32) -> f32 {
+    let drawn = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)) * size * size, 1e-12)) + bias;
+    return max(max(log2(size * mm / width), drawn), 0.0);
+}
+
 @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) fn eye_limbus(uv: vec2<f32>) -> f32 {
     let r = distance(uv, EYE_IRIS_CENTRE) / EYE_IRIS_RADIUS;
     let x = (r - 1.0) / EYE_LIMBUS_WIDTH;
@@ -1295,6 +1334,9 @@ fn nif_fragment(
     @if(NVF_SKIN_SSS && !PREPASS_PIPELINE && VERTEX_UVS_B) let SKIN_CURVATURE_MIN = 0.10;
     @if(NVF_SKIN_SSS && !PREPASS_PIPELINE && VERTEX_UVS_B) pbr_input.material.thickness = clamp(in.uv_b.x * SKIN_CURVATURE_SCALE, SKIN_CURVATURE_MIN, 0.45);
     @if(NVF_SKIN_SSS && !PREPASS_PIPELINE && !VERTEX_UVS_B) pbr_input.material.thickness = clamp(0.15 + 0.02 * skin_curv_raw, 0.15, 0.18);
+    // The fine relief's factor on the skin's colour (skin_relief.wesl), laid on it once the
+    // face's tint is.
+    @if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) var skin_relief_tint = vec3(1.0);
     // Skin's specular (nvforever sss.wesl `nvf_skin_sebum_specular`, which reads the oil back
     // from the roughness): a dielectric of F0 0.028 everywhere, IOR about 1.4 [documented:
     // Donner & Jensen 2006, "A Spectral BSSRDF for Shading Human Skin"]; Bevy's F0 is
@@ -1317,6 +1359,44 @@ fn nif_fragment(
             let skin_mask_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
             let skin_mask = normal_map_texel(in.instance_index, skin_mask_uv).a;
             skin_oil = select(SKIN_OIL_UNMASKED, smoothstep(0.03, 0.20, skin_mask), (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT) != 0u);
+        }
+        // NVF_SKIN_THROUGH: how thick the flesh is here, baked where it is thin as its share of
+        // the reach less 1 (skin_curvature.rs `with_thickness`); 1 is solid.
+        @if(NVF_SKIN_THROUGH && !SHADE_LIGHT) nvf_skin_deep = 1.0;
+        @if(NVF_SKIN_THROUGH && !SHADE_LIGHT && VERTEX_UVS_B) nvf_skin_deep = clamp(1.0 + in.uv_b.y, 0.0, 1.0);
+        @if(NVF_SKIN_THROUGH && !SHADE_LIGHT) nvf_skin_pixel = pbr_input.frag_coord.xy;
+        // The normal its scattering smooths the light toward (sss.wesl nvf_skin_fold_normal):
+        // the mesh's own, and with NVF_SKIN_FOLDS and a normal map that map's at skin_fold_level.
+        @if(NVF_SKIN_FOLDS) nvf_skin_fold_normal = pbr_input.world_normal;
+        @if(NVF_SKIN_FOLDS && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
+            let fold_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
+            let fold_level = skin_fold_level(f32(normal_map_size(in.instance_index).x), detail_duv_dx, detail_duv_dy, view.mip_bias, surface.terrain.z);
+            let fold_flags = pbr_input.material.flags;
+            nvf_skin_fold_normal = apply_normal_mapping(
+                fold_flags,
+                calculate_tbn_mikktspace(pbr_input.world_normal, in.world_tangent),
+                (fold_flags & STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT) != 0u,
+                winding_corrected_front_facing(pbr_input.flags, is_front),
+                normal_map_texel_level(in.instance_index, fold_uv, fold_level).rgb,
+            );
+        }
+        @if(NVF_SKIN_WOMEN && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
+            // A quarter on top of the kind marks a weak map (nif_material.rs `skin_weak_map`).
+            if fract(surface.terrain.z) > 0.1 {
+                let women_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
+                let women_size = f32(normal_map_size(in.instance_index).x);
+                let women_width = select(400.0, 1300.0, surface.terrain.z > 3.5);
+                let women_flags = pbr_input.material.flags;
+                let women_tbn = calculate_tbn_mikktspace(pbr_input.world_normal, in.world_tangent);
+                let women_both = (women_flags & STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT) != 0u;
+                let women_front = winding_corrected_front_facing(pbr_input.flags, is_front);
+                let women_fine = normal_map_texel_level(in.instance_index, women_uv, skin_women_level(women_size, SKIN_WOMEN_FINE, women_width, detail_duv_dx, detail_duv_dy, view.mip_bias)).rgb;
+                let women_coarse = normal_map_texel_level(in.instance_index, women_uv, skin_women_level(women_size, SKIN_WOMEN_COARSE, women_width, detail_duv_dx, detail_duv_dy, view.mip_bias)).rgb;
+                let women_fine_n = apply_normal_mapping(women_flags, women_tbn, women_both, women_front, women_fine);
+                let women_coarse_n = apply_normal_mapping(women_flags, women_tbn, women_both, women_front, women_coarse);
+                pbr_input.N = normalize(pbr_input.N + SKIN_WOMEN_GAIN * (women_fine_n - women_coarse_n));
+                @if(NVF_SKIN_FOLDS) nvf_skin_fold_normal = normalize(nvf_skin_fold_normal + SKIN_WOMEN_GAIN * (nvf_skin_fold_normal - women_coarse_n));
+            }
         }
         let skin_is_body = surface.terrain.w > 0.5;
         pbr_input.material.attenuation_distance = surface.terrain.w;
@@ -1343,7 +1423,28 @@ fn nif_fragment(
         let skin_f0_base = 0.028 * (1.0 - skin_w_oil);
         pbr_input.material.reflectance = vec3(sqrt(skin_f0_base / 0.16));
         var skin_roughness = mix(0.66, 0.52, skin_oil);
-        @if(VERTEX_UVS_A) {
+        // The fine relief (skin_relief.wesl): its heights are millimetres, 14.3 to a game unit
+        // (sss_screen.wesl `MM_PER_UNIT`), and its slope goes from the texture's coordinates to
+        // the surface as micro_uv_bump's does. The pixel is a drawn one, the wider way.
+        @if(NVF_SKIN_RELIEF && VERTEX_UVS_A) {
+            let relief = skin_relief(in.uv, max(length(detail_duv_dx), length(detail_duv_dy)), surface.terrain.z);
+            let relief_r1 = cross(detail_dp_dy, pbr_input.N);
+            let relief_r2 = cross(pbr_input.N, detail_dp_dx);
+            let relief_det = dot(detail_dp_dx, relief_r1);
+            if abs(relief_det) >= 1e-12 {
+                let relief_u = (relief_r1 * detail_duv_dx.x + relief_r2 * detail_duv_dy.x) / relief_det;
+                let relief_v = (relief_r1 * detail_duv_dx.y + relief_r2 * detail_duv_dy.y) / relief_det;
+                let relief_tilt = (relief_u * relief.slope.x + relief_v * relief.slope.y) / 14.3;
+                // No steeper than 45 degrees, however a triangle's texture is squeezed.
+                pbr_input.N = normalize(pbr_input.N - relief_tilt / max(1.0, length(relief_tilt)));
+            }
+            // Nose, lips, lids and forehead at least as oily as they are on real faces; the oil is
+            // read back from the roughness.
+            skin_roughness = min(skin_roughness, mix(0.66, 0.52, relief.oil));
+            skin_roughness = clamp(skin_roughness + relief.roughness, 0.35, 0.85);
+            skin_relief_tint = relief.tint * relief.pigment;
+        }
+        @if(!NVF_SKIN_RELIEF && VERTEX_UVS_A) {
             let skin_detail_fade = 1.0 - smoothstep(0.0007, 0.0038, detail_uv_fw);
             let skin_bump = micro_uv_bump(in.uv, 420.0, detail_dp_dx, detail_dp_dy, detail_duv_dx, detail_duv_dy, pbr_input.N);
             pbr_input.N = normalize(pbr_input.N + skin_bump.xyz * (select(0.012, 0.045, skin_is_body) * skin_detail_fade));
@@ -1409,7 +1510,7 @@ fn nif_fragment(
                 r_out = mix(r_out, mix(0.46, 0.24, m), outfit_metal);
                 cav_occ = mix(0.45, 1.0, m) * saturate(1.0 - 1.4 * outfit_tilt);
                 cloth_sheen = 0.0;
-                @if(VERTEX_UVS_A) {
+                @if(!NVF_OUTFIT_GRAIN && VERTEX_UVS_A) {
                     let leather_bump = micro_uv_bump(outfit_uv, 220.0, detail_dp_dx, detail_dp_dy, detail_duv_dx, detail_duv_dy, pbr_input.N);
                     pbr_input.N = normalize(pbr_input.N + leather_bump.xyz * (0.075 * detail_fade * (1.0 - outfit_metal)));
                     r_out = clamp(r_out + (leather_bump.w - 0.5) * 0.14 * detail_fade, 0.16, 0.96);
@@ -1429,7 +1530,7 @@ fn nif_fragment(
                 }
                 cav_occ = mix(0.55, 1.0, m) * saturate(1.0 - 1.1 * outfit_tilt);
                 cloth_sheen = (0.48 * (1.0 - 0.65 * m)) * (1.0 - outfit_metal);
-                @if(VERTEX_UVS_A) {
+                @if(!NVF_OUTFIT_GRAIN && VERTEX_UVS_A) {
                     let weave_p = outfit_uv * 280.0 * 6.2831853;
                     let w_u = sin(weave_p.x);
                     let w_v = sin(weave_p.y);
@@ -1467,6 +1568,25 @@ fn nif_fragment(
                     let edge_burnish = smoothstep(0.05, 0.25, outfit_tilt) * metal_mask;
                     r_out = clamp(r_out + scratch * 0.12 * detail_fade - edge_burnish * 0.06, 0.18, 0.95);
                 }
+            }
+            // Threads, small creases and wear in millimetres on the garment (outfit_grain.wesl), 14.3
+            // to a game unit; the slope goes from the texture's coordinates to the surface as the
+            // skin's relief does. The pixel is a drawn one, the wider way.
+            @if(NVF_OUTFIT_GRAIN && VERTEX_UVS_A) if surface.terrain.w > 0.5 {
+                let grain_size = outfit_picture_size(surface.terrain.w);
+                let grain = outfit_grain(in.uv * grain_size, max(length(detail_duv_dx * grain_size), length(detail_duv_dy * grain_size)), outfit_class);
+                let grain_r1 = cross(detail_dp_dy, pbr_input.N);
+                let grain_r2 = cross(pbr_input.N, detail_dp_dx);
+                let grain_det = dot(detail_dp_dx, grain_r1);
+                if abs(grain_det) >= 1e-12 {
+                    let grain_u = (grain_r1 * detail_duv_dx.x + grain_r2 * detail_duv_dy.x) / grain_det;
+                    let grain_v = (grain_r1 * detail_duv_dx.y + grain_r2 * detail_duv_dy.y) / grain_det;
+                    let grain_tilt = (grain_u * (grain.slope.x * grain_size.x) + grain_v * (grain.slope.y * grain_size.y)) * ((1.0 - outfit_metal) / 14.3);
+                    // No steeper than 45 degrees, however a triangle's texture is squeezed.
+                    pbr_input.N = normalize(pbr_input.N - grain_tilt / max(1.0, length(grain_tilt)));
+                }
+                r_out = clamp(r_out + grain.roughness * (1.0 - outfit_metal), 0.16, 0.98);
+                pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * mix(grain.tint, 1.0, outfit_metal), pbr_input.material.base_color.a);
             }
             let a_aa = r_out * r_out;
             let a_filtered = sqrt(clamp(a_aa * a_aa + clamp(0.25 * outfit_n_var, 0.0, 0.18), 0.002, 1.0));
@@ -1575,6 +1695,7 @@ fn nif_fragment(
         let tinted = facegen_tint(texel, facegen_offset_at(in.instance_index, uv));
         pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb + factor * (tinted - texel), pbr_input.material.base_color.a);
     }
+    @if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * skin_relief_tint, pbr_input.material.base_color.a);
     // Procedural dermal vascularity & chromophore variation on body skin (breaking up flat
     // neck/torso/limb peaches without altering calibrated head textures).
     @if(NVF_SKIN_SSS && VERTEX_UVS_A && !PREPASS_PIPELINE) {

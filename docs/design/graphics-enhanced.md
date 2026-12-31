@@ -6829,6 +6829,71 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   fades into its pixels instead of flickering [checked: nvf-shader-tests `eye_glint.rs`].
   It costs one more read of the sky's cube and of the volume in the pixels of the spot
   alone. Under the display-value sum there is none.
+- **Fine relief of skin** (`NVF_SKIN_RELIEF=1`, read at the start; off by default, its look is
+  not settled) [design]: the value noise the skin has for pores tilts its normal by about a
+  hundredth of a degree on a face, which nobody sees [checked: nvf-shader-tests
+  `skin_relief.rs`]. In its place skin_relief.wesl makes a relief of its own, by rule and in
+  millimetres: fine lines that cross in two directions, pores on the nose and the inner cheek,
+  creases across the forehead, out from the eyes and down the lips, deeper on an old face, and
+  an uneven shine. The normal tilts by some degrees seen from close, and the mean of the
+  surface, its colour and its roughness stay. Each part fades out as its cells come near two
+  *drawn* pixels, so there is nothing for an upscaler to flicker with, and little is left on a
+  face more than about a metre away at 1706 x 960. Which skin it is goes by the name of the
+  colour picture (`skin_relief.rs` `skin_kind`); a ghoul's and a child's have none. No picture,
+  no binding: arithmetic in the pixels of near skin alone.
+  The colour is uneven too, as real skin's is: redder patches where more blood shows through
+  (cheeks and nose most), small clouds and spots of the brown pigment, larger spots on an old
+  face, all of 3 to 17 mm, so this part still shows at conversation distance through an upscaler.
+  Each pigment takes away red, green and blue in its own measured proportion [documented: S. L.
+  Jacques, "Melanosome Absorption Coefficient", and S. Prahl, "Optical Absorption of Hemoglobin",
+  both omlc.org; how far each colour travels in skin: Jensen et al. 2001, as in the profile
+  below]; how strong and how large the patches are is by eye. The mean of the colour stays within
+  3 %, and a face's edge has as much of it as a body, so no seam shows at the neck [checked:
+  `skin_relief.rs`].
+  The nose, the lips, the lids and the forehead shine more than the rest, in that order
+  [documented: Weyrich et al. 2006, "Analysis of Human Faces using a Measurement-Based Skin
+  Reflectance Model": the strongest reflection of 149 people is there, and the nose is the
+  smoothest]. The oil above is read from the normal map's alpha, which was taken to be high on the
+  nose and the lips; on six of the game's eight maps of heads it is nearly the same all over and
+  lowest on the lips [observed: the mean of each part; the two raiders' maps alone are oily], so
+  lips looked as dry as cheeks. The mask still counts where it is higher.
+- **Folds of skin** (`NVF_SKIN_FOLDS=1`, read at the start; off by default, its look is not
+  settled) [design]: the diffuse light of a face takes only a fifth of its normal map's tilt in
+  red and half in green (`NVF_SKIN_NORMAL_SMOOTH`), toward the mesh's own normal and at every
+  size, so with the pores the folds, the lips and the nose's wings went soft, though light
+  spreads only about 1.2 mm in skin (the profile below). With the switch it goes toward the
+  normal map read at texels of about 3 mm (nif_material.wesl `skin_fold_level`): pores stay as
+  smooth as before, folds of a centimetre keep more than two thirds of their red instead of a
+  fifth [checked: nvf-shader-tests `skin_folds.rs`]. The game's own map does it, nothing is made
+  stronger than it was drawn. One more read of the map in the pixels of skin.
+- **Women's weak normal maps** (`NVF_SKIN_WOMEN=1`, read at the start; off by default, its look
+  is not settled): the masters' normal maps of a young woman's face, her face with age, her body
+  and the raider woman's face and body hold about half the tilt of the men's at sizes of 1 to
+  6 mm [observed: the mean tilt of each size, of fourteen maps of heads, bodies and hands; an old
+  woman's face and a woman's hands are as strong as the men's], so a woman's face looks flat
+  beside a man's. With the switch what such a map has between texels of 0.8 and of 6.4 mm is added
+  to the normal once more, times 0.8 (nif_material.wesl `SKIN_WOMEN_GAIN`): wrinkles and folds of
+  4 to 8 mm come out about 1.5 to 1.8 times as strong, the shape of the face and what is finer than
+  the band stay [checked: nvf-shader-tests `skin_women.rs`; the look is design]. Known by the
+  map's name and only when it comes from one of the game's own archives, so a mod's map is drawn
+  as it was made. Two more reads of the map in the pixels of such skin, faded out with the
+  distance.
+- **Light through thin parts** (`NVF_SKIN_THROUGH=1`, read at the start; off by default, its
+  look is not settled) [design]: against the sun or a lamp an ear, a nostril's wing and the edge
+  of a finger let light through, red most. Until now the sun's share took its thickness from the
+  shadow map, whose texels are about as large as an ear is thick, and never less than 3.5 mm;
+  with the profile's numbers and the factors after it an ear with the sun behind it got at most
+  about 2 % of the sun's light [design: computed from the code], and a lamp had a guess from the
+  curvature behind a shadow that is dark exactly there. With the switch the thickness is measured
+  in the mesh when it is made (nvf-assets `skin_thickness.rs`: rays into the flesh, the shortest
+  ways out) and rides where the baked concavity is (`UV_1` y, below 0); the shadow map is asked
+  at the flesh's far side whether the light gets there, for the sun and for each lamp that has a
+  map; and what comes through is a slab's diffusion with skin's measured scattering and
+  absorption (sss.wesl `nvf_skin_slab`): 4 mm let about 26 % of red, 6 % of green and under 1 %
+  of blue through. Darker skin lets less through. A lamp without a shadow map shines through
+  nothing, since it would shine through the whole head. The first-person arms keep the old way.
+  One more shadow lookup for each such light, in the pixels of thin parts turned from it alone.
+  About 12 ms for a head when its mesh is made [observed: one run, a busy PC].
 - **Hair**: a strand BSDF (sss.wesl `NVF_HAIR`): the R and TRT lobes [documented:
   Marschner et al. 2003, "Light Scattering from Human Hair Fibers"] in the closed forms
   of Karis 2016 [documented: "Physically Based Hair Shading in Unreal", SIGGRAPH course
@@ -6897,7 +6962,17 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   body is to the sky nobody has worked out: it is taken from this side's. A lamp without a
   shadow map shines through a wall onto the far side as it does onto the near one. Under the
   display-value sum there is none.
-
+- **Grain of clothes in millimetres** (`NVF_OUTFIT_GRAIN=1`, read at the start; off by default, its
+  look is not settled) [design]: one picture covers a whole suit, 1.5 to 3.7 m of it, so on
+  somebody one talks to a texel is several drawn pixels wide [observed: the size of the pictures on
+  the clothes most people wear]. The procedural grain above does not fill that in: its slope lacks
+  the number of its repeats, so the twill tilts the normal by a few hundredths of a degree and has
+  threads of 5 to 13 mm [checked: nvf-shader-tests `outfit_grain.rs`]. In its place
+  outfit_grain.wesl makes threads of 1.3 and 3.4 mm down and across, small creases 9 and 21 mm apart
+  and patches of wear on cloth; pebbles, creases and uneven shine on leather; nothing on metal. The
+  true size comes from the shape's own triangles (`picture_size.rs`) and rides in the material's
+  spare number (`outfit_grain.rs` `lane`). Each part fades out as its cells come near two drawn
+  pixels, and shape, colour and shine stay the same on average. No picture, no binding.
 | Constant | Value | Tag and basis |
 |---|---|---|
 | skin profile (`sss/screen.rs` `PROFILE`, `sss.rs` tests `GAUSSIANS`) | six Gaussians, 0.0064-7.41 mm² | [documented: d'Eon and Luebke 2007, GPU Gems 3 ch. 14] |
@@ -6907,6 +6982,9 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 | physical penumbra fade (sss.wesl `nvf_skin_shadow_physical`) | smoothstep(0, 0.25) of the shadow | [engineering choice] 0.25 is where the term's sharpened ramp starts; below shadow 0.1 red is at most 11 % over the plain shadow (pre-integration alone), 0.1 % under the split [checked: tests, #6466] |
 | facial red lobe (sss.wesl `nvf_preintegrated_skin`) | w2.r 0.64, s2.r 1.95 | [hypothesis] facial blood volume (was the forearm fit, 0.549 and 1.55, [checked: tests] against the profile) |
 | `NVF_SKIN_NORMAL_SMOOTH` | (0.80, 0.50, 0.20) | [hypothesis] after Penner and Borshukov 2011 §2.4 (was 0.08, 0.04, 0) |
+| `SKIN_FOLD_CELLS` (nif_material.wesl) | 128 to a unit of the coordinates, 416 on a body | about 3 mm [observed: the models' size to their coordinates], twice and a half red's spread [design] |
+| `nvf_skin_slab` (sss.wesl) | (0.772, 1.04, 1.353) exp(−(0.272, 0.732, 1.465) d), d in mm | the slab's diffusion with [documented: Jensen, Marschner, Levoy and Hanrahan 2001, table 1, Skin1] within 2.5 % from 1.5 mm up [checked: nvf-shader-tests `skin_through.rs`] |
+| `NVF_SKIN_THROUGH_REACH`, `_MM`, `_CLEAR` | 0.7 units, 9 mm to a unit, 0.35 units | [design] flesh thicker than 0.7 units is solid; the game's ears are 5 to 9 mm thick at 14.3 mm to a unit [observed: the two heads' meshes], a person's about 3 to 5; clear of the shadow map's filter |
 | `NVF_SKIN_SPLIT_SHARE` | 0.55 | [hypothesis] |
 | skin F0 (nif_material.wesl, reflectance 0.418) | 0.028 | [documented: Donner and Jensen 2006, IOR about 1.4] |
 | skin roughness (nif_material.wesl), oiliness ramp | 0.64-0.42; smoothstep(0.03, 0.20) of the mask, 0.25 unmasked (tuned 2026-11-26: 0.48 and 0.02-0.22 matte, 0-0.15 wet) | [hypothesis]; the mask's mean 16/255 [observed: nif.md] |
@@ -6926,6 +7004,8 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 | `NVF_GLINT_UP`, `NVF_GLINT_SIDE`, `NVF_GLINT_HALF`, `NVF_GLINT_SOFT` (sss.wesl) | 0.40, 0.26, (0.14, 0.19), 0.14, tangents | [design] the opening's place from the viewer, its half-widths and its soft edge |
 | `NVF_GLINT_SHARE` | 0.22 | [design] at most 0.16 of the light comes back: more than from a dark iris, less than from the white |
 | `NVF_GLINT_F0`, `NVF_GLINT_BALL` | 0.025, 0.84 units | [hypothesis] the textbook cornea index 1.376; an eyeball's radius of 12 mm |
+| `SKIN_LINES_…`, `SKIN_CREASE_…`, `SKIN_PORE` (skin_relief.wesl) | 0.040 to 0.144 mm | [hypothesis] furrows and pores of real skin are some hundredths to a tenth of a millimetre deep |
+| cells across the head texture | 430, 200, 125 (lines), 310 (pores) | [design] 1 to 3 mm on a face about 400 mm to the unit [observed: `headhuman.nif`]; a body's skin three times as many |
 | `EYE_LID_V`, `EYE_LID_CLEAR_V`, `EYE_LID_DARKEN` | 0.30, 0.64, 0.45 | [design] darkest at the lower edge of the lid band the eye textures paint (clear by 0.50 before 2026-11-26) |
 | `EYE_LOWER_LID_V`, `EYE_LOWER_LID_DARKEN`; socket tint | 0.72 to 0.88, 0.25; socket^(0.65, 0.92, 1.10) | [hypothesis] |
 | `EYE_CORNER_U`, `EYE_CORNER_DEEP_U`, `EYE_CORNER_DARKEN` | 0.20, 0.36, 0.30 | [design] |

@@ -260,6 +260,10 @@ mod tests {
     fn the_built_in_table_has_no_wrong_line() {
         let mut table = SoftTable::default();
         assert_eq!(table.read(TABLE), Vec::<String>::new());
+        // Every line is in it: none is left out, and none takes the place of an earlier one.
+        let lines = |picture: bool| TABLE.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#') && l.starts_with("picture ") == picture).count();
+        assert_eq!((table.materials.len(), table.pictures.len()), (lines(false), lines(true)));
+        assert_eq!(table.find(r"textures\clutter\lights\floorlamp01.dds", false).map(|m| m.kind), Some(SoftKind::Sheet), "a lamp's shade");
         for (name, m) in &table.materials {
             assert!(m.kind == SoftKind::Body || m.colour.iter().all(|c| c + m.size <= 1.0), "{name}");
             assert!(m.kind != SoftKind::Body || m.colour[0] >= m.colour[2], "{name}: blue goes no farther than red");

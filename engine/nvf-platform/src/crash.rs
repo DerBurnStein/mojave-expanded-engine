@@ -727,16 +727,25 @@ pub fn early_log() -> tracing::subscriber::DefaultGuard {
 
 /// [`early_log`]'s subscriber: the log plugin's filter (`RUST_LOG`, else its level and
 /// default directives), a run log layer without colours and a console layer.
+///
+/// Lines only, no spans. A span kept from then on (Bevy's `trace` feature keeps one in each
+/// schedule's executor, `nvforever`'s `profile` feature turns it on) would outlive this
+/// subscriber, and when it goes, its parent is closed at the subscriber of that time, which
+/// numbers its own spans: another span is closed in its place, or there is none of that number
+/// and the program ends [documented: tracing-subscriber 0.3.23 `registry/sharded.rs`,
+/// `DataInner::clear` and `Registry::try_close`]. Whether it did hung on how many spans the
+/// start had made: with four more the `profile` build no longer started [observed].
 fn early_subscriber(
     file: Option<tracing_subscriber::fmt::writer::BoxMakeWriter>,
     console: tracing_subscriber::fmt::writer::BoxMakeWriter,
 ) -> impl tracing::Subscriber + Send + Sync {
-    use tracing_subscriber::{layer::SubscriberExt, EnvFilter, Registry};
+    use tracing_subscriber::{filter::filter_fn, layer::SubscriberExt, EnvFilter, Registry};
     let filter = EnvFilter::try_from_default_env()
         .or_else(|_| EnvFilter::try_new(format!("info,{}", bevy::log::DEFAULT_FILTER)))
         .unwrap_or_else(|_| EnvFilter::new("info"));
     Registry::default()
         .with(filter)
+        .with(filter_fn(|what| what.is_event()))
         .with(file.map(|w| tracing_subscriber::fmt::layer().with_ansi(false).with_writer(w)))
         .with(tracing_subscriber::fmt::layer().with_writer(console))
 }
@@ -1596,6 +1605,26 @@ mod tests {
         assert!(!text.contains("a debug line") && !text.contains("wgpu line"), "the plugin's filter: {text}");
         assert!(!text.contains("after the guard"), "nothing once the guard is dropped: {text}");
         assert!(console.text().contains("base object swapper: 2 file(s)"), "the console gets the line too");
+    }
+
+    /// A span made before the log plugin is up may go after it: it must not close a span of the
+    /// same number in the log plugin's own list, where there may be none.
+    #[test]
+    fn a_span_made_before_the_log_plugin_can_go_after_it() {
+        use tracing_subscriber::{fmt::writer::BoxMakeWriter, layer::SubscriberExt, Registry};
+        let kept = Kept::default();
+        let k = kept.clone();
+        let guard = tracing::subscriber::set_default(early_subscriber(None, BoxMakeWriter::new(move || k.clone())));
+        let made = tracing::info_span!("a plugin").in_scope(|| {
+            tracing::info!("a line inside it");
+            tracing::info_span!("a schedule's executor")
+        });
+        drop(guard);
+        let _guard = tracing::subscriber::set_default(Registry::default().with(tracing_subscriber::fmt::layer().with_writer(std::io::sink)));
+        drop(made);
+        assert!(kept.text().contains("a line inside it"), "lines go on as before: {}", kept.text());
+        let later = tracing::info_span!("a later span");
+        assert!(later.id().is_some(), "the later subscriber still has its spans");
     }
 
     /// #8480: the Linux log's last line names the exit code.

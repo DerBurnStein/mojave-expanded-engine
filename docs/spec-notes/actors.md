@@ -701,6 +701,21 @@ three Great Khans of the raider races at Quarry Junction (QJMelissa, QJGreatKhan
 QJGreatKhanHM) had light untinted arms and legs under dark faces, and now arms and legs
 of the faces' colour.
 
+**The first-person hand pictures** (`NVF_HAND_PICTURES=1`, read at the start; off by default).
+`characters\male\handmale.dds` and `characters\female\handfemale.dds` are 256 × 256; beside each
+lies a `_1st` picture of 1024 × 1024 with its own `_n`, the only two hands that have one, and no
+race names them [observed: `fnvtool dds list`, `bsa list` of every base archive]. Scaled down it is
+the same picture with more detail in it, and every triangle of `lefthand.nif`, `righthand.nif` and
+the women's lies at the same place of the picture as in the `…1st.nif` model beside it [observed:
+`fnvtool nif decode`]. So it fits both, and the original presumably draws the first-person hands
+with it [hypothesis]. The engine draws both with the race's ICON, 256 pixels for a hand; with
+the variable each race that names a picture with a `_1st` one beside it takes that
+(`ActorForms::repaint_hands`), before anything is drawn or read ahead: bare hands, the hand skin of
+sleeves and open gloves, and the player's own in first person. Along the open edge at the wrist
+the two differ by less than 4 of 255 on average [observed], and the tint of §4.1 is laid on either.
+A mod's hands stay: the game's own archives must give both pictures and their normal maps
+(`fnv_vfs::Vfs::stock_first_person_picture`) [design].
+
 **Normal maps** (built 2026-10-10). Until then a replaced diffuse texture left the
 normal map (texture slot 1) the one the model names. Survey [observed: `fnvtool bsa list`
 and `fnvtool dds list` on `Fallout - Textures.bsa`; texture slots of the part models of
