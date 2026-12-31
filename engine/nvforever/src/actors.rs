@@ -880,6 +880,7 @@ pub fn spawn_body(
         commands.entity(*e).insert(RefVisual(reference));
     }
     nvf_assets::far_detail::mark(commands, nvf_assets::far_detail::reach(), &spawned, &uses, |i| nvf_assets::far_detail::far_part(&a.parts[part_index[i]].role));
+    crate::far_hair::mark(commands, world, ctx, &a, &part_index, &uses, &spawned);
     if hidden && !world.show_disabled {
         spawn_hidden(commands, spawned.root, reference);
         stats.spawned_hidden += 1;
