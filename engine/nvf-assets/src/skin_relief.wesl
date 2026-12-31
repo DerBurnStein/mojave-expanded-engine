@@ -15,6 +15,8 @@ struct SkinRelief {
     roughness: f32,
     // The colour's factor: darker in the pores.
     tint: f32,
+    // The colour's factor for its two pigments, more in one place than in another.
+    pigment: vec3<f32>,
 }
 
 // Heights, mm [hypothesis: furrows and pores of real skin are some hundredths to a tenth deep].
@@ -32,6 +34,21 @@ const SKIN_PORE_TINT: f32 = 0.22;
 const SKIN_PORE_CELLS: f32 = 310.0;
 const SKIN_SHINE_CELLS: f32 = 52.0;
 const SKIN_BODY_SCALE: f32 = 3.0;
+// Skin's colour is uneven: blood shows through in patches, and the brown pigment stands in small
+// clouds and spots. How much more or less of a pigment takes away of red, green and blue, for 1 of
+// green, at 612, 549 and 466 nm [hypothesis: what the display's three lights stand for]. The brown
+// one lies in a thin layer on top: its absorption alone [documented: S. L. Jacques, "Melanosome
+// Absorption Coefficient", omlc.org: the wavelength to the power -3.48]. Blood lies in the depth,
+// where red travels further than green and blue: its absorption [documented: S. Prahl, "Optical
+// Absorption of Hemoglobin", omlc.org, with oxygen] times the way in skin, 1 over the root of
+// absorption times scattering [documented: Jensen et al. 2001, "skin 1", as in sss.wesl].
+const SKIN_BROWN: vec3<f32> = vec3(0.69, 1.0, 1.77);
+const SKIN_BLOOD: vec3<f32> = vec3(0.08, 1.0, 0.48);
+// How uneven, in natural logarithms of green [design: chosen by eye on a face at 1 m].
+const SKIN_FLUSH: f32 = 0.15;
+const SKIN_CLOUDS: f32 = 0.09;
+const SKIN_SPOTS: f32 = 0.20;
+const SKIN_AGE_SPOTS: f32 = 0.22;
 
 fn skin_relief_hash(c: vec2<i32>) -> u32 {
     var h = (bitcast<u32>(c.x) * 1597334677u) ^ (bitcast<u32>(c.y) * 3812015801u);
@@ -118,6 +135,20 @@ fn skin_pores(uv: vec2<f32>, pixel: f32) -> vec3<f32> {
     return sum * show;
 }
 
+// Spots of the brown pigment: in `share` of the cells one, off its middle and bent out of round, 0
+// to 1.
+fn skin_spots(uv: vec2<f32>, bend: f32, cells: f32, share: f32, pixel: f32) -> f32 {
+    let show = skin_show(2.0 * cells, pixel);
+    let p = (uv + vec2(bend, -bend)) * cells;
+    let h = skin_relief_hash(vec2<i32>(floor(p)) + vec2(31, 0));
+    if show <= 0.0 || f32(h & 0xffu) >= 256.0 * share {
+        return 0.0;
+    }
+    let centre = 0.32 + 0.36 * vec2(f32((h >> 8u) & 0xffu), f32((h >> 16u) & 0xffu)) / 255.0;
+    let size = f32(h >> 24u) / 255.0;
+    return show * (0.4 + 0.6 * size) * (1.0 - smoothstep(0.2, 1.0, length(fract(p) - centre) / (0.14 + 0.18 * size)));
+}
+
 // 1 in the middle of an oval of the face, 0 outside it; both sides of the face at once.
 fn skin_oval(uv: vec2<f32>, centre: vec2<f32>, reach: vec2<f32>) -> f32 {
     return 1.0 - smoothstep(0.5, 1.0, length((vec2(abs(uv.x - 0.5), uv.y) - centre) / reach));
@@ -130,7 +161,7 @@ fn skin_relief(uv: vec2<f32>, pixel: f32, kind: f32) -> SkinRelief {
     let at = uv * scale;
     let drawn = pixel * scale;
     if kind < 0.5 || drawn * SKIN_SHINE_CELLS >= 0.5 {
-        return SkinRelief(vec2(0.0), 0.0, 1.0);
+        return SkinRelief(vec2(0.0), 0.0, 1.0, vec3(1.0));
     }
     let old = select(0.0, 1.0, kind > 1.5 && kind < 2.5);
     var brow = 0.0;
@@ -146,8 +177,10 @@ fn skin_relief(uv: vec2<f32>, pixel: f32, kind: f32) -> SkinRelief {
         lips = skin_oval(uv, vec2(0.0, 0.58), vec2(0.075, 0.04));
     }
     // The fine lines are stronger in some places than in others, without a rule to the eye.
-    let patchy = 0.675 + 0.325 * skin_wave(at * 23.0).x;
-    let bend = 0.006 * skin_wave(at * 61.0 + vec2(7.0, 0.0)).x;
+    let wide = skin_wave(at * 23.0).x;
+    let cloud = skin_wave(at * 61.0 + vec2(7.0, 0.0)).x;
+    let patchy = 0.675 + 0.325 * wide;
+    let bend = 0.006 * cloud;
     let depth = patchy * (1.0 + 0.4 * nose - 0.6 * lips + 0.4 * old);
     var slope = skin_lines(at, bend, 430.0, drawn) * (SKIN_LINES_SMALL * depth);
     slope += skin_lines(at, bend, 200.0, drawn) * (SKIN_LINES_LARGE * depth);
@@ -165,6 +198,18 @@ fn skin_relief(uv: vec2<f32>, pixel: f32, kind: f32) -> SkinRelief {
     }
     let pores = skin_pores(at, drawn) * ((0.15 + 0.85 * max(nose, max(0.8 * cheek, 0.4 * brow))) * (1.0 - lips));
     slope += pores.xy * SKIN_PORE;
-    let shine = 0.6 * skin_show(SKIN_SHINE_CELLS, drawn) * skin_wave(at * SKIN_SHINE_CELLS + vec2(3.0, 0.0)).x + 0.4 * skin_show(120.0, drawn) * skin_wave(at * 120.0 + vec2(0.0, 5.0)).x;
-    return SkinRelief(slope * scale, SKIN_SHINE * shine, 1.0 - SKIN_PORE_TINT * min(pores.z, 1.0) + 0.03 * shine);
+    let far = skin_show(SKIN_SHINE_CELLS, drawn);
+    let middle = far * skin_wave(at * SKIN_SHINE_CELLS + vec2(3.0, 0.0)).x;
+    let small = skin_show(120.0, drawn) * skin_wave(at * 120.0 + vec2(0.0, 5.0)).x;
+    let shine = 0.6 * middle + 0.4 * small;
+    // The pigments. A face's edges have as much as a body, so there is no seam at the neck.
+    let red = max(nose, cheek);
+    // Paler places less than redder ones: too little blood looks green.
+    let flush = 0.35 * far * wide - 0.45 * middle + 0.40 * small;
+    let blood = SKIN_FLUSH * (1.0 + 0.6 * red) * select(0.45 * flush, flush, flush > 0.0);
+    let spots = SKIN_SPOTS * (0.35 + 0.65 * max(red, brow)) * (1.0 - lips) * skin_spots(at, bend, 62.0, 0.4, drawn);
+    let aged = SKIN_AGE_SPOTS * old * (1.0 - lips) * skin_spots(at, bend, 27.0, 0.22, drawn);
+    let brown = SKIN_CLOUDS * (0.6 * far * cloud + 0.5 * skin_show(210.0, drawn) * skin_wave(at * 210.0 + vec2(11.0, 0.0)).x) + spots + aged;
+    let pigment = exp(-(blood * SKIN_BLOOD + brown * SKIN_BROWN));
+    return SkinRelief(slope * scale, SKIN_SHINE * shine, 1.0 - SKIN_PORE_TINT * min(pores.z, 1.0) + 0.03 * shine, pigment);
 }

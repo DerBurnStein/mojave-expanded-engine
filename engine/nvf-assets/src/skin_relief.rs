@@ -1,5 +1,5 @@
-//! The fine relief of skin: furrows, pores and creases made by rule in the shader
-//! (skin_relief.wesl), in place of nif_material.wesl's value noise, which tilts the normal by
+//! The fine relief of skin: furrows, pores and creases, and a colour as uneven as skin's, made by
+//! rule in the shader (skin_relief.wesl), in place of nif_material.wesl's value noise, which tilts the normal by
 //! about a hundredth of a degree (nvf-shader-tests `skin_relief.rs`) [design]. Off unless
 //! `NVF_SKIN_RELIEF=1`; under Subsurface scattering alone, whose skin branch it is part of.
 

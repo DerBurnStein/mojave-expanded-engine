@@ -48,13 +48,21 @@ fn the_mirror_is_of_this_text() {
     assert_eq!(sum, MIRRORED, "skin_relief.wesl's functions changed: change the mirror in this file with them, then put this sum ({sum:#x}) in MIRRORED");
 }
 
-const MIRRORED: u64 = 0xfb8d_9067_809b_6671;
+const MIRRORED: u64 = 0xf636_bbcc_223b_16f1;
 
 fn number(name: &str) -> f32 {
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let start = format!("const {name}: f32 = ");
     let line = TEXT.get_or_init(wesl).lines().find_map(|l| l.strip_prefix(&start)).unwrap_or_else(|| panic!("{name}"));
     line.trim_end_matches(';').parse().unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+fn three(name: &str) -> [f32; 3] {
+    let start = format!("const {name}: vec3<f32> = vec3(");
+    let text = wesl();
+    let line = text.lines().find_map(|l| l.strip_prefix(&start)).unwrap_or_else(|| panic!("{name}"));
+    let mut parts = line.trim_end_matches(");").split(", ").map(|n| n.parse().unwrap_or_else(|e| panic!("{name}: {e}")));
+    std::array::from_fn(|_| parts.next().unwrap_or_else(|| panic!("{name}: three numbers")))
 }
 
 // The mirror.
@@ -71,6 +79,12 @@ struct Constants {
     pore_cells: f32,
     shine_cells: f32,
     body: f32,
+    brown: [f32; 3],
+    blood: [f32; 3],
+    flush: f32,
+    clouds: f32,
+    spots: f32,
+    age_spots: f32,
 }
 
 fn constants() -> Constants {
@@ -87,6 +101,12 @@ fn constants() -> Constants {
         pore_cells: number("SKIN_PORE_CELLS"),
         shine_cells: number("SKIN_SHINE_CELLS"),
         body: number("SKIN_BODY_SCALE"),
+        brown: three("SKIN_BROWN"),
+        blood: three("SKIN_BLOOD"),
+        flush: number("SKIN_FLUSH"),
+        clouds: number("SKIN_CLOUDS"),
+        spots: number("SKIN_SPOTS"),
+        age_spots: number("SKIN_AGE_SPOTS"),
     }
 }
 
@@ -94,6 +114,7 @@ struct Relief {
     slope: Vec2,
     roughness: f32,
     tint: f32,
+    pigment: [f32; 3],
 }
 
 fn hash(x: i32, y: i32) -> u32 {
@@ -176,6 +197,20 @@ fn pores(k: &Constants, uv: Vec2, pixel: f32) -> (Vec2, f32) {
     (slope * show, deep * show)
 }
 
+fn spots(uv: Vec2, bend: f32, cells: f32, share: f32, pixel: f32) -> f32 {
+    let show = show(2.0 * cells, pixel);
+    let p = (uv + vec2(bend, -bend)) * cells;
+    let (i, j) = (p.x.floor(), p.y.floor());
+    let h = hash(i as i32 + 31, j as i32);
+    if show <= 0.0 || (h & 0xff) as f32 >= 256.0 * share {
+        return 0.0;
+    }
+    let off = |bits: u32| 0.32 + 0.36 * (bits & 0xff) as f32 / 255.0;
+    let size = (h >> 24) as f32 / 255.0;
+    let d = vec2(p.x - i - off(h >> 8), p.y - j - off(h >> 16)).length();
+    show * (0.4 + 0.6 * size) * (1.0 - smoothstep(0.2, 1.0, d / (0.14 + 0.18 * size)))
+}
+
 fn oval(uv: Vec2, centre: Vec2, reach: Vec2) -> f32 {
     let d = vec2(((uv.x - 0.5).abs() - centre.x) / reach.x, (uv.y - centre.y) / reach.y);
     1.0 - smoothstep(0.5, 1.0, d.length())
@@ -185,7 +220,7 @@ fn relief(k: &Constants, uv: Vec2, pixel: f32, kind: f32) -> Relief {
     let scale = if kind > 3.5 { k.body } else { 1.0 };
     let (at, drawn) = (uv * scale, pixel * scale);
     if kind < 0.5 || drawn * k.shine_cells >= 0.5 {
-        return Relief { slope: vec2(0.0, 0.0), roughness: 0.0, tint: 1.0 };
+        return Relief { slope: vec2(0.0, 0.0), roughness: 0.0, tint: 1.0, pigment: [1.0; 3] };
     }
     let old = if kind > 1.5 && kind < 2.5 { 1.0 } else { 0.0 };
     let place = |x: f32, y: f32, w: f32, h: f32| if kind < 2.5 { oval(uv, vec2(x, y), vec2(w, h)) } else { 0.0 };
@@ -194,8 +229,10 @@ fn relief(k: &Constants, uv: Vec2, pixel: f32, kind: f32) -> Relief {
     let nose = place(0.0, 0.445, 0.055, 0.07);
     let cheek = place(0.115, 0.47, 0.11, 0.12);
     let lips = place(0.0, 0.58, 0.075, 0.04);
-    let patchy = 0.675 + 0.325 * wave(at * 23.0).0;
-    let bend = 0.006 * wave(at * 61.0 + vec2(7.0, 0.0)).0;
+    let wide = wave(at * 23.0).0;
+    let cloud = wave(at * 61.0 + vec2(7.0, 0.0)).0;
+    let patchy = 0.675 + 0.325 * wide;
+    let bend = 0.006 * cloud;
     let depth = patchy * (1.0 + 0.4 * nose - 0.6 * lips + 0.4 * old);
     let mut slope = lines(at, bend, 430.0, drawn) * (k.small * depth);
     slope = slope + lines(at, bend, 200.0, drawn) * (k.large * depth);
@@ -206,8 +243,18 @@ fn relief(k: &Constants, uv: Vec2, pixel: f32, kind: f32) -> Relief {
     let share = (0.15 + 0.85 * nose.max((0.8 * cheek).max(0.4 * brow))) * (1.0 - lips);
     let (pits, deep) = pores(k, at, drawn);
     slope = slope + pits * (share * k.pore);
-    let shine = 0.6 * show(k.shine_cells, drawn) * wave(at * k.shine_cells + vec2(3.0, 0.0)).0 + 0.4 * show(120.0, drawn) * wave(at * 120.0 + vec2(0.0, 5.0)).0;
-    Relief { slope: slope * scale, roughness: k.shine * shine, tint: 1.0 - k.pore_tint * (deep * share).min(1.0) + 0.03 * shine }
+    let far = show(k.shine_cells, drawn);
+    let middle = far * wave(at * k.shine_cells + vec2(3.0, 0.0)).0;
+    let small = show(120.0, drawn) * wave(at * 120.0 + vec2(0.0, 5.0)).0;
+    let shine = 0.6 * middle + 0.4 * small;
+    let red = nose.max(cheek);
+    let flush = 0.35 * far * wide - 0.45 * middle + 0.40 * small;
+    let blood = k.flush * (1.0 + 0.6 * red) * if flush > 0.0 { flush } else { 0.45 * flush };
+    let dots = k.spots * (0.35 + 0.65 * red.max(brow)) * (1.0 - lips) * spots(at, bend, 62.0, 0.4, drawn);
+    let aged = k.age_spots * old * (1.0 - lips) * spots(at, bend, 27.0, 0.22, drawn);
+    let brown = k.clouds * (0.6 * far * cloud + 0.5 * show(210.0, drawn) * wave(at * 210.0 + vec2(11.0, 0.0)).0) + dots + aged;
+    let pigment = std::array::from_fn(|c| (-(blood * k.blood[c] + brown * k.brown[c])).exp());
+    Relief { slope: slope * scale, roughness: k.shine * shine, tint: 1.0 - k.pore_tint * (deep * share).min(1.0) + 0.03 * shine, pigment }
 }
 // The mirror's end.
 
@@ -265,7 +312,7 @@ fn it_shows_nothing_finer_than_the_drawn_pixels() {
         assert_eq!(show(cells, 0.3 / cells), 1.0);
     }
     for r in patch(2.0, CHEEK, 0.3, 0.01) {
-        assert_eq!((r.slope, r.roughness, r.tint), (Vec2::ZERO, 0.0, 1.0));
+        assert_eq!((r.slope, r.roughness, r.tint, r.pigment), (Vec2::ZERO, 0.0, 1.0, [1.0; 3]));
     }
 }
 
@@ -281,6 +328,46 @@ fn it_keeps_the_mean_of_the_surface() {
         assert!((all.iter().map(|r| r.roughness).sum::<f32>() / n).abs() < 0.01, "kind {kind}: roughness");
         assert!(all.iter().all(|r| (0.7..1.1).contains(&r.tint) && r.roughness.abs() <= 0.1), "kind {kind}: bounds");
     }
+}
+
+/// The root mean square of one channel's change of colour, in natural logarithms.
+fn uneven(patch: &[Relief], channel: usize) -> f32 {
+    (patch.iter().map(|r| r.pigment[channel].ln().powi(2)).sum::<f32>() / patch.len() as f32).sqrt()
+}
+
+/// The two pigments make the colour uneven by some hundredths, red least of all, without making
+/// the skin darker or another colour; and it still shows where a drawn pixel is 0.9 mm wide (a
+/// face at 1 m with an upscaler), where pores and fine lines are gone.
+#[test]
+fn the_colour_is_uneven_and_the_same_on_average() {
+    for kind in [1.0, 2.0, 3.0, 4.0] {
+        let all = patch(kind, vec2(0.5, 0.45), 0.5, 0.5 / FACE_MM);
+        for c in 0..3 {
+            let mean = all.iter().map(|r| r.pigment[c]).sum::<f32>() / all.len() as f32;
+            assert!((mean - 1.0).abs() < 0.03, "kind {kind}, channel {c}: {mean}");
+            assert!(all.iter().all(|r| (0.55..1.22).contains(&r.pigment[c])), "kind {kind}, channel {c}: bounds");
+        }
+    }
+    let cheek = patch(1.0, CHEEK, 0.10, 0.9 / FACE_MM);
+    let [red, green, blue] = [0, 1, 2].map(|c| uneven(&cheek, c));
+    assert!((0.03..0.12).contains(&green) && red < 0.6 * green && blue > red, "red {red}, green {green}, blue {blue}");
+}
+
+/// It fades to nothing before the far limit, not at it, and a face's edge has as much of it as a
+/// body, so that no seam shows at the neck.
+#[test]
+fn the_uneven_colour_ends_without_an_edge() {
+    let limit = 0.5 / number("SKIN_SHINE_CELLS");
+    assert!(uneven(&patch(1.0, CHEEK, 0.10, limit * 0.97), 1) < 0.002, "a step where it ends");
+    let mut last = f32::MAX;
+    for part in [0.2, 0.4, 0.6, 0.7, 0.8, 0.9, 1.0] {
+        let now = uneven(&patch(1.0, CHEEK, 0.10, limit * part), 1);
+        assert!(now <= last * 1.0001 && (last == f32::MAX || last - now < 0.03), "at {part} of the limit {now}, before {last}");
+        last = now;
+    }
+    let neck = uneven(&patch(1.0, vec2(0.5, 0.92), 0.10, 0.5 / FACE_MM), 1);
+    let body = uneven(&patch(4.0, vec2(0.3, 0.6), 0.10 * FACE_MM / BODY_MM, 0.5 / BODY_MM), 1);
+    assert!((0.7..1.4).contains(&(neck / body)), "{neck} at the neck, {body} on the body");
 }
 
 /// Each part of the face has its own: creases run across the forehead and down the lips, an old

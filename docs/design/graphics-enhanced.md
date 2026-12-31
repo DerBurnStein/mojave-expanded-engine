@@ -6797,6 +6797,15 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   face more than about a metre away at 1706 x 960. Which skin it is goes by the name of the
   colour picture (`skin_relief.rs` `skin_kind`); a ghoul's and a child's have none. No picture,
   no binding: arithmetic in the pixels of near skin alone.
+  The colour is uneven too, as real skin's is: redder patches where more blood shows through
+  (cheeks and nose most), small clouds and spots of the brown pigment, larger spots on an old
+  face, all of 3 to 17 mm, so this part still shows at conversation distance through an upscaler.
+  Each pigment takes away red, green and blue in its own measured proportion [documented: S. L.
+  Jacques, "Melanosome Absorption Coefficient", and S. Prahl, "Optical Absorption of Hemoglobin",
+  both omlc.org; how far each colour travels in skin: Jensen et al. 2001, as in the profile
+  below]; how strong and how large the patches are is by eye. The mean of the colour stays within
+  3 %, and a face's edge has as much of it as a body, so no seam shows at the neck [checked:
+  `skin_relief.rs`].
 - **Folds of skin** (`NVF_SKIN_FOLDS=1`, read at the start; off by default, its look is not
   settled) [design]: the diffuse light of a face takes only a fifth of its normal map's tilt in
   red and half in green (`NVF_SKIN_NORMAL_SMOOTH`), toward the mesh's own normal and at every

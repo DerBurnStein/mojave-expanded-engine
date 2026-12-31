@@ -1266,7 +1266,7 @@ fn nif_fragment(
     @if(NVF_SKIN_SSS && !PREPASS_PIPELINE && !VERTEX_UVS_B) pbr_input.material.thickness = clamp(0.15 + 0.02 * skin_curv_raw, 0.15, 0.18);
     // The fine relief's factor on the skin's colour (skin_relief.wesl), laid on it once the
     // face's tint is.
-    @if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) var skin_relief_tint = 1.0;
+    @if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) var skin_relief_tint = vec3(1.0);
     // Skin's specular (nvforever sss.wesl `nvf_skin_sebum_specular`, which reads the oil back
     // from the roughness): a dielectric of F0 0.028 everywhere, IOR about 1.4 [documented:
     // Donner & Jensen 2006, "A Spectral BSSRDF for Shading Human Skin"]; Bevy's F0 is
@@ -1369,7 +1369,7 @@ fn nif_fragment(
                 pbr_input.N = normalize(pbr_input.N - relief_tilt / max(1.0, length(relief_tilt)));
             }
             skin_roughness = clamp(skin_roughness + relief.roughness, 0.35, 0.85);
-            skin_relief_tint = relief.tint;
+            skin_relief_tint = relief.tint * relief.pigment;
         }
         @if(!NVF_SKIN_RELIEF && VERTEX_UVS_A) {
             let skin_detail_fade = 1.0 - smoothstep(0.0007, 0.0038, detail_uv_fw);
