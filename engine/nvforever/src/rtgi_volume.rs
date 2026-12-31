@@ -41,6 +41,8 @@ pub(crate) use admit::{driver_rule as rule_of, AMD};
 /// rtgi_volume.wesl, imported by the patched `apply_pbr_lighting` and by nvf_assets
 /// nif_material.wesl as `nvforever::rtgi_volume`.
 const SHADER: Handle<Shader> = uuid_handle!("3c0a7e14-91d2-4d86-b2f5-07c6ea51d9b4");
+/// rtgi_fog.wesl, a room's fog in the volume's light, imported by the patched `nvf_fog_at`.
+const FOG_SHADER: Handle<Shader> = uuid_handle!("b86d2f3a-5c17-4e0b-9d64-21f07a9ce835");
 
 /// The fullest view key with a volume, the light volume's arrays bound (admit.rs `view_key`):
 /// the RT effects' admission adds its bindings to it (rt_shadows/admit.rs).
@@ -633,7 +635,7 @@ fn room_sky(fog: Vec2) -> Vec4 {
     Vec4::new(0.0, fog.x, fog.y, 0.0)
 }
 
-/// A room's fog under Physical lighting (rtgi_volume.wesl `nvf_rtgi_fog`) [design]: how many times the
+/// A room's fog under Physical lighting (rtgi_fog.wesl `nvf_rtgi_fog`) [design]: how many times the
 /// cell's brightness it may get, `most` as asked for (rt_settings.rs `LIT_FOG`), 0 the cell's fog;
 /// and what is left of the fog's own brightness where the volume has no light: the
 /// part of the room's ambient light that the surfaces keep there, `ambient` (rt_settings.rs
@@ -750,6 +752,7 @@ pub struct RtgiVolumePlugin;
 impl Plugin for RtgiVolumePlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "rtgi_volume.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/rtgi_volume.wesl"));
+        load_internal_asset!(app, FOG_SHADER, "rtgi_fog.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/rtgi_fog.wesl"));
         let counts = RtgiCounts::default();
         if crate::dev_aids::ON {
             app.insert_resource(counts.clone()).add_systems(Last, report);

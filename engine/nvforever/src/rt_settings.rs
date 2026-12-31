@@ -585,7 +585,7 @@ fn step_room_light(time: nvf_play::pause::AidTime, mut steps: ResMut<RoomLightSt
 /// How many times the cell's brightness a room's fog may get, set when the game starts, in every
 /// build [design; off unless set, a settings row is to come]: under Physical lighting, with the
 /// Ray-traced bounce light on, the fog of a room is as bright as the light around along the line of
-/// sight (rtgi_volume.wesl `nvf_rtgi_fog`). 1 only darkens it where there is little light; more lets
+/// sight (rtgi_fog.wesl `nvf_rtgi_fog`). 1 only darkens it where there is little light; more lets
 /// it grow bright beside a lamp, up to so many times the cell's.
 pub(crate) const LIT_FOG: &str = "NVF_RT_LIT_FOG";
 const MOST_LIT_FOG: f32 = 16.0;

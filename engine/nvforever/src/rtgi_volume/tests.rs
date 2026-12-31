@@ -417,7 +417,7 @@ fn the_window_under_physical_lighting_is_a_path_of_its_own() {
 /// alone; the same constants as the twin's; and the surfaces' gain on the light.
 #[test]
 fn the_rooms_fog_is_the_cells_unless_asked_for() {
-    let wesl = resolve_known(&unix_lines(include_str!("../rtgi_volume.wesl")), &[("NVF_RT_BOUNCE_CONTACT", false)]);
+    let wesl = unix_lines(include_str!("../rtgi_fog.wesl"));
     let body = block_after(&wesl, "fn nvf_rtgi_fog(");
     let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("{s}"));
     assert!(at("if nvf_rtgi.sky.x > 0.5 || !(nvf_rtgi.sky.y > 0.0) {\n        return colour;\n    }") < at("textureSampleLevel("));
@@ -766,7 +766,7 @@ pub(super) fn modules(hook: bool) -> Vec<(String, String)> {
         sources(&root, package, &root, &mut modules);
     }
     if !hook {
-        modules.retain(|(p, _)| p != "embedded://nvforever/rtgi_volume.wesl");
+        modules.retain(|(p, _)| p != "embedded://nvforever/rtgi_volume.wesl" && p != "embedded://nvforever/rtgi_fog.wesl");
         let nif = &mut modules.iter_mut().find(|(p, _)| p == NIF).expect("the NIF shader").1;
         let text = unix_lines(nif);
         let (ours, rest): (Vec<&str>, Vec<&str>) = text.lines().partition(|l| l.contains(RTGI_VOLUME_DEF) && l.contains("nvf_rtgi"));

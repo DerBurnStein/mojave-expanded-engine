@@ -302,7 +302,7 @@ the volume have the first alone. The flat ambient of a fragment that reads no cu
 is to come). A cell stores its fog as one colour, blended in by the distance alone, so it is as bright in an unlit
 corner as beside a lamp, and under Physical lighting, whose dark places are darker than the original's, it seems to
 glow by itself. With the switch every surface that reads the volume takes its fog (`nvf_fog_at` in the vendored
-`pbr_functions.wesl`, `nvf_rtgi_fog` in `rtgi_volume.wesl`) in the cell's colour as a tint and at the brightness of
+`pbr_functions.wesl`, `nvf_rtgi_fog` in `rtgi_fog.wesl`) in the cell's colour as a tint and at the brightness of
 the light around along the line of sight. With F the cell's colour, Y its luminance, P its largest channel, and
 C0 / m the volume's mean light around:
 
@@ -857,7 +857,7 @@ What a run without a volume does differ in:
 - The numbers of mesh pipeline keys: the packed fields above the new bit (samples, blend,
   tonemapping, shadow filter, projection, transmission, target format) are one bit higher. They are
   only in memory; the disk caches of pipelines hold none.
-- One shader asset more (`rtgi_volume.wesl`), the edits in the text of `pbr_functions` and
+- Two shader assets more (`rtgi_volume.wesl`; `rtgi_fog.wesl`, a room's fog, for Physical lighting alone), the edits in the text of `pbr_functions` and
   `nif_material.wesl`, and one log line ("RTGI volume hook installed").
 - The cache of composed shaders is keyed by its sources' text, so the entries of shaders that use
   those two are composed once more after an update that brings this. How long that takes is not
