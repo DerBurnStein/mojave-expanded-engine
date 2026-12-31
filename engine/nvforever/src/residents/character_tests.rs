@@ -19,6 +19,19 @@ fn running() -> (Scene, PhysState, FormId) {
     (s, p, id)
 }
 
+/// One knocked down on its way has no character from that frame on: nothing invisible
+/// stands where it was struck, in the way of the vehicle that struck it.
+#[test]
+fn a_walker_knocked_down_loses_its_character_in_that_frame() {
+    use fnv_game::unconscious::{Cause, KnockOut};
+    let (mut s, mut p, id) = running();
+    s.core.drop_characters(&s.game, &mut p);
+    assert!(p.npcs.contains_key(&id.0), "it walks on");
+    s.game.extra.entry(id).or_default().knocked_out = Some(KnockOut { cause: Cause::KnockedDown, at: 0.0, facing_up: None, left_up: None, held: false, rising: None, pushed: false, shove: None });
+    s.core.drop_characters(&s.game, &mut p);
+    assert!(!p.npcs.contains_key(&id.0));
+}
+
 #[test]
 fn a_walking_actor_keeps_its_character() {
     let (mut s, mut p, id) = running();
