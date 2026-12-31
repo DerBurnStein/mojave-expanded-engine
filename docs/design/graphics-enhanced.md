@@ -6630,6 +6630,8 @@ limit and occlusion culling.
 | `authored-materials` | pack maps shade surfaces; metallic factor 1 only while the run's reflections switch is on (else 0), held at 0 in any view without a cube | different: metallic factor 1 with Reflections off too (`NVF_PBR_METAL`), with the same hold in a view without a cube and the metal gain in one that has it, which here includes the sky's image-based light | nvf-assets authored.rs:830-832; nif_material.rs:459-461, :1165; nif_material.wesl:134-136, :1369-1374, :1437 |
 | `authored-reflections` | the run's switch is on with the row and Authored materials (opt-in def, metallic 1); the world camera's cube is made only where the mount has an authored set with an `_orm`; it reaches authored materials only | different: on only where the mount has an authored set with an `_orm`. The pairing edit then goes into every view's loop, and once the cube is ready (gate installed) the world view keeps the sky's diffuse image-based light with the cube's specular paired onto it (#6124): authored materials read the cube, every other surface reflects the sky's diffuse cube along its reflection. That view, its sky diffuse included, stays at `light_unit()` under any visual preset. The cube is made from the directional light (sun, moon or interior light) encoded back to display values, with Physical's gain on it divided out (#5133), and outdoors its sky and sun lobe through Tony McMapface's inverse, so the view's curve gives the dome back. With the row's Scene (#6035) the scene capture is installed here too since #6467 slice 3a: the bound capture takes the synthetic cube's specular place beside the sky's diffuse light, and the capture camera holds the sky's pair (§3.29; scene_cube.rs `run_mode`) | reflection_sky.rs:219-222, :1021-1023, :1029-1045, :1172-1186, :1191-1192, :1218-1228; main.rs:2373-2379; nvf-assets authored.rs:1246-1252; physical_ibl.rs:1328-1343, :1353-1359, :1446-1477; nvf-assets reflection_cube.rs:454-469; lights.rs:316-317, :397-409; vendor bevy_pbr pbr_functions.wesl `NVF_LIGHTS_DISPLAY` gate and `NVF_LIGHTS_PAIRING` |
 | `screen-space-reflections` | (#6151, §3.28) where the world camera has a cube, authored materials' cube reflection replaced by what the depth march hits on the screen, by the surface buffer's weight; the view kept HDR | same pass and weight: the cube it replaces is the reflection cube paired onto the view (the world camera's `EnvironmentMapLight` specular, which is what the pass reads), and where the mount has no authored set with an `_orm` there is no cube and the pass does not run | surface_buffer/reflect.rs (`running`, `extract_cube`); surface_reflections.wesl; main.rs (`ssr_cube`); graphics.rs (`apply`, the HDR rule) |
+| `surface-detail` | a shared fine picture by kind of surface over a shape's colour, normal and roughness (§3.30) | same: it changes the surface's inputs, before either light | nvf-assets surface_detail.rs, surface_detail.wesl; no `physical_pbr()` in them |
+| `surface-by-place` | a repeating picture laid by place under a shape's own set (§3.31); a shape without a set is shaded as an authored one | same: it changes the surface's inputs, before either light; the mark of an authored surface it sets means what it does for one in either light | nvf-assets surface_place.rs, surface_place.wesl; nvforever surface_by_place.rs; no `physical_pbr()` in them |
 | `terrain-height-blend` | height-based layer blending (§3.12) | same | no `physical_pbr()` or `NVF_PHYSICAL_PBR` in its code (terrain.rs:634-642; terrain_weights.wesl); the landscape's own def: terrain.rs:679-683 |
 | `terrain-anti-tiling` | layer anti-tiling (§3.13) | same | no `physical_pbr()` or `NVF_PHYSICAL_PBR` in its code (terrain.rs:676-678; nvf-assets terrain_sampling.rs, terrain_sampling.wesl, terrain_pbr.wesl) |
 | `terrain-parallax` | parallax from height maps: an authored set's, or the height map a ground pack keeps in the landscape diffuse's DXT5 alpha (#3486) | different: a self-shadow through the height maps toward the directional light brightest on the GPU (its colour times its illuminance, by luminance); its result (darkest at full occlusion, faded in as that light rises above the surface in tangent space, faded with distance) multiplies `directional_shadow_factor`, so it dims every shadow-casting directional light on that surface; main pass only; the march, under both, runs with Terrain anti-tiling on too since #7343, over its taps (`parallax_shift_taps`; it never did before, #6127), and the self-shadow, under Physical lighting, from the moved taps | terrain.wesl:628-679, :687-736, :1121-1142, :1204-1206; terrain.rs:771-790, :808-816; vendor bevy_pbr pbr_functions.wesl:685-694, light.rs:2575 |
@@ -7649,6 +7651,84 @@ never sees itself. With the display-value lighting nothing changes.
   display-value lighting does without a pack: the blend shader is loaded (its pipeline is queued
   only at a first fade, scene_cube.rs `blend_cubes`), no camera is made, `scene cube: still waiting after 30 s ...` is logged, and the env-light aid's
   line ends `scene capture: not available ...` in place of `none in this run`. No picture changes.
+
+### 3.30 Fine surface detail (`surface-detail`; experimental, off in every preset)
+
+[design] A model's picture covers several metres (a wall's 3 to 7, a cliff's 13), so at arm's
+length one of its texels is as wide as a finger and the surface has no grain, whatever is done to
+the picture itself. A second, shared picture by kind of surface (stone, concrete, brick, wood,
+metal, asphalt) of half a metre to a metre lies over it close to the camera and fades out between
+6 and 12 m. nvf-assets `surface_detail.rs`, `surface_detail.wesl`, `picture_size.rs`.
+
+- **The true size.** Models do not say how large their picture lies on them. When a shape's
+  material is made, the game units one repeat covers, across and down, are taken from its own
+  triangles: the median by area, held to 0.1 to 50 m (`picture_size`). In the shader the texture
+  coordinate times that size times the scale the shape is drawn at is a length on the surface,
+  and that over the shared picture's true size is where it is read.
+- **What it does.** The picture's red scales the linear base colour, green and alpha tilt the
+  normal along the surface's own two directions (from the screen derivatives of position and
+  coordinate, taken before any discard), blue takes from or adds to the roughness.
+  128 changes nothing and is each channel's mean, so the surface keeps its mean colour and
+  roughness; a picture whose mean is off is named in the log. Smooth parts of a picture (panes,
+  chrome: roughness under 0.2 to 0.35) are left alone.
+- **One read** of one layer of an array texture, within 12 m, with the view's texture bias; none
+  beyond. The picture is turned by a fixed angle, so its repeats do not line up with the
+  surface's.
+- **Which kind** a surface is stands in a list by its diffuse texture, with up to four
+  rectangles of other kinds on it (a wall's wooden trim). Not in the list, or of a kind without a
+  picture: nothing. The files and their format are in `surface_detail.rs`'s module notes; none
+  come with the engine, so without a mod that brings them the row does nothing and the log says so.
+- **Never on** unlit, blended or refracting shapes, skin, hair, eyes, skinned shapes, windows
+  with an environment map, object LOD, particles, the first-person arms and the Pip-Boy.
+- **Off** (the default): no file is read, no material carries a kind, no pipeline has
+  `NVF_SURFACE_DETAIL`, and the view layouts are as they were. The bindings (62 to 64,
+  engine/vendor/README.md) hang on the run's state, fixed before the renderer is built, not on a
+  key bit; so the row takes effect at the next start.
+- **Limits.** The landscape's own layers have none (terrain.wesl). A shape whose texture is
+  swapped while the game runs keeps the kind it was loaded with. One size holds for a whole
+  shape, so parts of it whose picture is laid out larger or smaller have a coarser or finer grain.
+  The shared picture does not follow a height map's shift. Its cost and look in the game are
+  unmeasured.
+
+### 3.31 Seamless roads and rocks (`surface-by-place`; experimental, off in every preset)
+
+[design] Every model carries its own cut of a picture, laid by its own texture coordinates, so
+where two road pieces or two rocks meet the picture jumps. For the surfaces a mod lists, a
+repeating picture is laid by where the surface is in the world, roads from above and rocks from
+three sides, and runs on through the joint. nvf-assets `surface_place.rs` (the files' format, the
+rule and its tests) and `surface_place.wesl`; nvforever `surface_by_place.rs`.
+
+- **The coordinate** is the camera's place less whole pictures plus the way from the camera to the
+  surface, which the vertex stage hands over (`from_eye`, engine/vendor/README.md). A picture is
+  a whole number of units wide, so the first part is exact in 32 bits and the picture does not
+  tremble far from the world's origin. The widths taken are parts of a cell's 4096 units.
+- **Three sides.** The shares follow the normal's 8th power; a side with under 5 % is not read. The
+  relief's tilts are laid along the world's directions, so no tangents are needed.
+- **Against the repeat**, for a kind that asks for it: the world is cut into patches around one
+  middle a cell, chosen by a hash of the cell's whole number. Each shows the picture from a place
+  of its own, half of them turned left to right. In the border between two the higher stone is
+  seen; where three meet the border narrows, so that no line is cut as the third takes the second
+  one's place. Large areas can be a little lighter or darker by the same hash.
+- **What lies on top** is the shape's own authored set, where its ORM map's alpha says so. The
+  coverage (holes, soft edges) stays the shape's own picture's, so the depth, shadow and
+  ray-traced passes are as they were.
+- **Which instances**: those with a `MeshTag`, which holds the kind (4 bits) and a tint (3 bytes).
+  Only shapes of statics and static collections directly below a drawn cell get one; a shape that
+  is moved afterwards loses it. It splits no batch.
+- **The fine detail** (§3.30) on such a surface is laid by the same place, without patches: the
+  grain runs through under their borders. Its picture is turned by the angle of a 3-4-5
+  triangle, which repeats along the world's axes after five pictures.
+- **Its cost** in texture reads: a colour and a relief for each side seen, twice where two patches
+  meet, and one for the fine detail of each side: 2 or 3 for most fragments, 15 at the most.
+  `NVF_SURFACE_PLACE_VIEW=reads` shows their number as a colour (blue to 2, green 3, yellow to 6,
+  orange to 9, red from 10). Unmeasured in the game.
+- **Off** (the default): no file is read, no material or instance is marked, no pipeline has
+  `NVF_SURFACE_PLACE`, the stages hand over what they did and the view layouts are as they were
+  (bindings 65 to 68 hang on the run's state, as those of §3.30).
+- **Limits.** Ray-traced light and reflections read the shape's own picture. A shape whose texture
+  is swapped while the game runs keeps its tag, and one swapped to a listed surface gets none.
+  The height in the colour's alpha moves no corners yet: the kind's `rise` and the bindings'
+  vertex visibility are prepared for it. The look in the game is untested.
 
 ## 4. Tried and dropped
 

@@ -1084,6 +1084,16 @@ fn occlusion_texel(instance_index: u32, uv: vec2<f32>, bias: f32) -> f32 {
     @if(!BINDLESS) return textureSampleBias(pbr_bindings::occlusion_texture, pbr_bindings::occlusion_sampler, uv, bias).r;
 }
 
+// How much of a surface laid by place the shape's own set covers (surface_place.rs "What lies on
+// top"): in y the ORM map's alpha at `uv`, read through its occlusion slot, and in x its
+// occlusion. The caller checks the material has one.
+@if(NVF_SURFACE_PLACE)
+fn own_cover_texel(instance_index: u32, uv: vec2<f32>, bias: f32) -> vec2<f32> {
+    @if(BINDLESS) let i = material_indices[material_slot(instance_index)];
+    @if(BINDLESS) return textureSampleBias(bindless_textures_2d[i.occlusion_texture], bindless_samplers_filtering[i.occlusion_sampler], uv, bias).ra;
+    @if(!BINDLESS) return textureSampleBias(pbr_bindings::occlusion_texture, pbr_bindings::occlusion_sampler, uv, bias).ra;
+}
+
 // Authored height (1 high, 0 low). Gradients include mip bias and are
 // captured before dither/discard, outside material-dependent control flow.
 fn height_texel(instance_index: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {

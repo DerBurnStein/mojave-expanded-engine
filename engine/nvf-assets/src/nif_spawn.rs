@@ -2097,6 +2097,29 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
         }
         material.extension.legacy = Some(legacy);
     }
+    // The fine picture shared by all surfaces of the shape's kind and the pictures laid by place,
+    // by the resolved diffuse; asked for only in a run with either on (crate::surface_detail,
+    // crate::surface_place).
+    let (fine, by_place) = (crate::surface_detail::table(), crate::surface_place::table());
+    if let Some(t) = diffuse.filter(|_| fine.is_some() || by_place.is_some()) {
+        let facts = crate::surface_detail::ShapeFacts {
+            unlit: props.unlit,
+            refracts: props.refraction.is_some(),
+            hair: props.hair,
+            skin: props.skin,
+            eye: props.eye,
+            skinned: props.skinned,
+            window: props.env.is_some_and(|e| e.window),
+            no_authored: props.no_authored,
+            alpha_mode,
+        };
+        if let Some(table) = fine.filter(|_| crate::surface_detail::takes_detail(&facts)) {
+            material.extension.detail = table.for_surface(&textures.resolve(t), mesh);
+        }
+        if let Some(table) = by_place.filter(|_| crate::surface_place::takes_place(&facts)) {
+            material.extension.place = table.for_surface(&textures.resolve(t));
+        }
+    }
     (material, missing)
 }
 

@@ -1642,7 +1642,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             save: interior_beams_chosen, load: take_interior_beams, ask_keep: false,
         },
     );
-    let switches: [Switch; 30] = [
+    let switches: [Switch; 32] = [
         (
             "fine-shadows",
             "Longer sun shadows",
@@ -1875,6 +1875,22 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             |w| w.resource::<Graphics>().screen_space_reflections,
             |w, on| w.resource_mut::<Graphics>().screen_space_reflections = on,
         ),
+        (
+            "surface-detail",
+            "Fine surface detail (experimental)",
+            SURFACE_DETAIL_NOTE,
+            "--graphics-only",
+            |w| w.resource::<Graphics>().surface_detail,
+            |w, on| w.resource_mut::<Graphics>().surface_detail = on,
+        ),
+        (
+            "surface-by-place",
+            "Seamless roads and rocks (experimental)",
+            SURFACE_BY_PLACE_NOTE,
+            "--graphics-only",
+            |w| w.resource::<Graphics>().surface_by_place,
+            |w, on| w.resource_mut::<Graphics>().surface_by_place = on,
+        ),
         // Relabelled (it was Screen-space reflections) when the reflections on authored materials
         // took that name (#6151); the key and the saved settings are as they were.
         (
@@ -1943,7 +1959,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     }
     // Read once at the start, before the first material or shader hook (main.rs
     // `authored_after_ini` and its siblings): a change takes effect at the next start.
-    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering", "face-normals"] {
+    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering", "face-normals", "surface-detail", "surface-by-place"] {
         nvf_play::settings::set_applies_at_start(app, key);
     }
     // Screen-space reflections (#6151): read at the start, greyed while off where the adapter
@@ -2257,6 +2273,31 @@ fn face_normals_after_stored(asked: Option<bool>, command_line: bool, stored: Op
     }
     let Some(given) = given else { return command_line };
     nvf_play::settings::switch_after_ini(command_line, stored.and_then(nvf_play::settings::parse_switch), given, "--graphics-only")
+}
+
+/// The Fine surface detail row's note (graphics-enhanced.md §3.30).
+const SURFACE_DETAIL_NOTE: &str = "On: close up, stone, concrete, brick, wood, metal and asphalt show a fine grain of true size. Needs a mod with detail pictures. Takes effect at the next start. Not in the original.";
+
+/// The run's Fine surface detail state, decided before the renderer is built (its view layouts
+/// are made with or without the layer's bindings) by [`sss_after_ini`]'s rule without an aid.
+pub(crate) fn surface_detail_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+    let Some(given) = given else { return command_line };
+    let stored = stored_at_start("surface-detail").and_then(|v| nvf_play::settings::parse_switch(&v));
+    nvf_play::settings::switch_after_ini(command_line, stored, given, "--graphics-only")
+}
+
+/// The Seamless roads and rocks row's note (graphics-enhanced.md §3.31).
+const SURFACE_BY_PLACE_NOTE: &str = "On: roads and rocks a mod lists show one surface that runs on from piece to piece, with no seams between them. Needs a mod with such surfaces. Takes effect at the next start. Not in the original.";
+
+/// The run's Seamless roads and rocks state, decided before the renderer is built as
+/// [`surface_detail_after_ini`]'s; `NVF_SURFACE_BY_PLACE=1`/`0` goes over the row in any build.
+pub(crate) fn surface_by_place_after_ini(command_line: bool, given: Option<&nvf_play::settings::GivenSwitches>) -> bool {
+    if let Some(asked) = std::env::var("NVF_SURFACE_BY_PLACE").ok().and_then(|v| nvf_play::settings::parse_switch(v.trim())) {
+        return asked;
+    }
+    let Some(given) = given else { return command_line };
+    let stored = stored_at_start("surface-by-place").and_then(|v| nvf_play::settings::parse_switch(&v));
+    nvf_play::settings::switch_after_ini(command_line, stored, given, "--graphics-only")
 }
 
 /// The run's Screen-space reflections row (#6151; surface_buffer/reflect.rs), decided before the
@@ -4218,6 +4259,8 @@ dlss-model=Preset K
             ("ssgi", &["--graphics-only"]),
             (crate::surface_buffer::reflect::KEY, &["--graphics-only"]),
             (crate::surface_buffer::reflect::REACH_KEY, &[]),
+            ("surface-detail", &["--graphics-only"]),
+            ("surface-by-place", &["--graphics-only"]),
             (crate::rt_settings::BOUNCE_KEY, &["--graphics-only"]),
             (crate::rt_settings::OUTDOORS_KEY, &["--graphics-only"]),
             (crate::rt_settings::LOOK_KEY, &["--graphics-only"]),
@@ -5564,7 +5607,7 @@ mod benchmark_tests {
             }
         }
         marked.sort_unstable();
-        assert_eq!(marked, ["authored-materials", "authored-reflections", "face-normals", "occlusion-culling", "physical-pbr", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "screen-space-reflections", "smooth-terrain", "subsurface-scattering", "texture-size"]);
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "face-normals", "occlusion-culling", "physical-pbr", "rt-bounce-light", "rt-bounce-light-outdoors", "rt-bounce-look", "rt-lamp-shadows", "screen-space-reflections", "smooth-terrain", "subsurface-scattering", "surface-by-place", "surface-detail", "texture-size"]);
     }
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from

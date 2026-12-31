@@ -1196,6 +1196,47 @@ pub struct NifSurface {
     /// after the water ([`refracts_after_water`]); nor does it, alone before them, make
     /// them a copy of their own (`transmission_reader_draws_nothing`).
     pub transmission_anchor: bool,
+    /// The fine picture shared by all surfaces of the shape's kind ([`crate::surface_detail`]);
+    /// `None` on every shape without a kind, and on every shape of a run with the layer off.
+    /// Drawn only where [`Self::detail_drawn`] says so.
+    pub detail: Option<crate::surface_detail::SurfaceDetail>,
+    /// The tag of the instances whose surface is laid by its place in the world
+    /// ([`crate::surface_place`]); `None` on every shape whose picture is not listed, and on every
+    /// shape of a run with the setting off. The material alone changes nothing: an instance without
+    /// the tag keeps the shape's own coordinates.
+    pub place: Option<u32>,
+}
+
+/// The shared pictures a shape's main pass can read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct SharedPictures {
+    /// The fine one ([`NifSurface::detail_drawn`]): `specialize` adds
+    /// [`crate::surface_detail::SURFACE_DETAIL_DEF`].
+    pub detail: bool,
+    /// Those laid by place ([`NifSurface::place`]): `specialize` adds
+    /// [`crate::surface_place::SURFACE_PLACE_DEF`].
+    pub place: bool,
+}
+
+impl NifSurface {
+    /// The shared pictures the shape is drawn with. By place not in the hand, on a screen or
+    /// through a refracting shape, as [`Self::detail_drawn`].
+    pub(crate) fn shared_pictures(&self) -> SharedPictures {
+        SharedPictures { detail: self.detail_drawn().is_some(), place: self.place.is_some() && !(self.first_person || self.pipboy_screen || self.refract) }
+    }
+
+    /// The shape's shared fine picture as it is drawn: its numbers travel in the uniform's
+    /// Pip-Boy lanes, so a shape that uses those has none. Nor have the first-person arms and
+    /// what they hold.
+    pub fn detail_drawn(&self) -> Option<&crate::surface_detail::SurfaceDetail> {
+        self.detail.as_ref().filter(|_| !(self.first_person || self.pipboy_screen || self.refract))
+    }
+
+    /// The uniform's `pipboy_a` and `pipboy_b`: the screen's picture, or the shared fine
+    /// picture's numbers ([`Self::detail_drawn`]).
+    pub(crate) fn pipboy_or_detail_lanes(&self) -> (Vec4, Vec4) {
+        self.detail_drawn().map_or((self.pipboy_a, self.pipboy_b), crate::surface_detail::SurfaceDetail::lanes)
+    }
 }
 
 /// What a blended shape's solid core ([`NifSurface::solid_core`]) is made from: its base
@@ -1226,7 +1267,8 @@ pub struct NifSurfaceUniform {
     pub holes_edge: Vec4,
     /// [`NifSurface::soft`], w [`NifSurface::clear_black`].
     pub soft: Vec4,
-    /// [`NifSurface::pipboy_a`], [`NifSurface::pipboy_b`].
+    /// [`NifSurface::pipboy_a`], [`NifSurface::pipboy_b`]; on a shape drawn with a shared fine
+    /// picture its numbers ([`crate::surface_detail::SurfaceDetail::lanes`]).
     pub pipboy_a: Vec4,
     pub pipboy_b: Vec4,
     /// x [`NifSurface::terrain_repeat`] (0 when it cannot place anti-tiled reads); y
@@ -1248,7 +1290,8 @@ pub const REFRACTION_SCREEN: f32 = 0.1;
 
 impl From<&NifSurface> for NifSurfaceUniform {
     fn from(s: &NifSurface) -> Self {
-        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft.with_w(if s.clear_black { 1.0 } else { 0.0 }), pipboy_a: s.pipboy_a, pipboy_b: s.pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, s.outfit_kind, if s.skin_body { 1.0 } else { 0.0 }), env: s.env, env_how: s.env_how }
+        let (pipboy_a, pipboy_b) = s.pipboy_or_detail_lanes();
+        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft.with_w(if s.clear_black { 1.0 } else { 0.0 }), pipboy_a, pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, s.outfit_kind, if s.skin_body { 1.0 } else { 0.0 }), env: s.env, env_how: s.env_how }
     }
 }
 
@@ -1442,6 +1485,8 @@ impl Default for NifSurface {
             outfit_kind: 0.0,
             skin_body: false,
             transmission_anchor: false,
+            detail: None,
+            place: None,
         }
     }
 }
@@ -1494,6 +1539,8 @@ pub struct NifSurfaceKey {
     /// [`NIF_MAY_DISCARD_DEF`] to the main pass. Other opaque shapes keep a
     /// discard-free fragment shader so hidden fragments retain hardware Early-Z.
     pub may_discard: bool,
+    /// The shared pictures' definitions, which `specialize` adds to the main pass.
+    pub shared: SharedPictures,
 }
 
 impl From<&NifSurface> for NifSurfaceKey {
@@ -1532,6 +1579,35 @@ impl NifSurfaceKey {
             shadow_both_sides: surface.shadow_both_sides,
             may_discard: may_discard(surface.alpha_cut, surface.holes)
                 || first_person_depth_cut_eligible(surface.first_person, surface.depth_write, surface.refract),
+            shared: surface.shared_pictures(),
+        }
+    }
+}
+
+/// The shared fine picture's definition ([`crate::surface_detail`]) on a shape's main pass.
+/// Only in a run with the layer (`on`): no other has its bindings in the view's layout.
+fn surface_detail_opt_in(descriptor: &mut RenderPipelineDescriptor, key: &NifSurfaceKey, on: bool) {
+    if !(on && key.shared.detail) || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        return;
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        push_shader_def_once(&mut fragment.shader_defs, &ShaderDefVal::from(crate::surface_detail::SURFACE_DETAIL_DEF));
+    }
+}
+
+/// The definition of a surface laid by place ([`crate::surface_place`]) on a shape's main pass:
+/// on the fragment stage, which reads the pictures, and on the vertex stage, which hands it the
+/// way from the eye. Only in a run with the setting (`on`), as [`surface_detail_opt_in`].
+fn surface_place_opt_in(descriptor: &mut RenderPipelineDescriptor, key: &NifSurfaceKey, on: bool) {
+    if !(on && key.shared.place) || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        return;
+    }
+    let def = ShaderDefVal::from(crate::surface_place::SURFACE_PLACE_DEF);
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        push_shader_def_once(&mut fragment.shader_defs, &def);
+        push_shader_def_once(&mut descriptor.vertex.shader_defs, &def);
+        if crate::surface_place::show_reads() {
+            push_shader_def_once(&mut fragment.shader_defs, &ShaderDefVal::from(crate::surface_place::READS_DEF));
         }
     }
 }
@@ -1635,6 +1711,8 @@ impl MaterialExtension for NifSurface {
         apply_ambient_occlusion_policy(descriptor, &key.bind_group_data, key.mesh_key);
         rtgi_volume_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
         surface_weather_opt_in(descriptor);
+        surface_detail_opt_in(descriptor, &key.bind_group_data, crate::surface_detail::enabled());
+        surface_place_opt_in(descriptor, &key.bind_group_data, crate::surface_place::enabled());
         rt_effects_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
         if key.bind_group_data.refract {
             refraction_pipeline(descriptor, &key.bind_group_data);
@@ -2243,6 +2321,12 @@ impl Plugin for NifMaterialPlugin {
         crate::authored::metal_gain_override();
         crate::reflection_cube::enabled();
         app.add_plugins(crate::reflection_cube::ReflectionCubePlugin);
+        // Imported by nif_material.wesl only with NVF_SURFACE_DETAIL.
+        load_internal_asset!(app, crate::surface_detail::DETAIL_SHADER, "surface_detail.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/surface_detail.wesl"));
+        app.add_plugins(crate::surface_detail::SurfaceDetailPlugin);
+        // Imported by nif_material.wesl and surface_detail.wesl only with NVF_SURFACE_PLACE.
+        load_internal_asset!(app, crate::surface_place::PLACE_SHADER, "surface_place.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/surface_place.wesl"));
+        app.add_plugins(crate::surface_place::SurfacePlacePlugin);
         app.add_systems(Last, crate::authored::report);
         crate::bc5_field::install(app);
         crate::pbr_field::install(app);
@@ -2524,6 +2608,73 @@ mod tests {
         assert!(!extension.contains("#[texture(57") && !extension.contains("mesh_terrain"));
     }
 
+    /// The shared fine picture ([`crate::surface_detail`]): its numbers take the uniform's
+    /// Pip-Boy lanes and its key bit, on the landscape-blend copy too; never on a shape that
+    /// uses those lanes or is held in the first person, and nothing changes without one.
+    #[test]
+    fn a_shared_fine_picture_takes_the_pipboy_lanes_of_world_shapes_only() {
+        let detail = crate::surface_detail::tests::made_up();
+        let with = |s: NifSurface| NifSurface { detail: Some(detail), pipboy_a: Vec4::splat(7.0), ..s };
+        let shape = with(default());
+        let uniform = NifSurfaceUniform::from(&shape);
+        assert_eq!((uniform.pipboy_a, uniform.pipboy_b), detail.lanes());
+        assert!(NifSurfaceKey::with_hdr(&shape, false).shared.detail);
+        let copy = crate::nif_surface_blend::NifSurfaceBlend::from_source(&shape, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, default(), (default(), crate::nif_surface_blend::HeightLayout::STORED), default());
+        assert_eq!((copy.pipboy_a, copy.pipboy_b), detail.lanes());
+        assert!(crate::nif_surface_blend::NifSurfaceBlendKey::from(&copy).0.shared.detail);
+        for other in [NifSurface { first_person: true, ..default() }, NifSurface { pipboy_screen: true, ..default() }, NifSurface { refract: true, ..default() }] {
+            let shape = with(other);
+            assert_eq!(NifSurfaceUniform::from(&shape).pipboy_a, Vec4::splat(7.0));
+            assert!(!NifSurfaceKey::with_hdr(&shape, false).shared.detail);
+        }
+        assert!(!NifSurfaceKey::with_hdr(&NifSurface::default(), false).shared.detail);
+        assert_eq!(NifSurfaceUniform::from(&NifSurface::default()).pipboy_a, Vec4::ZERO);
+    }
+
+    /// The shared fine picture's definition: on the main pass of a shape with one, in a run
+    /// with the layer, and nowhere else.
+    #[test]
+    fn the_surface_detail_def_is_the_main_pass_fragments_alone_and_only_with_the_layer() {
+        let without = NifSurfaceKey::with_hdr(&NifSurface::default(), false);
+        let with = NifSurfaceKey { shared: SharedPictures { detail: true, place: false }, ..without };
+        let has = |key: &NifSurfaceKey, on: bool, prepass: bool| {
+            let mut d = if prepass { prepass_pipeline(1) } else { main_pipeline(1, None) };
+            surface_detail_opt_in(&mut d, key, on);
+            d.vertex.shader_defs.iter().chain(d.fragment.iter().flat_map(|f| &f.shader_defs)).any(|def| *def == ShaderDefVal::from(crate::surface_detail::SURFACE_DETAIL_DEF))
+        };
+        assert!(has(&with, true, false));
+        assert!(!has(&with, false, false), "a run without the layer has no bindings for it");
+        assert!(!has(&without, true, false));
+        assert!(!has(&with, true, true));
+    }
+
+    /// The definition of a surface laid by place: on both stages of the main pass of a listed
+    /// shape, in a run with the setting, and nowhere else. The interface between the stages has the
+    /// way from the eye only with it.
+    #[test]
+    fn the_surface_place_def_is_on_both_main_pass_stages_and_only_with_the_setting() {
+        let listed = NifSurface { place: Some(crate::surface_place::tag(1, [1.0; 3])), ..default() };
+        let with = NifSurfaceKey::with_hdr(&listed, false);
+        let without = NifSurfaceKey::with_hdr(&NifSurface::default(), false);
+        assert_eq!(with.shared, SharedPictures { detail: false, place: true });
+        assert_eq!(without.shared, SharedPictures::default());
+        let stages = |key: &NifSurfaceKey, on: bool, prepass: bool| {
+            let mut d = if prepass { prepass_pipeline(1) } else { main_pipeline(1, None) };
+            surface_place_opt_in(&mut d, key, on);
+            let def = ShaderDefVal::from(crate::surface_place::SURFACE_PLACE_DEF);
+            (d.vertex.shader_defs.contains(&def), d.fragment.iter().any(|f| f.shader_defs.contains(&def)))
+        };
+        assert_eq!(stages(&with, true, false), (true, true));
+        assert_eq!(stages(&with, false, false), (false, false), "a run without the setting has no bindings for it");
+        assert_eq!(stages(&without, true, false), (false, false));
+        assert_eq!(stages(&with, true, true), (false, false), "depth and shadows read the shape's own alpha alone");
+        for other in [NifSurface { first_person: true, ..default() }, NifSurface { pipboy_screen: true, ..default() }, NifSurface { refract: true, ..default() }] {
+            assert!(!NifSurfaceKey::with_hdr(&NifSurface { place: listed.place, ..other }, false).shared.place);
+        }
+        let copy = crate::nif_surface_blend::NifSurfaceBlend::from_source(&listed, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO, default(), (default(), crate::nif_surface_blend::HeightLayout::STORED), default());
+        assert!(crate::nif_surface_blend::NifSurfaceBlendKey::from(&copy).0.shared.place, "the landscape-blend copy too");
+    }
+
     /// A main-pass pipeline as Bevy hands it to `specialize`: one colour target, depth
     /// written and tested "nearer or equal", `samples` samples.
     fn main_pipeline(samples: u32, blend: Option<bevy::render::render_resource::BlendState>) -> RenderPipelineDescriptor {
@@ -2783,7 +2934,7 @@ mod tests {
     #[test]
     fn only_opaque_single_sampled_world_skin_takes_the_skin_split() {
         use bevy::render::render_resource::BlendState;
-        let skin = NifSurfaceKey { first_person_cloak: false, field_layer: false, decal: false, refract: false, hard_edges: false, shade_light: false, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false };
+        let skin = NifSurfaceKey { shared: SharedPictures::default(), first_person_cloak: false, field_layer: false, decal: false, refract: false, hard_edges: false, shade_light: false, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false };
         let view = MeshPipelineKey::DEPTH_PREPASS | MeshPipelineKey::NVF_SKIN_ALBEDO | MeshPipelineKey::VIEW_PROJECTION_PERSPECTIVE;
         let main = main_pipeline(1, None);
         assert!(skin_split_applies(true, &main, view, &skin, true), "a face in the world view");
@@ -3137,7 +3288,7 @@ mod tests {
         // Only the switches in `NifSurfaceKey` select the pipeline; the falloff and the
         // emissive rule are uniforms. A nonzero alpha cut selects the discard variant.
         let mut surface = NifSurface::default();
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { first_person_cloak: false, field_layer: false, decal: false, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shared: SharedPictures::default(), first_person_cloak: false, field_layer: false, decal: false, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
         assert_eq!(surface.alpha_cut, 0.0);
         assert_eq!(surface.emissive_rule, Vec4::ZERO);
         assert_eq!(NifSurfaceUniform::from(&surface).emissive_rule, Vec4::ZERO);
@@ -3150,19 +3301,19 @@ mod tests {
         assert_eq!(NifSurfaceKey { may_discard: false, ..cut_key }, NifSurfaceKey::from(&NifSurface::default()));
         surface.alpha_cut = 0.0;
         surface.decal = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { first_person_cloak: false, field_layer: false, decal: true, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shared: SharedPictures::default(), first_person_cloak: false, field_layer: false, decal: true, refract: false, hard_edges: false, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
         surface.hard_edges = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { first_person_cloak: false, field_layer: false, decal: true, refract: false, hard_edges: true, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shared: SharedPictures::default(), first_person_cloak: false, field_layer: false, decal: true, refract: false, hard_edges: true, shade_light: false, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
         surface.shade_light = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { first_person_cloak: false, field_layer: false, decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shared: SharedPictures::default(), first_person_cloak: false, field_layer: false, decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
         // The refraction strength is a uniform; whether the shape refracts is the pipeline's.
         surface.refraction = 0.1;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { first_person_cloak: false, field_layer: false, decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shared: SharedPictures::default(), first_person_cloak: false, field_layer: false, decal: true, refract: false, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
         surface.refract = true;
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { first_person_cloak: false, field_layer: false, decal: true, refract: true, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shared: SharedPictures::default(), first_person_cloak: false, field_layer: false, decal: true, refract: true, hard_edges: true, shade_light: true, facegen: false, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: false, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
         // A FaceGen offset selects the tinting shader and also enables the skin key bit.
         surface.facegen_offset = Some(Handle::default());
-        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { first_person_cloak: false, field_layer: false, decal: true, refract: true, hard_edges: true, shade_light: true, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
+        assert_eq!(NifSurfaceKey::from(&surface), NifSurfaceKey { shared: SharedPictures::default(), first_person_cloak: false, field_layer: false, decal: true, refract: true, hard_edges: true, shade_light: true, facegen: true, depth_write: false, first_person: false, add_linear: false, pipboy_screen: false, anti_tiling: false, terrain_layer: false, lod_terrain: false, skin: true, foliage: false, eye: false, hair: false, outfit: false, soft: false, hdr: false, shadow_both_sides: false, may_discard: false });
         assert!(NifSurfaceKey::from(&NifSurface { lod_terrain: true, ..default() }).lod_terrain);
         assert!(!NifSurfaceKey::from(&NifSurface::default()).lod_terrain);
         assert!(NifSurfaceKey::from(&NifSurface { skin: true, ..default() }).skin);
@@ -4054,7 +4205,8 @@ mod tests {
     /// steps (0.0078 units at x ~ 70,000) are a large share of a close-up pixel's footprint:
     /// the hair strand direction, the iris shift, the mesh-to-terrain blend's steepness fade and
     /// gradients, the skin, leather and weave micro normal, the skin curvature's fallback, the
-    /// anti-tiled landscape's coordinate change and the soft fade's two facings. The rebuild is
+    /// anti-tiled landscape's coordinate change, the shared fine picture's directions and the soft
+    /// fade's two facings. The rebuild is
     /// taken once at nif_fragment's top, before any discard (the soft fade's two in soft_fade,
     /// where its derivatives are), and only in the variants that take one of these derivatives
     /// and have no ray-traced lighting compiled in (#8437: `NVF_RT_SHADOWS`, `NVF_RTGI_VOLUME`;
@@ -4094,7 +4246,7 @@ mod tests {
             assert!(rest.contains(statement), "{statement}: on the gate's line");
             gate
         };
-        let defs = ["PREPASS_PIPELINE", "TERRAIN_ANTI_TILING", "MESH_TERRAIN_BLEND", "NVF_RTGI_VOLUME", "NVF_RT_SHADOWS", "NVF_SKIN_SSS", "NVF_EYE", "NVF_HAIR", "NVF_OUTFIT", "VERTEX_UVS_A", "VERTEX_UVS_B", "NVF_SOFT_FADE", "DEPTH_PREPASS"];
+        let defs = ["PREPASS_PIPELINE", "TERRAIN_ANTI_TILING", "MESH_TERRAIN_BLEND", "NVF_RTGI_VOLUME", "NVF_RT_SHADOWS", "NVF_SKIN_SSS", "NVF_EYE", "NVF_HAIR", "NVF_OUTFIT", "NVF_SURFACE_DETAIL", "VERTEX_UVS_A", "VERTEX_UVS_B", "NVF_SOFT_FADE", "DEPTH_PREPASS"];
         let combinations = || {
             (0u32..1 << defs.len()).map(|bits| defs.iter().enumerate().filter(|&(i, _)| bits & (1u32 << i) != 0).map(|(_, d)| *d).collect::<Vec<&str>>())
         };
@@ -4127,6 +4279,7 @@ mod tests {
             "let detail_dp_dx = dpdx(camera_p);",
             "let detail_dp_dy = dpdy(camera_p);",
             "let terrain_fp = terrain_footprint_from_derivatives(in.world_position, dpdx(camera_p), dpdy(camera_p), nif_surface(in.instance_index).terrain.x, standard_material(in.instance_index).uv_transform);",
+            "let surface_footprint = DetailFootprint(dpdx(in.uv), dpdy(in.uv), dpdx(camera_p), dpdy(camera_p));",
         ];
         // Taken where the other derivatives are: nif_fragment's top level, before the
         // visibility dither, every discard and every block; each site after it.
@@ -4146,7 +4299,7 @@ mod tests {
             assert_eq!(shader.matches(site).count(), 1, "{site}");
         }
         let code_uses: usize = shader.lines().filter(|l| !l.trim_start().starts_with("//")).map(|l| l.matches("camera_p").count()).sum();
-        assert_eq!(code_uses, 2 + 9 + 2, "camera_p: its two statements and the sites' uses (the iris shift's and the footprint's two each), no other");
+        assert_eq!(code_uses, 2 + 10 + 3, "camera_p: its two statements and the sites' uses (the iris shift's and the two footprints' two each), no other");
         // The soft fade's facings: the surface behind at the prepass depth, the shape's own at
         // its frag coord, both camera-relative outside a ray-traced shader; inside one, the
         // absolute facings as on main.

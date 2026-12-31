@@ -114,6 +114,11 @@ struct VertexOutput {
     @location(6) @interpolate(flat) instance_index: u32,
     @if(VISIBILITY_RANGE_DITHER)
     @location(7) @interpolate(flat) visibility_range_dither: i32,
+    // NVForever surfaces by place (engine/vendor/README.md): the way from the view's eye to the
+    // surface on the world's axes. As fine far from the world's origin as at it, which
+    // `world_position` is not.
+    @if(NVF_SURFACE_PLACE)
+    @location(8) from_eye: vec3<f32>,
 }
 
 struct FragmentOutput {

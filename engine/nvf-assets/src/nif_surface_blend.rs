@@ -469,8 +469,12 @@ pub struct NifSurfaceBlendColour {
     pub first_person: bool,
     pub add_linear: bool,
     pub pipboy_screen: bool,
+    /// The ordinary uniform's lanes: with a shared fine picture ([`Self::shared`]) its numbers.
     pub pipboy_a: Vec4,
     pub pipboy_b: Vec4,
+    /// The shared pictures the source is drawn with (nif_material.rs
+    /// `NifSurface::shared_pictures`).
+    pub shared: crate::nif_material::SharedPictures,
     /// The source's landscape anti-tiling values (nif_material.rs `NifSurface::
     /// terrain_repeat`, `anti_tiling`), as the ordinary type's uniform and key carry them.
     pub terrain_repeat: f32,
@@ -562,6 +566,7 @@ impl From<&NifSurfaceBlendColour> for NifSurfaceBlendKey {
             lod_terrain: false,
             skin: s.skin,
             foliage: s.foliage,
+            shared: s.shared,
             eye: false,
             // Hair is never blended into the landscape.
             hair: false,
@@ -691,6 +696,7 @@ impl NifSurfaceBlendColour {
     /// See [`NifSurfaceBlend::from_source`].
     pub fn from_source(source: &NifSurface, controls: Vec4, widths: Vec4, origin: Vec4, colour: Handle<Image>, height: (Handle<Image>, HeightLayout)) -> Self {
         debug_assert!(source.holes_texture.is_none() && source.facegen_offset.is_none(), "blend clones are made only without holes or FaceGen");
+        let (pipboy_a, pipboy_b) = source.pipboy_or_detail_lanes();
         Self {
             falloff: source.falloff,
             alpha_cut: source.alpha_cut,
@@ -707,8 +713,9 @@ impl NifSurfaceBlendColour {
             first_person: source.first_person,
             add_linear: source.add_linear,
             pipboy_screen: source.pipboy_screen,
-            pipboy_a: source.pipboy_a,
-            pipboy_b: source.pipboy_b,
+            pipboy_a,
+            pipboy_b,
+            shared: source.shared_pictures(),
             terrain_repeat: source.terrain_repeat,
             anti_tiling: source.anti_tiling,
             metal_gain: source.metal_gain,

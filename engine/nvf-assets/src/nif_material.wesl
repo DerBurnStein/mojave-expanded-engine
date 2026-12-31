@@ -86,6 +86,11 @@ import bevy_pbr::{
 @if(NVF_SURFACE_WEATHER && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::{wet_ground, wet_clothing};
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint_from_derivatives, terrain_pbr_standard};
 @if(NVF_TERRAIN_MACRO && !PREPASS_PIPELINE) import nvf_assets::terrain_macro::terrain_macro_apply;
+@if(NVF_SURFACE_DETAIL && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::surface_detail::{DetailFootprint, detail_fade, detail_surface};
+@if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::surface_place::{PlaceFootprint, place_kind, place_lookup_of, place_surface, place_tint};
+@if(NVF_SURFACE_PLACE_READS && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::surface_place::place_reads_colour;
+@if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::own_cover_texel;
+@if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE && NVF_SURFACE_DETAIL) import nvf_assets::surface_detail::{DetailSurface, detail_surface_by_place};
 
 @if(PREPASS_PIPELINE) import bevy_pbr::{
     prepass::io::{VertexOutput, FragmentOutput},
@@ -104,7 +109,7 @@ import bevy_pbr::{
 // variants that take screen derivatives of the position (`camera_p` in nif_fragment, and
 // soft_fade's two surfaces). Landscape anti-tiling runs in the main pass only. Never in a
 // shader with the ray-traced lighting compiled in (#8437; nif_fragment's `camera_p`).
-@if((TERRAIN_ANTI_TILING || (!PREPASS_PIPELINE && (MESH_TERRAIN_BLEND || (NVF_SKIN_SSS && !VERTEX_UVS_B) || ((NVF_SKIN_SSS || NVF_EYE || NVF_HAIR || NVF_OUTFIT) && VERTEX_UVS_A) || (NVF_SOFT_FADE && DEPTH_PREPASS)))) && !NVF_RT_SHADOWS && !NVF_RTGI_VOLUME) import bevy_pbr::render::pbr_fragment::parallax_camera_relative_position;
+@if((TERRAIN_ANTI_TILING || (!PREPASS_PIPELINE && (MESH_TERRAIN_BLEND || (NVF_SKIN_SSS && !VERTEX_UVS_B) || ((NVF_SKIN_SSS || NVF_EYE || NVF_HAIR || NVF_OUTFIT || NVF_SURFACE_DETAIL) && VERTEX_UVS_A) || (NVF_SOFT_FADE && DEPTH_PREPASS)))) && !NVF_RT_SHADOWS && !NVF_RTGI_VOLUME) import bevy_pbr::render::pbr_fragment::parallax_camera_relative_position;
 @if(!PREPASS_PIPELINE && BLEND_MULTIPLY && DISTANCE_FOG && NVF_PHYSICAL_PBR) import bevy_pbr::render::pbr_functions::apply_fog;
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER && !PREPASS_PIPELINE && !FIRST_PERSON_DEPTH) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
@@ -131,7 +136,7 @@ import bevy_pbr::{
 
 import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_material, holes_alpha, facegen_size, facegen_texel, base_color_texel, base_color_texel_level, base_color_size, normal_map_texel};
 @if(NVF_PBR_VIEW_OCCLUSION && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::occlusion_texel;
-@if(NVF_PBR_VIEW_OCCLUSION && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT;
+@if((NVF_PBR_VIEW_OCCLUSION || (NVF_SURFACE_PLACE && VERTEX_UVS_A)) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT;
 @if((NVF_PBR_VIEW_HEIGHT || NVF_SURFACE_WEATHER) && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::height_texel;
 @if((NVF_PBR_VIEW_HEIGHT || NVF_SURFACE_WEATHER) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DEPTH_MAP_BIT;
 @if((NVF_SKIN_SSS || NVF_OUTFIT || NVF_PHYSICAL_PBR) && !PREPASS_PIPELINE) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT;
@@ -1126,8 +1131,8 @@ fn nif_fragment(
     // Vulkan driver lost the device with the rebuild beside the ray queries, and the rebuild
     // does not go into these shaders without a run on that driver. There `camera_p` is the
     // absolute position, so with the ray-traced rows on these sites keep the old precision.
-    @if((TERRAIN_ANTI_TILING || (!PREPASS_PIPELINE && (MESH_TERRAIN_BLEND || (NVF_SKIN_SSS && !VERTEX_UVS_B) || ((NVF_SKIN_SSS || NVF_EYE || NVF_HAIR || NVF_OUTFIT) && VERTEX_UVS_A)))) && !NVF_RT_SHADOWS && !NVF_RTGI_VOLUME) let camera_p = parallax_camera_relative_position(in.position);
-    @if((TERRAIN_ANTI_TILING || (!PREPASS_PIPELINE && (MESH_TERRAIN_BLEND || (NVF_SKIN_SSS && !VERTEX_UVS_B) || ((NVF_SKIN_SSS || NVF_EYE || NVF_HAIR || NVF_OUTFIT) && VERTEX_UVS_A)))) && (NVF_RT_SHADOWS || NVF_RTGI_VOLUME)) let camera_p = in.world_position.xyz;
+    @if((TERRAIN_ANTI_TILING || (!PREPASS_PIPELINE && (MESH_TERRAIN_BLEND || (NVF_SKIN_SSS && !VERTEX_UVS_B) || ((NVF_SKIN_SSS || NVF_EYE || NVF_HAIR || NVF_OUTFIT || NVF_SURFACE_DETAIL) && VERTEX_UVS_A)))) && !NVF_RT_SHADOWS && !NVF_RTGI_VOLUME) let camera_p = parallax_camera_relative_position(in.position);
+    @if((TERRAIN_ANTI_TILING || (!PREPASS_PIPELINE && (MESH_TERRAIN_BLEND || (NVF_SKIN_SSS && !VERTEX_UVS_B) || ((NVF_SKIN_SSS || NVF_EYE || NVF_HAIR || NVF_OUTFIT || NVF_SURFACE_DETAIL) && VERTEX_UVS_A)))) && (NVF_RT_SHADOWS || NVF_RTGI_VOLUME)) let camera_p = in.world_position.xyz;
     // [design] Mesh terrain blend: the derivatives of the fragment's position (camera-relative,
     // above: the same world-axis change per pixel as the world position's), for
     // the face's geometric normal (the steepness fade, nif_surface_bindings.wesl
@@ -1172,8 +1177,17 @@ fn nif_fragment(
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_duv_dx = dpdx(in.uv);
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_duv_dy = dpdy(in.uv);
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_uv_fw = length(fwidth(in.uv));
+    // The shared fine picture's footprint (surface_detail.wesl), before any discard too.
+    @if(NVF_SURFACE_DETAIL && VERTEX_UVS_A && !PREPASS_PIPELINE) let surface_footprint = DetailFootprint(dpdx(in.uv), dpdy(in.uv), dpdx(camera_p), dpdy(camera_p));
+    // A surface laid by place (surface_place.wesl): its kind, 0 for an instance that keeps the
+    // shape's own coordinates, and its footprint, before any discard too.
+    @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE) let by_place = place_kind(in.instance_index);
+    @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE) let place_footprint = PlaceFootprint(dpdx(in.from_eye), dpdy(in.from_eye));
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
-    let surface = nif_surface(in.instance_index);
+    @if(!(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE)) let surface = nif_surface(in.instance_index);
+    // Shaded as an authored surface whether or not it has a set: two that meet must not differ.
+    @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE) var surface = nif_surface(in.instance_index);
+    @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE) if by_place != 0u { surface.emissive_rule.w = 1.0; }
     // NifSurface::pipboy_screen: the picture's texture coordinates and their change across a
     // view pixel, taken here, before anything can discard (pipboy_picture).
     @if(TRANSMITTING_DISPLAY) var canvas_coverage = 1.0;
@@ -1218,6 +1232,60 @@ fn nif_fragment(
     // (#2981). No surface is rougher than 1; Bevy raises the low end to 0.089 where the
     // highlight's shape needs it, and 0 here only keeps a signed map's negative out.
     pbr_input.material.perceptual_roughness = clamp(pbr_input.material.perceptual_roughness, 0.0, 1.0);
+    // Surfaces by place (surface_place.rs): the repeating picture of the kind, laid by where the
+    // surface is, under the shape's own set where that covers it. The alpha stays the shape's.
+    // `surface_height` (0.5 the middle) is for what mixes surfaces by height further down.
+    @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE) var surface_height = 0.5;
+    @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE) var surface_sides = vec3(0.0, 1.0, 0.0);
+    @if(NVF_SURFACE_PLACE_READS && VERTEX_UVS_A && !PREPASS_PIPELINE) var surface_reads = 0.0;
+    @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE) if by_place != 0u {
+        let standard = standard_material(in.instance_index);
+        let geometric = normalize(pbr_input.world_normal);
+        let found = place_lookup_of(by_place, geometric, view.world_position, in.from_eye);
+        surface_sides = found.shares;
+        // The set's occlusion, and how much the set covers.
+        var set_cover = vec2(1.0, 0.0);
+        if (standard.flags & STANDARD_MATERIAL_FLAGS_OCCLUSION_TEXTURE_BIT) != 0u {
+            set_cover = own_cover_texel(in.instance_index, (standard.uv_transform * vec3(in.uv, 1.0)).xy, view.mip_bias);
+        }
+        let own = set_cover.y;
+        if own < 1.0 {
+            let laid = place_surface(by_place, found, view.world_position, in.from_eye, place_footprint, exp2(view.mip_bias), geometric);
+            var factor = standard.base_color.rgb * place_tint(in.instance_index);
+            @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE && VERTEX_COLORS) factor *= vin.color.rgb;
+            pbr_input.material.base_color = vec4(mix(factor * laid.colour, pbr_input.material.base_color.rgb, own), pbr_input.material.base_color.a);
+            pbr_input.N = normalize(mix(laid.normal, pbr_input.N, own));
+            pbr_input.material.perceptual_roughness = mix(laid.roughness, pbr_input.material.perceptual_roughness, own);
+            pbr_input.material.metallic *= own;
+            // Bevy's own for a surface that is no metal (F0 of 0.04).
+            pbr_input.material.reflectance = mix(vec3(0.5), pbr_input.material.reflectance, own);
+            // What is there is the darker of the set's and the screen-space occlusion (Bevy's
+            // pbr_fragment.wesl): below the set's it is the screen's, which stays.
+            let screen_occlusion = select(vec3(1.0), pbr_input.diffuse_occlusion, pbr_input.diffuse_occlusion < vec3(set_cover.x - 0.004));
+            pbr_input.diffuse_occlusion = mix(min(vec3(laid.occlusion), screen_occlusion), pbr_input.diffuse_occlusion, own);
+            surface_height = mix(laid.height, 0.5, own);
+            @if(NVF_SURFACE_PLACE_READS && VERTEX_UVS_A && !PREPASS_PIPELINE) surface_reads = laid.reads;
+        }
+    }
+    // Surface detail (surface_detail.rs): the fine picture shared by all surfaces of this kind,
+    // over the shape's own colour, normal and roughness and under everything below. Beyond
+    // its last distance nothing is read. The lanes are the Pip-Boy screen's, which no shape
+    // with a detail reads (nif_material.rs `NifSurface::detail_drawn`).
+    @if(NVF_SURFACE_DETAIL && VERTEX_UVS_A && !PREPASS_PIPELINE) let surface_fade = detail_fade(distance(in.world_position.xyz, view.world_position));
+    @if(NVF_SURFACE_DETAIL && VERTEX_UVS_A && !PREPASS_PIPELINE) if surface_fade > 0.0 {
+        let placed = get_world_from_local(in.instance_index);
+        @if(!NVF_SURFACE_PLACE) let fine = detail_surface(surface.pipboy_a, surface.pipboy_b, in.uv, surface_footprint, length(placed[0].xyz), surface_fade, exp2(view.mip_bias), pbr_input.N, pbr_input.material.perceptual_roughness);
+        @if(NVF_SURFACE_PLACE) var fine: DetailSurface;
+        @if(NVF_SURFACE_PLACE) if by_place != 0u {
+            fine = detail_surface_by_place(surface.pipboy_a, surface.pipboy_b, in.uv, surface_sides, view.world_position, in.from_eye, place_footprint, surface_fade, exp2(view.mip_bias), pbr_input.N, pbr_input.material.perceptual_roughness);
+            @if(NVF_SURFACE_PLACE_READS && VERTEX_UVS_A && !PREPASS_PIPELINE) surface_reads += dot(vec3(1.0), step(vec3(1e-6), surface_sides));
+        } else {
+            fine = detail_surface(surface.pipboy_a, surface.pipboy_b, in.uv, surface_footprint, length(placed[0].xyz), surface_fade, exp2(view.mip_bias), pbr_input.N, pbr_input.material.perceptual_roughness);
+        }
+        pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * fine.colour, pbr_input.material.base_color.a);
+        pbr_input.material.perceptual_roughness = fine.roughness;
+        pbr_input.N = fine.normal;
+    }
     // Carry skin curvature (mm^-1) in unused `material.thickness` for opaque skin. The
     // baked curvature is the mesh's own: SKIN_CURVATURE_SCALE makes up for the bends a
     // 2010 head's few polygons flatten, SKIN_CURVATURE_MIN keeps the broad cheek and
@@ -2160,6 +2228,8 @@ fn nif_fragment(
     @if(NVF_PBR_VIEW && !PREPASS_PIPELINE && !BLEND_MULTIPLY && !BLEND_PREMULTIPLIED_ALPHA) out.color = vec4(pbr_view, out.color.a);
     @if(NVF_PBR_VIEW && !PREPASS_PIPELINE && !BLEND_MULTIPLY && BLEND_PREMULTIPLIED_ALPHA) out.color = vec4(pbr_view * out.color.a, out.color.a);
     @if(NVF_PBR_VIEW && !PREPASS_PIPELINE && BLEND_MULTIPLY) out.color = vec4(vec3(out.color.a), out.color.a);
+    // NVF_SURFACE_PLACE_VIEW=reads (surface_place.rs): the reads of a surface laid by place.
+    @if(NVF_SURFACE_PLACE_READS && VERTEX_UVS_A && !PREPASS_PIPELINE) if by_place != 0u { out.color = vec4(place_reads_colour(surface_reads), out.color.a); }
     // The RT effects' spike (above): the ray's answer in place of the surface's colour.
     @if(NVF_RT_SPIKE && !PREPASS_PIPELINE) out.color = vec4(nvf_rt_spike(in.position.xy), out.color.a);
     // [design: approximate, #6151] The surface buffer's weight: W times what the lit colour kept

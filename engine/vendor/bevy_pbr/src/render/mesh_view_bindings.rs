@@ -37,7 +37,7 @@ use bevy_render::{
 };
 use core::fmt::Write;
 use core::num::NonZero;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::{
     contact_shadows::{
@@ -296,6 +296,92 @@ pub struct NvfAerialLutBindings {
     pub uniform: Buffer,
     pub texture: TextureView,
     pub sampler: Sampler,
+}
+
+/// NVForever surface detail (2026-12-30, engine/vendor/README.md): the shared fine pictures of
+/// nvf-assets `surface_detail.rs`, the same for every view: bindings 62 (uniform), 63
+/// (filterable float 2D array) and 64 (filtering sampler). Unlike the other NVForever
+/// bindings they hang on no view component and no key bit: they are in every mesh view layout
+/// of a run that asked for them ([`set_nvf_surface_detail`]) and in none otherwise. Such a run
+/// inserts this resource into the render world before the first view is prepared.
+#[derive(Resource, Clone)]
+pub struct NvfSurfaceDetailBindings {
+    pub uniform: Buffer,
+    pub texture: TextureView,
+    pub sampler: Sampler,
+}
+
+static NVF_SURFACE_DETAIL: AtomicBool = AtomicBool::new(false);
+
+/// NVForever surface detail: put bindings 62-64 into the mesh view layouts of this run. To be
+/// called before the renderer is built (the layouts are made once), then not again.
+pub fn set_nvf_surface_detail(on: bool) {
+    NVF_SURFACE_DETAIL.store(on, Ordering::Relaxed);
+}
+
+/// NVForever surface detail: whether the mesh view layouts have bindings 62-64.
+pub fn nvf_surface_detail() -> bool {
+    NVF_SURFACE_DETAIL.load(Ordering::Relaxed)
+}
+
+/// NVForever surface detail: the mesh view layout's entries (binding, entry) with the
+/// bindings `on`: 62-64, else none. Fragment stage only.
+pub fn nvf_surface_detail_layout_entries(on: bool) -> Vec<(u32, BindGroupLayoutEntryBuilder)> {
+    if !on {
+        return Vec::new();
+    }
+    vec![
+        (62, uniform_buffer_sized(false, None).visibility(ShaderStages::FRAGMENT)),
+        (
+            63,
+            texture_2d_array(TextureSampleType::Float { filterable: true })
+                .visibility(ShaderStages::FRAGMENT),
+        ),
+        (64, sampler(SamplerBindingType::Filtering).visibility(ShaderStages::FRAGMENT)),
+    ]
+}
+
+/// NVForever surfaces by place (2026-12-30, engine/vendor/README.md): the shared repeating
+/// pictures of nvf-assets `surface_place.rs`, the same for every view: bindings 65 (uniform),
+/// 66 and 67 (filterable float 2D arrays: colours and reliefs) and 68 (filtering sampler); 69 is
+/// kept for the player's eye, for corners moved by the height in the colours' alpha. As [`NvfSurfaceDetailBindings`], in every mesh view layout of a run
+/// that asked for them ([`set_nvf_surface_place`]) and in none otherwise.
+#[derive(Resource, Clone)]
+pub struct NvfSurfacePlaceBindings {
+    pub uniform: Buffer,
+    pub colours: TextureView,
+    pub reliefs: TextureView,
+    pub sampler: Sampler,
+}
+
+static NVF_SURFACE_PLACE: AtomicBool = AtomicBool::new(false);
+
+/// NVForever surfaces by place: put bindings 65-68 into the mesh view layouts of this run. To
+/// be called before the renderer is built (the layouts are made once), then not again.
+pub fn set_nvf_surface_place(on: bool) {
+    NVF_SURFACE_PLACE.store(on, Ordering::Relaxed);
+}
+
+/// NVForever surfaces by place: whether the mesh view layouts have bindings 65-68.
+pub fn nvf_surface_place() -> bool {
+    NVF_SURFACE_PLACE.load(Ordering::Relaxed)
+}
+
+/// NVForever surfaces by place: the mesh view layout's entries (binding, entry) with the
+/// bindings `on`: 65-68, else none. The reliefs for the fragment stage only, the others for the
+/// vertex stage too, which can ask for a surface's height with them.
+pub fn nvf_surface_place_layout_entries(on: bool) -> Vec<(u32, BindGroupLayoutEntryBuilder)> {
+    if !on {
+        return Vec::new();
+    }
+    let pictures = || texture_2d_array(TextureSampleType::Float { filterable: true });
+    let both = ShaderStages::VERTEX_FRAGMENT;
+    vec![
+        (65, uniform_buffer_sized(false, None).visibility(both)),
+        (66, pictures().visibility(both)),
+        (67, pictures().visibility(ShaderStages::FRAGMENT)),
+        (68, sampler(SamplerBindingType::Filtering).visibility(both)),
+    ]
 }
 
 impl MeshPipelineViewLayoutKey {
@@ -857,6 +943,14 @@ fn layout_entries(
     for (binding, entry) in nvf_rt_effects_layout_entries(layout_key) {
         entries = entries.extend_with_indices(((binding, entry),));
     }
+    // NVForever surface detail ([`NvfSurfaceDetailBindings`]).
+    for (binding, entry) in nvf_surface_detail_layout_entries(nvf_surface_detail()) {
+        entries = entries.extend_with_indices(((binding, entry),));
+    }
+    // NVForever surfaces by place ([`NvfSurfacePlaceBindings`]).
+    for (binding, entry) in nvf_surface_place_layout_entries(nvf_surface_place()) {
+        entries = entries.extend_with_indices(((binding, entry),));
+    }
 
     let mut binding_array_entries = DynamicBindGroupLayoutEntries::new(ShaderStages::FRAGMENT);
     if layout_key.contains(MeshPipelineViewLayoutKey::ENVIRONMENT_MAP) {
@@ -1257,9 +1351,13 @@ pub fn prepare_mesh_view_bind_groups(
         Res<FallbackImage>,
         Res<FallbackImageZero>,
     ),
-    (globals_buffer, mut bind_group_cache): (
+    (globals_buffer, mut bind_group_cache, nvf_detail, nvf_place): (
         Res<GlobalsBuffer>,
         bevy_ecs::system::Local<MeshViewBindGroupCache>,
+        // NVForever surface detail.
+        Option<Res<NvfSurfaceDetailBindings>>,
+        // NVForever surfaces by place.
+        Option<Res<NvfSurfacePlaceBindings>>,
     ),
     tonemapping_luts: Res<TonemappingLuts>,
     light_probes_buffer: Res<LightProbesBuffer>,
@@ -1285,6 +1383,17 @@ pub fn prepare_mesh_view_bind_groups(
 ) {
     bind_group_cache.frame = bind_group_cache.frame.wrapping_add(1);
     let frame = bind_group_cache.frame;
+    // NVForever surface detail: every layout of such a run has bindings 62-64, so without
+    // them no view can be bound.
+    let nvf_detail = nvf_detail.filter(|_| nvf_surface_detail());
+    if nvf_surface_detail() && nvf_detail.is_none() {
+        return;
+    }
+    // NVForever surfaces by place: the same for bindings 65-68.
+    let nvf_place = nvf_place.filter(|_| nvf_surface_place());
+    if nvf_surface_place() && nvf_place.is_none() {
+        return;
+    }
 
     if let (
         Some(view_binding),
@@ -1590,6 +1699,24 @@ pub fn prepare_mesh_view_bind_groups(
                     (53, aerial.uniform.as_entire_binding()),
                     (54, &aerial.texture),
                     (55, &aerial.sampler),
+                ));
+            }
+
+            // NVForever surface detail: in every layout of a run that has it.
+            if let Some(detail) = nvf_detail.as_deref() {
+                entries = entries.extend_with_indices((
+                    (62, detail.uniform.as_entire_binding()),
+                    (63, &detail.texture),
+                    (64, &detail.sampler),
+                ));
+            }
+            // NVForever surfaces by place: in every layout of a run that has them.
+            if let Some(place) = nvf_place.as_deref() {
+                entries = entries.extend_with_indices((
+                    (65, place.uniform.as_entire_binding()),
+                    (66, &place.colours),
+                    (67, &place.reliefs),
+                    (68, &place.sampler),
                 ));
             }
 
