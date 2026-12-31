@@ -2055,6 +2055,20 @@ pub fn delete_old_work_item_buffers<GFBD>(
     }
 }
 
+/// NVForever instance draws (bevy#21739): while the render world has this
+/// resource, every instance of a sorted render phase that is drawn indirectly
+/// gets an indirect draw of its own, so that they are drawn in sorted order.
+///
+/// Without it, neighbors in the list with the same mesh and material share one
+/// indirect draw. The mesh preprocessing shader then gives out the places in
+/// that draw with `atomicAdd`, in whatever order its threads arrive, so equal
+/// blended meshes are drawn in an order that changes from frame to frame.
+///
+/// The draws stay in one batch set (one `multi_draw_indirect` call), each still
+/// culled on GPU. Binned phases and direct drawing are not affected.
+#[derive(Resource, Clone, Copy, Default, Debug)]
+pub struct NvfSortedInstanceDraws;
+
 /// Batch the items in a sorted render phase, when GPU instance buffer building
 /// is in use. This means comparing metadata needed to draw each phase item and
 /// trying to combine the draws into a batch.
@@ -2067,6 +2081,7 @@ pub fn batch_and_prepare_sorted_render_phase<I, GFBD>(
         Has<NoIndirectDrawing>,
         Has<OcclusionCulling>,
     )>,
+    instance_draws: Option<Res<NvfSortedInstanceDraws>>,
     system_param_item: StaticSystemParam<GFBD::Param>,
 ) where
     I: CachedRenderPipelinePhaseItem + SortedPhaseItem,
@@ -2081,6 +2096,10 @@ pub fn batch_and_prepare_sorted_render_phase<I, GFBD>(
     } = phase_batched_instance_buffers.buffers;
 
     for (extracted_view, no_indirect_drawing, gpu_occlusion_culling) in &mut views {
+        // NVForever instance draws: in direct mode the CPU gives each instance
+        // its place, so the order is right in a shared draw too.
+        let instance_draws = instance_draws.is_some() && !no_indirect_drawing;
+
         let Some(phase) = sorted_render_phases.get_mut(&extracted_view.retained_view_entity) else {
             continue;
         };
@@ -2149,7 +2168,7 @@ pub fn batch_and_prepare_sorted_render_phase<I, GFBD>(
                         &Some((ref batch_set_key, ref bin_key)),
                     ) => {
                         if *current_batch_set_key == *batch_set_key {
-                            if *current_bin_key == *bin_key {
+                            if *current_bin_key == *bin_key && !instance_draws {
                                 SortedPhaseItemBatchability::BatchOk
                             } else if no_indirect_drawing {
                                 // Without indirect drawing, different meshes need separate batch sets
