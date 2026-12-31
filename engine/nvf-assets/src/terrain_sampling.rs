@@ -15,6 +15,9 @@
 //! by pipelines with `TERRAIN_ANTI_TILING` ([`anti_tiling_defs`]), so every other draw is
 //! compiled as before.
 
+use std::borrow::Cow;
+use std::sync::OnceLock;
+
 use bevy::asset::uuid_handle;
 use bevy::prelude::*;
 use bevy::render::render_resource::RenderPipelineDescriptor;
@@ -29,6 +32,45 @@ pub const PBR_SHADER: Handle<Shader> = uuid_handle!("6b9e1c47-3a20-4f8d-b5c3-255
 pub const SAMPLING_SOURCE: &str = include_str!("terrain_sampling.wesl");
 /// The surface set-up module's source, for the contract tests.
 pub const PBR_SOURCE: &str = include_str!("terrain_pbr.wesl");
+
+/// The lattice's side in texture repeats, as terrain_sampling.wesl declares it.
+pub const LATTICE_REPEATS: u32 = 4;
+const LATTICE_LINE: &str = "const TERRAIN_LATTICE_REPEATS: f32 = 4.0;";
+
+/// The switch `NVF_TERRAIN_LATTICE=2`, read once at the start: a lattice of half the side, so
+/// marks that recur along one texture's repeat are broken up twice as often. Unset, 4 or
+/// anything else keeps the declared side.
+pub fn lattice_repeats() -> u32 {
+    static AT: OnceLock<u32> = OnceLock::new();
+    *AT.get_or_init(|| {
+        let value = std::env::var("NVF_TERRAIN_LATTICE").ok();
+        let at = parse_lattice(value.as_deref());
+        match value {
+            Some(v) if at.is_none() => warn!("terrain lattice: {v:?} is not 2 or 4, so it stays at {LATTICE_REPEATS} (NVF_TERRAIN_LATTICE)"),
+            Some(_) => info!("terrain lattice: {} texture repeats on a side (NVF_TERRAIN_LATTICE)", at.unwrap_or(LATTICE_REPEATS)),
+            None => {}
+        }
+        at.unwrap_or(LATTICE_REPEATS)
+    })
+}
+
+fn parse_lattice(value: Option<&str>) -> Option<u32> {
+    value?.trim().parse::<u32>().ok().filter(|n| [2, 4].contains(n))
+}
+
+/// The plain-WGSL module with a lattice of `repeats` texture repeats on a side. The module
+/// takes no conditions, so the number is put into its text; it costs nothing in the shader.
+pub fn sampling_source(repeats: u32) -> Cow<'static, str> {
+    if repeats == LATTICE_REPEATS {
+        return Cow::Borrowed(SAMPLING_SOURCE);
+    }
+    Cow::Owned(SAMPLING_SOURCE.replacen(LATTICE_LINE, &format!("const TERRAIN_LATTICE_REPEATS: f32 = {repeats}.0;"), 1))
+}
+
+/// The plain-WGSL module as this run draws it ([`lattice_repeats`]).
+pub fn sampling_shader() -> Shader {
+    Shader::from_wesl(sampling_source(lattice_repeats()), "embedded://nvf_assets/terrain_sampling.wesl")
+}
 
 /// Whether `repeat` (world units per texture repeat) can place the anti-tiled reads: a
 /// finite number above 0. Anything else keeps the ordinary reads.
@@ -59,7 +101,7 @@ mod tests {
     use super::*;
 
     const H: f32 = 0.866_025_4;
-    const LATTICE: f32 = 4.0;
+    const LATTICE: f32 = LATTICE_REPEATS as f32;
     const SALTS: [u32; 3] = [0x2551_0001, 0x2551_0002, 0x2551_0003];
     const FAINT: f32 = 1.0 / 256.0;
 
@@ -88,7 +130,11 @@ mod tests {
     }
 
     fn lattice(uv: [f32; 2]) -> Lattice {
-        let p = [uv[0] / LATTICE, uv[1] / LATTICE];
+        lattice_of(uv, LATTICE)
+    }
+
+    fn lattice_of(uv: [f32; 2], side: f32) -> Lattice {
+        let p = [uv[0] / side, uv[1] / side];
         let q = [p[0] - p[1] / (2.0 * H), p[1] / H];
         let fl = [q[0].floor(), q[1].floor()];
         let cell = [fl[0] as i32, fl[1] as i32];
@@ -105,7 +151,7 @@ mod tests {
         for (j, dj) in d.iter().enumerate() {
             out.id[j] = [cell[0] + dj[0], cell[1] + dj[1]];
             let e = [f[0] - dj[0] as f32, f[1] - dj[1] as f32];
-            out.rel[j] = [LATTICE * (e[0] + 0.5 * e[1]), LATTICE * (H * e[1])];
+            out.rel[j] = [side * (e[0] + 0.5 * e[1]), side * (H * e[1])];
         }
         out
     }
@@ -234,7 +280,7 @@ mod tests {
         let source = SAMPLING_SOURCE;
         for line in [
             "const TERRAIN_HEX_H: f32 = 0.8660254037844386;",
-            "const TERRAIN_LATTICE_REPEATS: f32 = 4.0;",
+            LATTICE_LINE,
             "const TERRAIN_SALT_OFFSET_X: u32 = 0x25510001u;",
             "const TERRAIN_SALT_OFFSET_Y: u32 = 0x25510002u;",
             "const TERRAIN_SALT_ROTATION: u32 = 0x25510003u;",
@@ -254,6 +300,20 @@ mod tests {
     }
 
     #[test]
+    fn the_lattice_switch_changes_the_one_number_only() {
+        for (value, at) in [(None, None), (Some("2"), Some(2)), (Some(" 4 "), Some(4)), (Some("3"), None), (Some("0"), None), (Some("-2"), None), (Some("2.0"), None), (Some("yes"), None)] {
+            assert_eq!(parse_lattice(value), at, "{value:?}");
+        }
+        assert_eq!(LATTICE_LINE, format!("const TERRAIN_LATTICE_REPEATS: f32 = {LATTICE_REPEATS}.0;"));
+        assert_eq!(SAMPLING_SOURCE.matches(LATTICE_LINE).count(), 1);
+        assert_eq!(sampling_source(LATTICE_REPEATS), SAMPLING_SOURCE, "off: the very same text");
+        let two = sampling_source(2);
+        let changed: Vec<_> = SAMPLING_SOURCE.lines().zip(two.lines()).filter(|(a, b)| a != b).collect();
+        assert_eq!(changed, [(LATTICE_LINE, "const TERRAIN_LATTICE_REPEATS: f32 = 2.0;")]);
+        assert_eq!(SAMPLING_SOURCE.lines().count(), two.lines().count());
+    }
+
+    #[test]
     fn the_lattice_weights_are_barycentric_everywhere() {
         let mut points = sweep(0x2551, 4000);
         // Lattice edges, vertices, the axes and both signs, and far out (about +-200,000
@@ -265,8 +325,8 @@ mod tests {
         for far in [781.25f32, -781.25] {
             points.extend([[far, far], [far, -far], [far + 0.37, far - 0.11]]);
         }
-        for uv in points {
-            let l = lattice(uv);
+        for (uv, side) in points.iter().flat_map(|p| [(*p, LATTICE), (*p, 2.0)]) {
+            let l = lattice_of(uv, side);
             let sum: f32 = l.bary.iter().sum();
             assert!((sum - 1.0).abs() < 1e-5 && l.bary.iter().all(|b| b.is_finite() && *b >= 0.0), "{uv:?} {l:?}");
             // The corners are a lattice triangle (two neighbours apart on each axis).
@@ -277,7 +337,7 @@ mod tests {
             }
             // The relative coordinates are the point less each corner's place.
             for j in 0..3 {
-                let c = [LATTICE * (l.id[j][0] as f32 + 0.5 * l.id[j][1] as f32), LATTICE * H * l.id[j][1] as f32];
+                let c = [side * (l.id[j][0] as f32 + 0.5 * l.id[j][1] as f32), side * H * l.id[j][1] as f32];
                 let tol = 1e-3 * (1.0 + uv[0].abs().max(uv[1].abs()) / 16.0);
                 assert!((uv[0] - c[0] - l.rel[j][0]).abs() < tol && (uv[1] - c[1] - l.rel[j][1]).abs() < tol, "{uv:?} {j}: {l:?}");
             }
@@ -293,14 +353,15 @@ mod tests {
         // The reference: the same lattice in f64, from the world position (as the shader
         // starts), for repeats 256 and 300, close to the origin and near +-200,000 units.
         let h64 = 3.0f64.sqrt() / 2.0;
-        for repeat in [256.0f32, 300.0] {
+        for (repeat, side) in [(256.0f32, LATTICE), (300.0, LATTICE), (256.0, 2.0)] {
+            let side64 = side as f64;
             for base in [[1234.5f32, -987.25], [199_987.0, -200_011.5], [-200_003.25, 199_990.75]] {
                 for (i, d) in sweep(7, 200).iter().enumerate() {
                     let world = [base[0] + d[0] * 0.1, base[1] + d[1] * 0.1];
                     let uv = [world[0] / repeat, world[1] / repeat];
-                    let l = lattice(uv);
+                    let l = lattice_of(uv, side);
                     let uv64 = [world[0] as f64 / repeat as f64, world[1] as f64 / repeat as f64];
-                    let q = [uv64[0] / 4.0 - uv64[1] / 4.0 / (2.0 * h64), uv64[1] / 4.0 / h64];
+                    let q = [uv64[0] / side64 - uv64[1] / side64 / (2.0 * h64), uv64[1] / side64 / h64];
                     let f = [q[0] - q[0].floor(), q[1] - q[1].floor()];
                     // Points within rounding of an edge may land on either side; skip them.
                     if f[0] < 1e-4 || f[1] < 1e-4 || (f[0] + f[1] - 1.0).abs() < 1e-4 || f[0] > 1.0 - 1e-4 || f[1] > 1.0 - 1e-4 {
@@ -309,7 +370,7 @@ mod tests {
                     let cell = [q[0].floor() as i32, q[1].floor() as i32];
                     let upper = f[0] + f[1] > 1.0;
                     let first = if upper { [cell[0] + 1, cell[1] + 1] } else { cell };
-                    assert_eq!(l.id[0], first, "repeat {repeat} point {i} {world:?}");
+                    assert_eq!(l.id[0], first, "repeat {repeat} side {side} point {i} {world:?}");
                     let b0 = if upper { f[0] + f[1] - 1.0 } else { 1.0 - f[0] - f[1] };
                     // f32 positions near 200,000 are 1/64 unit apart: about 0.03 texel of a
                     // 512-texel texture over 256 units; the weights stay within 1e-3.
@@ -317,7 +378,7 @@ mod tests {
                     // A tap's coordinate stays small (relative to its corner) and within a
                     // small fraction of a texel of the f64 one (offsets added the same).
                     let e = [f[0] - (l.id[0][0] - cell[0]) as f64, f[1] - (l.id[0][1] - cell[1]) as f64];
-                    let rel64 = [4.0 * (e[0] + 0.5 * e[1]), 4.0 * h64 * e[1]];
+                    let rel64 = [side64 * (e[0] + 0.5 * e[1]), side64 * h64 * e[1]];
                     let err = ((l.rel[0][0] as f64 - rel64[0]).abs()).max((l.rel[0][1] as f64 - rel64[1]).abs());
                     assert!(err < 2e-3 && l.rel[0][0].abs() <= 8.0 && l.rel[0][1].abs() <= 8.0, "{repeat} {world:?}: {err}");
                 }

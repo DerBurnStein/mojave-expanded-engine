@@ -4733,6 +4733,7 @@ mod tests {
         };
         let helper = nvf_assets::terrain_sampling::SAMPLING_SOURCE;
         validate(helper);
+        validate(&nvf_assets::terrain_sampling::sampling_source(2));
         // A fragment that reads a texture through the helpers inside a branch that differs
         // between the fragments of a quad (explicit gradients allow it), with derivatives
         // taken before it, as terrain.wesl and terrain_pbr.wesl do.
