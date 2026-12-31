@@ -710,6 +710,7 @@ fn engine_outline_matches_sample_ray_without_refreshing_actor_volumes() {
             size: [19, 19],
             interior: false,
             feet: feet[2],
+            reach: 1,
             heights: Vec::new(),
             preseeded: Vec::new(),
             image: None,

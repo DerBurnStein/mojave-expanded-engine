@@ -5689,6 +5689,7 @@ mod tests {
                 size: [23, 17],
                 interior: interior.is_some(),
                 feet: 0.0,
+                reach: 1,
                 heights: Vec::new(),
                 preseeded: Vec::new(),
                 image: None,
