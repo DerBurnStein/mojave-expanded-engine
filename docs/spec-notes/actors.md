@@ -1166,16 +1166,18 @@ Most people's faces are one picture of a light skin with the offset of §4.5 add
 values, so on a dark skin the steps of the picture and of the offset weigh several times what they
 weigh on a light one: lids and lips can stand out paler than the cheeks, and brows are held at
 black [observed]. With `NVF_FACE_TINT=1` (read at the start; `face_tint.wesl`, nvf-assets) the head
-takes, in stored values and for each colour, with `skin` the mean of the picture's cheeks and `mean`
-the offset's there [design] (at most 12 lower than the middle one of its means over five places
-of bare skin, since dark make-up on the cheeks is no skin tone):
+takes, in stored values, with `skin` the mean of the picture's cheeks and `mean` the offset's there
+[design] (where that is more than 12 from the middle one of its means over five places of bare skin
+in any colour, the middle ones in all three: paint or make-up on the cheeks is no skin tone):
 
-- the person's tone, `skin + mean`, unchanged;
-- a step of the picture or the offset above it times `tone / skin` (at most 1, and at least 0.35, so
-  that a tint near black or under it in one colour leaves the face its shape and highlights), and
-  what the offset adds held softly below a quarter of the tone;
-- a step below it with half of what that factor takes away given back, so that brows, nostrils and
-  lips stay deep; not darker than the hair, unless an even share already is;
+- the person's tone, `skin + mean`; one darker than the brown (62, 44, 34) goes over to that brown,
+  since near black the sum is cut off at 0 in one colour after the other;
+- one contrast for all three colours: the light of the tone beside the picture's skin's, as a power
+  of 1 / 2.2, at most 1 and at least 0.85;
+- each step of the picture and of the offset parted into its light and its colour. The colour goes
+  by the contrast, and so does more light, of which the offset adds softly less than half the tone;
+  less light gets back half of what the contrast takes away, so that brows, nostrils and lips stay
+  deep; not darker than the hair, unless the picture's own step already is;
 - from 0.78 to 0.93 down the picture a fade to the plain sum. The open edge of the neck lies at 0.966
   on all eight heads [observed], so face and body meet as before.
 

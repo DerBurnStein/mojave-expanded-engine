@@ -51,16 +51,18 @@ const PLACES: [&[[f32; 4]]; 5] = [
     &[[0.470, 0.380, 0.530, 0.460]],
 ];
 
-/// How much darker than the middle one of the [`PLACES`] the cheeks may be and still count as the
-/// skin, in stored steps [design: those of about 1 in 50 of the game's people are darker].
+/// How far the cheeks may be from the middle one of the [`PLACES`], darker or lighter and in any
+/// colour, and still count as the skin, in stored steps [design].
 const MAKE_UP: f32 = 12.0;
 
 /// What the shader needs to know of a person, from the offset image's planes (`rows` × `columns`,
 /// the picture's bottom row first) and the hair's record colour: the offset over the skin, the
 /// hair's stored colour, and 1 for "a face". `None` for an image too small to hold it.
 ///
-/// The offset over the skin is its mean over the cheeks, but in no colour more than [`MAKE_UP`]
-/// under the middle one of the five [`PLACES`]' means: dark make-up or a bruise is no skin tone.
+/// The offset over the skin is its mean over the cheeks. Where that is more than [`MAKE_UP`] from
+/// the middle one of the five [`PLACES`]' means in any colour, it is the middle ones, in all three
+/// colours together: paint, make-up or a bruise is no skin tone, and one colour of it taken with
+/// two of the skin's would be a hue that nobody has.
 pub fn notes(planes: &[Vec<f32>; 3], rows: usize, columns: usize, hair: [u8; 3]) -> Option<[f32; NOTES]> {
     if columns < NOTES || rows == 0 || planes.iter().any(|p| p.len() < rows * columns) {
         return None;
@@ -78,12 +80,14 @@ pub fn notes(planes: &[Vec<f32>; 3], rows: usize, columns: usize, hair: [u8; 3])
         }
         sum / count
     };
-    let [r, g, b] = std::array::from_fn(|k| {
-        let means = PLACES.map(|place| mean(&planes[k], place));
-        let mut sorted = means;
-        sorted.sort_by(f32::total_cmp);
-        means[0].max(sorted[2] - MAKE_UP)
+    let means: [[f32; 5]; 3] = std::array::from_fn(|k| PLACES.map(|place| mean(&planes[k], place)));
+    let middle = means.map(|mut places| {
+        places.sort_by(f32::total_cmp);
+        places[2]
     });
+    let cheeks = means.map(|places| places[0]);
+    let painted = cheeks.iter().zip(middle).any(|(c, m)| (c - m).abs() > MAKE_UP);
+    let [r, g, b] = if painted { middle } else { cheeks };
     let [hr, hg, hb] = hair.map(|c| f32::from(c) * HAIR_SHARE);
     Some([r, g, b, hr, hg, hb, 1.0])
 }
@@ -103,12 +107,12 @@ mod tests {
         let (rows, columns) = (64usize, 32usize);
         // Only the rows of the cheeks (0.445 to 0.512 down the picture, whose last row comes first
         // in the image) may count: upside down they would lie at 0.488 to 0.555. Everything else is
-        // darker, so that it is not taken for the skin.
+        // a little darker: near enough for the cheeks to be the skin, and it would show in the mean.
         let plane = |cheek: f32| -> Vec<f32> {
             (0..rows * columns)
                 .map(|i| {
                     let down = 1.0 - (i / columns) as f32 / (rows - 1) as f32;
-                    if (0.42..0.53).contains(&down) { cheek } else { -120.0 }
+                    if (0.42..0.53).contains(&down) { cheek } else { cheek - 10.0 }
                 })
                 .collect()
         };
@@ -118,24 +122,27 @@ mod tests {
         }
     }
 
-    /// Cheeks much darker than the rest of the face are make-up or a bruise, and the rest of the
-    /// face is the skin; cheeks a little darker or lighter than it are the skin themselves.
+    /// Cheeks much darker or lighter than the rest of the face, in one colour or in all, are paint,
+    /// make-up or a bruise, and the rest of the face is the skin, in all three colours; cheeks a
+    /// little darker or lighter than it are the skin themselves.
     #[test]
-    fn dark_make_up_on_the_cheeks_is_no_skin_tone() {
+    fn paint_on_the_cheeks_is_no_skin_tone() {
         let (rows, columns) = (64usize, 64usize);
-        let tone = |cheek: f32, rest: f32| {
-            let plane: Vec<f32> = (0..rows * columns)
+        let plane = |cheek: f32, rest: f32| -> Vec<f32> {
+            (0..rows * columns)
                 .map(|i| {
                     let (right, down) = ((i % columns) as f32 / columns as f32, (rows - 1 - i / columns) as f32 / rows as f32);
                     let on = (0.30..0.42).contains(&right) || (0.58..0.68).contains(&right);
                     if on && (0.38..0.53).contains(&down) { cheek } else { rest }
                 })
-                .collect();
-            notes(&[plane.clone(), plane.clone(), plane], rows, columns, [0; 3]).unwrap()[0]
+                .collect()
         };
-        assert_eq!(tone(-80.0, -20.0), -20.0 - MAKE_UP);
-        assert_eq!(tone(-30.0, -20.0), -30.0);
-        assert_eq!(tone(-20.0, -45.0), -20.0);
+        let tone = |colours: [(f32, f32); 3]| notes(&colours.map(|(cheek, rest)| plane(cheek, rest)), rows, columns, [0; 3]).unwrap()[..3].to_vec();
+        assert_eq!(tone([(-80.0, -20.0); 3]), [-20.0; 3], "dark make-up");
+        assert_eq!(tone([(-20.0, -45.0); 3]), [-45.0; 3], "pale paint");
+        assert_eq!(tone([(-30.0, -20.0); 3]), [-30.0; 3], "a little darker");
+        assert_eq!(tone([(-10.0, -20.0); 3]), [-10.0; 3], "a little lighter");
+        assert_eq!(tone([(10.0, -40.0), (-62.0, -58.0), (-70.0, -64.0)]), [-40.0, -58.0, -64.0], "red paint: no colour of it is kept");
     }
 
     #[test]
