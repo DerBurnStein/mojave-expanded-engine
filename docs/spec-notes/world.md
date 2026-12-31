@@ -133,7 +133,8 @@ Issue #2345. Code: `fnv_world::WorldIndex::take_parent_data`, `WorldIndex::lod_w
   which covers the ground near Vegas, lists only near versions of the Strip's light
   glows. Drawn there, they hid the ruins behind flat blocks: owner's screenshot,
   2026-10-11]. The renderer takes the camera's position for the player's
-  (`engine/nvforever/src/imposters.rs`).
+  (`engine/nvforever/src/imposters.rs`). A mod can have imposters far away
+  drawn nearer and smaller [design] (docs/design/graphics-enhanced.md §3.30).
 - **Engine-defined base objects** [observed]: 102 WastelandNV references name a base
   FormID below 0x800 that no master defines (e.g. 0x17 on references carrying portal /
   occlusion box data in XPRM/XOCP). These are built into the engine [hypothesis] and are

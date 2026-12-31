@@ -45,7 +45,9 @@ const IN_FRONT: f64 = 0.998;
 pub struct Landmark {
     /// The ground at the middle of the group, in the worldspace's units.
     pub anchor: [f64; 3],
-    /// From the anchor to the farthest piece.
+    /// How far its solid pieces reach from the anchor, on the ground. Up to 19,500 with a
+    /// `far` of 150,000 there is room for them between the last distant ground and the sky;
+    /// a wider group stands before some hills that should hide it.
     pub radius: f64,
     /// Nearer than this the distant objects of the same city take over.
     pub near: f64,

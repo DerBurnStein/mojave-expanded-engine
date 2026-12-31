@@ -1,0 +1,11 @@
+{
+  "landmarks": [
+    { "anchor": [-18000, 96000, 5000], "radius": 30000,
+      "near": 40000, "far": 50000, "compress": 0, "haze": 50000, "foot": 0,
+      "models": [
+        { "model": "meshes\\architecture\\strip\\lucky38_wl_lod.nif",
+          "position": [-19000, 96500, 4000], "rotation": [0, 0, 0], "scale": 0.9 }
+      ],
+      "references": ["FalloutNV.esm:169D6F", "FalloutNV.esm:17424F"] }
+  ]
+}

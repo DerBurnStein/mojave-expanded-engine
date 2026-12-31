@@ -347,6 +347,7 @@ mod sun_heightfield;
 mod bokeh;
 mod imagespace;
 mod imposters;
+mod landmarks;
 mod sky;
 mod solid_cores;
 mod night_sky;
@@ -2129,6 +2130,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .insert_resource(terrain_wireframe::WireSource::of_records(world.lo, world.schema, world.index))
     .init_resource::<TerrainCache>()
     .init_resource::<imposters::Imposters>()
+    // A mod's far city drawn nearer and smaller (off unless NVF_LANDMARKS=1).
+    .add_plugins(landmarks::LandmarksPlugin)
     .insert_resource(Streamer {
         radius: args.radius,
         loaded: Default::default(),
