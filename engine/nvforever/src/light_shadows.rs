@@ -2936,6 +2936,15 @@ fn shadow_lights(
                 casting.iter().filter(|s| s.fresh).count(),
                 p.unseen.len()
             );
+            if still && casting.iter().any(|s| owes(s)) {
+                let count = |what: fn(&LampState) -> bool| casting.iter().filter(|s| what(s)).count();
+                info!(
+                    "light shadows: the screen went at its cap: {} lamps wait for a redraw for casters that are not ready (at most {} of a lamp), {} for a cache",
+                    count(|s| s.settle_at != 0),
+                    casting.iter().map(|s| s.unready).max().unwrap_or(0),
+                    count(|s| !s.plain && (s.static_dirty | s.pending) != 0)
+                );
+            }
             state.pass.predrawn += p.lights.len() as u64;
         }
     }
