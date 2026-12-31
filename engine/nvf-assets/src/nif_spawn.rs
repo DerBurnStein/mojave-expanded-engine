@@ -1404,6 +1404,13 @@ pub(crate) trait TextureSource {
     /// The key a NIF texture path loads under (`texture::resolved_path` over this source's
     /// VFS): the diffuse's key is what an authored set is looked up by.
     fn resolve(&self, raw_path: &str) -> String;
+    /// Whether the texture at a NIF texture path comes from one of the game's own archives, not
+    /// from a mod's archive or a loose file: asked only for the maps
+    /// [`crate::skin_relief::weak_map`] names. Every production source answers; the default is
+    /// for test doubles.
+    fn games_own(&self, _raw_path: &str) -> bool {
+        false
+    }
     /// The set (#2981: authored, or height only) for a resolved diffuse key, its maps loaded by
     /// the exact paths the index names (`crate::authored::find`); `None` when the run's setting
     /// is off (then nothing is asked of the index), with no active set, when an authored set's
@@ -1450,6 +1457,10 @@ impl TextureSource for StoreTextures<'_> {
 
     fn resolve(&self, raw_path: &str) -> String {
         crate::texture::resolved_path(raw_path, |p| self.data.vfs.exists(p))
+    }
+
+    fn games_own(&self, raw_path: &str) -> bool {
+        self.data.vfs.source_of(&fnv_vfs::texture_path(raw_path)).is_some_and(fnv_vfs::is_game_archive)
     }
 
     fn authored_on(&self) -> bool {
@@ -2020,6 +2031,7 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     material.extension.skin = props.skin;
     material.extension.skin_body = is_body_skin_shape(props, diffuse.map(String::as_str));
     material.extension.skin_kind = crate::skin_relief::skin_kind(props.skin, diffuse.map(String::as_str));
+    material.extension.skin_weak_map = crate::skin_relief::women() && props.skin && props.textures.get(1).is_some_and(|n| crate::skin_relief::weak_map(n) && textures.games_own(n));
     material.extension.eye = props.eye;
     material.extension.hair = props.hair;
     // Foliage translucency waits for the foliage detection (canopy, #4266).

@@ -70,6 +70,41 @@ pub fn through() -> bool {
     })
 }
 
+/// The shader def of a skin shape's main pass that draws a weak normal map stronger
+/// (nif_material.wesl `SKIN_WOMEN_GAIN`).
+pub const SKIN_WOMEN_DEF: &str = "NVF_SKIN_WOMEN";
+
+/// The environment variable that switches it on ([`women`]).
+pub const SKIN_WOMEN_ENV: &str = "NVF_SKIN_WOMEN";
+
+/// Whether this run's women have it (`NVF_SKIN_WOMEN=1`, read once at the start; off by default
+/// until its look is settled).
+pub fn women() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var(SKIN_WOMEN_ENV).is_ok_and(|v| v.trim() == "1");
+        if on {
+            info!("skin: women's faces and bodies have as much relief as men's ({SKIN_WOMEN_ENV}=1; seen with Subsurface scattering on)");
+        }
+        on
+    })
+}
+
+/// The normal maps that hold about half the relief of the men's between 1 and 6 mm [observed: the
+/// mean tilt of each size, of the masters' fourteen maps of heads, bodies and hands]. An old
+/// woman's (`oldfemale`) and a woman's hand are as strong as the men's.
+const WEAK_MAPS: [&str; 5] =
+    ["female\\headhuman_n.dds", "female\\headhumanold_n.dds", "female\\upperbodyfemale_n.dds", "raiderfemale\\headhuman_n.dds", "raiderfemale\\upperbodyfemale_n.dds"];
+
+/// Whether `normal` (a texture path, `textures\` or not) names one of the game's weak skin maps.
+/// Whether the game's file is the one behind the name is the caller's to ask
+/// (`TextureSource::games_own`): a mod's own map is left as its maker made it.
+pub fn weak_map(normal: &str) -> bool {
+    let path = normal.replace('/', "\\").to_ascii_lowercase();
+    let path = path.strip_prefix("textures\\").unwrap_or(&path);
+    path.strip_prefix("characters\\").is_some_and(|p| WEAK_MAPS.contains(&p))
+}
+
 /// The kind of skin a shape shows, which decides what the relief has where; its number is what
 /// the shader reads (`NifSurfaceUniform::terrain`, z on a skin shape).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -111,6 +146,16 @@ pub fn skin_kind(skin: bool, diffuse: Option<&str>) -> SkinKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_weak_maps_are_the_womens_faces_and_bodies() {
+        for weak in [r"textures\characters\female\headhuman_n.dds", "Characters/RaiderFemale/HeadHuman_N.DDS", r"characters\female\upperbodyfemale_n.dds", r"characters\female\headhumanold_n.dds"] {
+            assert!(weak_map(weak), "{weak}");
+        }
+        for own in [r"characters\male\headhuman_n.dds", r"characters\oldfemale\headhuman_n.dds", r"characters\female\handfemale_n.dds", r"characters\female\headhuman.dds", r"characters\ghoulfemale\headhuman_n.dds", r"mod\characters\female\headhuman_n.dds", ""] {
+            assert!(!weak_map(own), "{own}");
+        }
+    }
 
     #[test]
     fn the_kind_of_skin_goes_by_the_file_its_colour_comes_from() {

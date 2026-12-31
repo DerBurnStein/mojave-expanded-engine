@@ -6806,6 +6806,18 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   smooth as before, folds of a centimetre keep more than two thirds of their red instead of a
   fifth [checked: nvf-shader-tests `skin_folds.rs`]. The game's own map does it, nothing is made
   stronger than it was drawn. One more read of the map in the pixels of skin.
+- **Women's weak normal maps** (`NVF_SKIN_WOMEN=1`, read at the start; off by default, its look
+  is not settled): the masters' normal maps of a young woman's face, her face with age, her body
+  and the raider woman's face and body hold about half the tilt of the men's at sizes of 1 to
+  6 mm [observed: the mean tilt of each size, of fourteen maps of heads, bodies and hands; an old
+  woman's face and a woman's hands are as strong as the men's], so a woman's face looks flat
+  beside a man's. With the switch what such a map has between texels of 0.8 and of 6.4 mm is added
+  to the normal once more, times 0.8 (nif_material.wesl `SKIN_WOMEN_GAIN`): wrinkles and folds of
+  4 to 8 mm come out about 1.5 to 1.8 times as strong, the shape of the face and what is finer than
+  the band stay [checked: nvf-shader-tests `skin_women.rs`; the look is design]. Known by the
+  map's name and only when it comes from one of the game's own archives, so a mod's map is drawn
+  as it was made. Two more reads of the map in the pixels of such skin, faded out with the
+  distance.
 - **Light through thin parts** (`NVF_SKIN_THROUGH=1`, read at the start; off by default, its
   look is not settled) [design]: against the sun or a lamp an ear, a nostril's wing and the edge
   of a finger let light through, red most. Until now the sun's share took its thickness from the

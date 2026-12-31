@@ -1502,6 +1502,9 @@ impl TextureSource for Stores<'_> {
     fn resolve(&self, raw_path: &str) -> String {
         self.textures.resolve(raw_path)
     }
+    fn games_own(&self, raw_path: &str) -> bool {
+        self.textures.games_own(raw_path)
+    }
     fn pbr_set(&mut self, resolved_diffuse: &str) -> Option<crate::authored::PbrSet> {
         self.textures.pbr_set(resolved_diffuse)
     }
@@ -1597,6 +1600,9 @@ impl TextureSource for Deferred {
     }
     fn resolve(&self, raw_path: &str) -> String {
         crate::texture::resolved_path(raw_path, |p| self.data.vfs.exists(p))
+    }
+    fn games_own(&self, raw_path: &str) -> bool {
+        self.data.vfs.source_of(&fnv_vfs::texture_path(raw_path)).is_some_and(fnv_vfs::is_game_archive)
     }
     fn authored_on(&self) -> bool {
         crate::authored::enabled()

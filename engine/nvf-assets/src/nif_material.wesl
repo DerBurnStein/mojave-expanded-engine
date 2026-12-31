@@ -133,9 +133,9 @@ import bevy_pbr::{
 @if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_THROUGH && !SHADE_LIGHT) import nvforever::sss::{nvf_skin_deep, nvf_skin_pixel};
 // The folds of skin's normal map in its diffuse light (`skin_fold_level`; nvforever sss.wesl).
 @if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_FOLDS) import nvforever::sss::nvf_skin_fold_normal;
-@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_FOLDS && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) import nvf_assets::nif_surface_bindings::{normal_map_texel_level, normal_map_size};
-@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_FOLDS && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) import bevy_pbr::render::pbr_functions::{apply_normal_mapping, calculate_tbn_mikktspace, winding_corrected_front_facing};
-@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && NVF_SKIN_FOLDS && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT;
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && (NVF_SKIN_FOLDS || NVF_SKIN_WOMEN) && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) import nvf_assets::nif_surface_bindings::{normal_map_texel_level, normal_map_size};
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && (NVF_SKIN_FOLDS || NVF_SKIN_WOMEN) && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) import bevy_pbr::render::pbr_functions::{apply_normal_mapping, calculate_tbn_mikktspace, winding_corrected_front_facing};
+@if(!PREPASS_PIPELINE && NVF_SKIN_SSS && (NVF_SKIN_FOLDS || NVF_SKIN_WOMEN) && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) import bevy_pbr::render::pbr_types::STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT;
 
 import nvf_assets::nif_surface_bindings::{NifSurface, nif_surface, standard_material, holes_alpha, facegen_size, facegen_texel, base_color_texel, base_color_texel_level, base_color_size, normal_map_texel};
 @if(NVF_PBR_VIEW_OCCLUSION && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::occlusion_texel;
@@ -1076,6 +1076,22 @@ const EYE_CORNER_DARKEN: f32 = 0.30;
     return max(max(log2(size / cells), drawn), 0.0);
 }
 
+// NVF_SKIN_WOMEN (skin_relief.rs `weak_map`): the game's normal maps of a woman's face and body
+// hold about half the relief of a man's between 1 and 6 mm, so her face looks flat beside his.
+// What such a map has between texels of SKIN_WOMEN_FINE and of SKIN_WOMEN_COARSE is added to the
+// normal once more, by this gain [design: with 0.8 a face's bands from 1.6 to 6.4 mm come to 0.9
+// to 1.1 of the man's, the finest to two thirds]. Finer is compression, coarser is the shape of
+// the face. Far off both levels are the one drawn, and nothing is added.
+@if(NVF_SKIN_SSS && NVF_SKIN_WOMEN && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP && !PREPASS_PIPELINE) const SKIN_WOMEN_GAIN: f32 = 0.8;
+@if(NVF_SKIN_SSS && NVF_SKIN_WOMEN && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP && !PREPASS_PIPELINE) const SKIN_WOMEN_FINE: f32 = 0.8;
+@if(NVF_SKIN_SSS && NVF_SKIN_WOMEN && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP && !PREPASS_PIPELINE) const SKIN_WOMEN_COARSE: f32 = 6.4;
+// The level of a map `size` texels wide with texels of `mm` on a skin `width` millimetres across
+// (400 a face, 1300 a body, as SKIN_FOLD_CELLS), never finer than the level drawn.
+@if(NVF_SKIN_SSS && NVF_SKIN_WOMEN && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP && !PREPASS_PIPELINE) fn skin_women_level(size: f32, mm: f32, width: f32, dx: vec2<f32>, dy: vec2<f32>, bias: f32) -> f32 {
+    let drawn = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)) * size * size, 1e-12)) + bias;
+    return max(max(log2(size * mm / width), drawn), 0.0);
+}
+
 @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) fn eye_limbus(uv: vec2<f32>) -> f32 {
     let r = distance(uv, EYE_IRIS_CENTRE) / EYE_IRIS_RADIUS;
     let x = (r - 1.0) / EYE_LIMBUS_WIDTH;
@@ -1293,6 +1309,24 @@ fn nif_fragment(
                 winding_corrected_front_facing(pbr_input.flags, is_front),
                 normal_map_texel_level(in.instance_index, fold_uv, fold_level).rgb,
             );
+        }
+        @if(NVF_SKIN_WOMEN && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
+            // A quarter on top of the kind marks a weak map (nif_material.rs `skin_weak_map`).
+            if fract(surface.terrain.z) > 0.1 {
+                let women_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
+                let women_size = f32(normal_map_size(in.instance_index).x);
+                let women_width = select(400.0, 1300.0, surface.terrain.z > 3.5);
+                let women_flags = pbr_input.material.flags;
+                let women_tbn = calculate_tbn_mikktspace(pbr_input.world_normal, in.world_tangent);
+                let women_both = (women_flags & STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT) != 0u;
+                let women_front = winding_corrected_front_facing(pbr_input.flags, is_front);
+                let women_fine = normal_map_texel_level(in.instance_index, women_uv, skin_women_level(women_size, SKIN_WOMEN_FINE, women_width, detail_duv_dx, detail_duv_dy, view.mip_bias)).rgb;
+                let women_coarse = normal_map_texel_level(in.instance_index, women_uv, skin_women_level(women_size, SKIN_WOMEN_COARSE, women_width, detail_duv_dx, detail_duv_dy, view.mip_bias)).rgb;
+                let women_fine_n = apply_normal_mapping(women_flags, women_tbn, women_both, women_front, women_fine);
+                let women_coarse_n = apply_normal_mapping(women_flags, women_tbn, women_both, women_front, women_coarse);
+                pbr_input.N = normalize(pbr_input.N + SKIN_WOMEN_GAIN * (women_fine_n - women_coarse_n));
+                @if(NVF_SKIN_FOLDS) nvf_skin_fold_normal = normalize(nvf_skin_fold_normal + SKIN_WOMEN_GAIN * (nvf_skin_fold_normal - women_coarse_n));
+            }
         }
         let skin_is_body = surface.terrain.w > 0.5;
         pbr_input.material.attenuation_distance = surface.terrain.w;
