@@ -12,7 +12,8 @@
 use crate::fields::{formid_of, global, num, Fields};
 use fnv_esm::raw::{group_type, visit_records};
 use fnv_esm::{GroupHeader, LoadOrder, Schema};
-use std::collections::{BTreeMap, HashMap};
+use fnv_esm::ids::IdMap;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default)]
 pub struct Worldspace {
@@ -113,8 +114,8 @@ pub struct RefEntry {
 #[derive(Debug, Default)]
 pub struct WorldIndex {
     pub worldspaces: BTreeMap<u32, Worldspace>,
-    pub cells: HashMap<u32, Cell>,
-    pub refs: HashMap<u32, RefEntry>,
+    pub cells: IdMap<Cell>,
+    pub refs: IdMap<RefEntry>,
     /// Children groups whose label names no CELL record in the load order.
     pub orphan_groups: Vec<u32>,
     /// Records that could not be read (FormID, message).
@@ -150,9 +151,11 @@ const NOT_REFS: [&[u8; 4]; 2] = [b"LAND", b"NAVM"];
 impl WorldIndex {
     pub fn build(lo: &LoadOrder, schema: &Schema) -> WorldIndex {
         let mut ix = WorldIndex::default();
-        let mut lands: HashMap<u32, u32> = HashMap::new();
+        let mut lands: IdMap<u32> = IdMap::default();
         // Each winning LAND's record, for its worldspace's default land height (below).
-        let mut land_records: HashMap<u32, &fnv_esm::Record> = HashMap::new();
+        let mut land_records: IdMap<&fnv_esm::Record> = IdMap::default();
+        // Most records of a large load order are placed things.
+        ix.refs.reserve(lo.index.len());
         for (pi, p) in lo.plugins.iter().enumerate() {
             visit_records(&p.nodes[1..], &mut |r, stack: &[&GroupHeader]| {
                 let Some(fid) = lo.to_global(pi, r.header.form_id) else { return };

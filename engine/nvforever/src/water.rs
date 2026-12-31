@@ -781,7 +781,7 @@ pub fn near_water_surface(c: &fnv_world::Cell, ws: &fnv_world::Worldspace) -> Op
 /// The grid cells of worldspace `ws` that can have a distant water plane ([`lod_water`]
 /// gives them a surface); whether the water stands above the land is found later, only
 /// for the cells under the chosen terrain chunks ([`DistantWater::surface`]).
-pub fn water_candidates(ws: &fnv_world::Worldspace, cells: &HashMap<u32, fnv_world::Cell>) -> BTreeSet<(i32, i32)> {
+pub fn water_candidates<S: std::hash::BuildHasher>(ws: &fnv_world::Worldspace, cells: &HashMap<u32, fnv_world::Cell, S>) -> BTreeSet<(i32, i32)> {
     ws.grid.iter().filter(|(_, id)| cells.get(id).is_some_and(|c| lod_water(c, ws).is_some())).map(|(&g, _)| g).collect()
 }
 
