@@ -496,6 +496,8 @@ pub struct Host {
     mods: Vec<RunningMod>,
     pending_box_purges: Vec<InstanceIdentity>,
     registry: Registry,
+    /// Mods whose `movement-tick` comes for the player only ([`Host::player_movement_only`]).
+    player_movement_only: std::collections::BTreeSet<String>,
     call_stack: Vec<usize>,
     interop_call_stack: Vec<String>,
     interop_root_caller: Option<String>,
@@ -696,6 +698,7 @@ impl Host {
             mods: Vec::new(),
             pending_box_purges: Vec::new(),
             registry: Registry::default(),
+            player_movement_only: Default::default(),
             call_stack: Vec::new(),
             interop_call_stack: Vec::new(),
             interop_root_caller: None,
@@ -726,6 +729,14 @@ impl Host {
 
     pub fn dev_mode(&self) -> bool {
         self.dev_mode
+    }
+
+    /// The mods, by id, to which `movement-tick` goes for the player only. The event comes for
+    /// every person around, once a physics step: a mod that only looks at the player (one that
+    /// drives a vehicle) spends its work of a frame on calls that do nothing and is stopped in
+    /// a crowd. Empty, the default: every mod that asked gets every actor's.
+    pub fn player_movement_only(&mut self, mods: impl IntoIterator<Item = String>) {
+        self.player_movement_only = mods.into_iter().map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()).collect();
     }
 
     /// Tests only: the visual tick's interrupt deadline, in epochs of
@@ -2376,6 +2387,7 @@ impl Host {
             return;
         }
         let kind_bit = event.kind().bit();
+        let of_another = matches!(&event, crate::phase2b::EventV02::MovementTick { actor, .. } if *actor != fnv_sim::FormId::PLAYER_REF.0);
         let target_mod_id = match &event {
             crate::phase2b::EventV02::InputAction { owner_mod_id, .. }
             | crate::phase2b::EventV02::RadialSelect { owner_mod_id, .. }
@@ -2407,6 +2419,9 @@ impl Host {
                 }
             }
             if (data.extensions.events_v02_mask & kind_bit) == 0 {
+                continue;
+            }
+            if of_another && self.player_movement_only.contains(&data.id) {
                 continue;
             }
             let _ = self.run_gameplay(

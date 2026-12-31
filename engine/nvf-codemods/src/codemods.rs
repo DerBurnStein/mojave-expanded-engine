@@ -1219,6 +1219,11 @@ impl Session {
                 let cache = launch.compile_cache_trust();
                 match Host::new(cache, game.world.config().seed, Duration::ZERO) {
                     Ok(mut host) => {
+                        // Mods that get `movement-tick` for the player only, by id with commas
+                        // between: `NVF_MOVEMENT_TICK_PLAYER=mxp-vehicles`. Unset: every actor's.
+                        if let Ok(mods) = std::env::var("NVF_MOVEMENT_TICK_PLAYER") {
+                            host.player_movement_only(mods.split(',').map(str::to_owned));
+                        }
                         if let Some(adapter) = &launch.visual {
                             host.set_visual_host(Arc::clone(adapter))
                                 .expect("fresh code-mod host has no guests");

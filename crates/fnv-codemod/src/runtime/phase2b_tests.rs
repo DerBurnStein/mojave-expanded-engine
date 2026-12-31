@@ -337,3 +337,58 @@ fn phase2b_finished_handle_reclamation_frees_quota() {
     assert_eq!(reclaimed, 1);
     assert_eq!(h.with_scope(|s| s.handles().len()), before - 1);
 }
+
+/// A mod that counts the `movement-tick`s it gets of the player and of others.
+const TICKS_LUAU: &str = r#"
+local mine, others = 0, 0
+function on_init()
+    script.register_function("P2b_Ticks", {}, "text")
+    assert(events_v02.subscribe("movement-tick"))
+end
+function on_call(id, args, _ctx)
+    return string.format("%d of the player, %d of others", mine, others)
+end
+function on_event_v02(kind, data)
+    if kind == "movement-tick" then
+        if data.actor == 0x14 then mine = mine + 1 else others = others + 1 end
+    end
+end
+"#;
+
+/// `movement-tick` comes for every actor; a mod named in [`Host::player_movement_only`] gets
+/// the player's alone, so its work of a frame does not grow with the crowd.
+#[test]
+fn a_mod_can_be_given_the_players_movement_ticks_alone() {
+    for (named, want) in [
+        (vec![], "2 of the player, 40 of others"),
+        (vec!["another-mod".to_owned()], "2 of the player, 40 of others"),
+        (vec![format!(" {ID} "), String::new()], "2 of the player, 0 of others"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        p2b_package(dir.path(), Guest::Luau, full_permissions());
+        fs::write(dir.path().join("main.luau"), TICKS_LUAU).unwrap();
+        let package = Package::open(dir.path()).unwrap();
+        let world = WorldFixture::combat();
+        let mut game = world.game();
+        let mut h = host();
+        h.player_movement_only(named);
+        h.load_package_in_game(&package, dir.path(), None, &mut game).unwrap();
+        for step in 0..2 {
+            for actor in std::iter::once(0x14).chain(0x0100_0000..0x0100_0014) {
+                let tick = EventV02::MovementTick {
+                    actor,
+                    dt: 1.0 / 60.0,
+                    feet: [step as f32, 0.0, 0.0],
+                    velocity: [0.0; 3],
+                    grounded: true,
+                    swimming: false,
+                    sliding: false,
+                    wall_normal: None,
+                };
+                h.dispatch_event_v02(Some(&mut game), tick);
+            }
+        }
+        let got = h.call_function(&mut game, "P2b_Ticks", &ctx(), Vec::new()).unwrap();
+        assert_eq!(got, XVal::Str(want.into()));
+    }
+}
