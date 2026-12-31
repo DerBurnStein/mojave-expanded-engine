@@ -86,8 +86,11 @@ mod tests {
     use super::*;
     use bevy::asset::RenderAssetUsages;
 
+    /// A board: how wide and high it is, and how often its picture repeats that way.
+    type Board = ((f32, f32), (f32, f32));
+
     /// Rectangles of `(width, height)` units, each with `(u, v)` repeats over it, side by side.
-    fn boards(boards: &[((f32, f32), (f32, f32))]) -> Mesh {
+    fn boards(boards: &[Board]) -> Mesh {
         let (mut points, mut uvs, mut corners) = (Vec::new(), Vec::new(), Vec::new());
         for (i, ((w, h), (u, v))) in boards.iter().enumerate() {
             let x = 1000.0 * i as f32;
