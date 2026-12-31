@@ -1651,8 +1651,8 @@ impl MaterialExtension for NifSurface {
         // draws out of the depth prepass.
         apply_ambient_occlusion_policy(descriptor, &key.bind_group_data, key.mesh_key);
         rtgi_volume_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
-        surface_weather_opt_in(descriptor);
         soft_material_opt_in(descriptor, &key.bind_group_data);
+        surface_weather_opt_in(descriptor);
         rt_effects_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
         if key.bind_group_data.refract {
             refraction_pipeline(descriptor, &key.bind_group_data);
