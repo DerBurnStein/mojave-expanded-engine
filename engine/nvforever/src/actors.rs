@@ -706,7 +706,7 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
             // offset of the `.egt` beside the head model.
             if p.role == "head:head" {
                 let _face_span = info_span!("actor::face_tint").entered();
-            if let Some(offset) = fgts.and_then(|fgts| cache.face_offset(ctx, &p.model, fgts)) {
+            if let Some(offset) = fgts.and_then(|fgts| cache.face_offset(ctx, &p.model, fgts, a.hair_color)) {
                     for (i, _) in takes_texture.iter().enumerate().filter(|(_, &takes)| takes) {
                         if let Some(m) = cache.tinted(&mut ctx.models.materials, &materials[i], &offset) {
                             materials[i] = m;

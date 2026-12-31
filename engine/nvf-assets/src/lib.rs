@@ -38,6 +38,7 @@ pub mod surface_detail;
 pub mod surface_place;
 pub mod skin_curvature;
 pub mod skin_relief;
+pub mod face_tint;
 pub mod skin_thickness;
 pub mod tangents;
 pub mod terrain_macro;

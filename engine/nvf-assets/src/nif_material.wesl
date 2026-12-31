@@ -92,6 +92,8 @@ import bevy_pbr::{
 @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::nif_surface_bindings::own_cover_texel;
 @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE && NVF_SURFACE_DETAIL) import nvf_assets::surface_detail::{DetailSurface, detail_surface_by_place};
 @if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::skin_relief::skin_relief;
+@if(FACEGEN_TINT && NVF_FACE_TINT) import nvf_assets::face_tint::{face_tint, face_tint_skin};
+@if(FACEGEN_TINT && NVF_FACE_TINT) import nvf_assets::nif_surface_bindings::facegen_note;
 @if(NVF_OUTFIT && NVF_OUTFIT_GRAIN && NVF_PHYSICAL_PBR && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::outfit_grain::{outfit_grain, outfit_picture_size};
 
 @if(PREPASS_PIPELINE) import bevy_pbr::{
@@ -472,6 +474,20 @@ fn field_background(uv: vec2<f32>, sharp: vec3<f32>) -> vec3<f32> {
 @if(FACEGEN_TINT) fn facegen_tint(texel: vec3<f32>, offset: vec3<f32>) -> vec3<f32> {
     let stored = linear_to_srgb(saturate(texel)) * 255.0;
     return srgb_to_linear(clamp(stored + offset, vec3(0.0), vec3(255.0)) / 255.0);
+}
+
+// NVF_FACE_TINT (face_tint.rs): `facegen_tint` at `uv` for a face whose offset image notes its
+// person, by the tone of the skin; the plain sum for any other (a body, a hand, a ghoul).
+@if(FACEGEN_TINT && NVF_FACE_TINT) fn facegen_tint_by_skin(ii: u32, uv: vec2<f32>, texel: vec3<f32>, offset: vec3<f32>) -> vec3<f32> {
+    if facegen_note(ii, 6) == 0.0 {
+        return facegen_tint(texel, offset);
+    }
+    let stored = linear_to_srgb(saturate(texel)) * 255.0;
+    let skin = linear_to_srgb(saturate(face_tint_skin(ii))) * 255.0;
+    let mean = vec3(facegen_note(ii, 0), facegen_note(ii, 1), facegen_note(ii, 2));
+    let hair = vec3(facegen_note(ii, 3), facegen_note(ii, 4), facegen_note(ii, 5));
+    let sum = face_tint(stored, offset, skin, mean, hair, fract(uv.y));
+    return srgb_to_linear(clamp(sum, vec3(0.0), vec3(255.0)) / 255.0);
 }
 
 // View-angle falloff of BSShaderNoLightingProperty (docs/spec-notes/nif.md §6): linear in
@@ -1692,7 +1708,8 @@ fn nif_fragment(
         let texel = base_color_texel(in.instance_index, uv, view.mip_bias).rgb;
         var factor = standard.base_color.rgb;
         @if(FACEGEN_TINT && VERTEX_UVS_A && VERTEX_COLORS) factor *= vin.color.rgb;
-        let tinted = facegen_tint(texel, facegen_offset_at(in.instance_index, uv));
+        @if(!NVF_FACE_TINT) let tinted = facegen_tint(texel, facegen_offset_at(in.instance_index, uv));
+        @if(NVF_FACE_TINT) let tinted = facegen_tint_by_skin(in.instance_index, uv, texel, facegen_offset_at(in.instance_index, uv));
         pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb + factor * (tinted - texel), pbr_input.material.base_color.a);
     }
     @if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * skin_relief_tint, pbr_input.material.base_color.a);

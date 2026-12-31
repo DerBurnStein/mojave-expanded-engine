@@ -1762,6 +1762,9 @@ impl MaterialExtension for NifSurface {
         if key.bind_group_data.facegen && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
                 fragment.shader_defs.push("FACEGEN_TINT".into());
+                if crate::face_tint::enabled() {
+                    fragment.shader_defs.push(crate::face_tint::FACE_TINT_DEF.into());
+                }
             }
         }
         if key.bind_group_data.add_linear && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
@@ -2392,6 +2395,8 @@ impl Plugin for NifMaterialPlugin {
         load_internal_asset!(app, crate::nif_contact::CONTACT_SHADER, "nif_contact.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/nif_contact.wesl"));
         // The fine relief of skin, imported by nif_material.wesl only with NVF_SKIN_RELIEF.
         load_internal_asset!(app, crate::skin_relief::RELIEF_SHADER, "skin_relief.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/skin_relief.wesl"));
+        // The tint of faces by the tone of the skin, imported by nif_material.wesl only with NVF_FACE_TINT.
+        load_internal_asset!(app, crate::face_tint::FACE_TINT_SHADER, "face_tint.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/face_tint.wesl"));
         // The grain of clothes, imported by nif_material.wesl only with NVF_OUTFIT_GRAIN.
         load_internal_asset!(app, crate::outfit_grain::GRAIN_SHADER, "outfit_grain.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/outfit_grain.wesl"));
         // Every 3D camera gets the view transmission texture, as each one had before Bevy
