@@ -1328,12 +1328,18 @@ fn sky_light_on() -> bool {
     *ON
 }
 
-/// `colour` (linear) as bright as it is, in the colour of `light` ([`SKY_LIGHT_ENV`]); as it
-/// is where there is no light to take a colour from.
+/// `colour` (linear) as bright as it is, in the colour of `light` ([`SKY_LIGHT_ENV`]) if it is
+/// bluer than that, wholly from half as blue again on; as it is where it is not bluer, or where
+/// there is no light to take a colour from. (By day the light, taken straight up, is the bluer:
+/// the dome's pale horizon stays.)
 pub fn in_the_light(colour: Vec3, light: Option<Vec3>) -> Vec3 {
     const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
     match light.map(|l| (l, l.dot(LUMA))) {
-        Some((l, luma)) if luma > 1e-5 && l.is_finite() => l * (colour.dot(LUMA) / luma),
+        Some((l, luma)) if luma > 1e-5 && l.is_finite() => {
+            let blue = |c: Vec3| c.z / c.x.max(1e-5);
+            let share = ((blue(colour) / blue(l).max(1e-5) - 1.0) / 0.5).clamp(0.0, 1.0);
+            colour.lerp(l * (colour.dot(LUMA) / luma), share)
+        }
         _ => colour,
     }
 }

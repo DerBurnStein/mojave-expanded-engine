@@ -32,6 +32,15 @@ fn a_sky_colour_in_the_light_keeps_its_brightness_alone() {
     for none in [None, Some(Vec3::ZERO), Some(Vec3::NAN)] {
         assert_eq!(in_the_light(violet, none), violet);
     }
+    // By day the light is the bluer one: the dome's colours stay to the bit. Between the two
+    // it changes without a step.
+    let day = Some(Vec3::new(0.08, 0.2, 0.45));
+    for dome in [Vec3::new(0.35, 0.48, 0.67), Vec3::new(0.02, 0.03, 0.08)] {
+        assert_eq!(in_the_light(dome, day), dome);
+    }
+    let bluer = |by: f32| Vec3::new(0.1, 0.1, 0.14 * by);
+    let moved = |by: f32| in_the_light(bluer(by), Some(light)).distance(bluer(by));
+    assert!(moved(1.0) < 1e-6 && moved(1.01) < 1e-3 && moved(1.2) > moved(1.1) && moved(1.6) > 0.03);
 }
 
 /// A made-up morning: a violet zenith over a pale horizon, the sky's light nearly grey. With
