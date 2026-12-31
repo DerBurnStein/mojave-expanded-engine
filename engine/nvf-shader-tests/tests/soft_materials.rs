@@ -73,7 +73,7 @@ fn the_display_sum_has_no_soft_materials() {
     let defs = ["ENVIRONMENT_MAP", "NVF_AMBIENT_OCCLUSION"];
     let without = compiler.compile(NIF, &defs).wgsl.clone();
     let with = compiler.compile(NIF, &[&defs[..], &[DEF]].concat()).wgsl.clone();
-    assert!(with == without, "the def changed the display-value sum's shader");
+    assert_same(&with, &without, "the def changed the display-value sum's shader");
 }
 
 /// Without the def the light loop is, to the letter, the one without the hook's lines.
@@ -87,9 +87,18 @@ fn off_is_the_shader_without_the_hook() {
         for defs in [&["NVF_PHYSICAL_PBR"][..], &["NVF_PHYSICAL_PBR", "ENVIRONMENT_MAP", "NVF_AMBIENT_OCCLUSION", "NVF_RTGI_VOLUME"][..]] {
             let with = Compiler::for_run(true, sss, false, false).compile(NIF, defs).wgsl.clone();
             let without = Compiler::for_run_and_source(true, sss, "bevy_pbr/render/pbr_functions.wesl", &bare).compile(NIF, defs).wgsl.clone();
-            assert!(with == without, "{defs:?}: the hook changes a shader without its def");
+            assert_same(&with, &without, &format!("{defs:?}: the hook changes a shader without its def"));
         }
     }
+}
+
+/// Two shaders are the same text; else the first lines that differ are told.
+fn assert_same(a: &str, b: &str, what: &str) {
+    if a == b {
+        return;
+    }
+    let differ: Vec<String> = a.lines().zip(b.lines()).enumerate().filter(|(_, (x, y))| x != y).take(6).map(|(i, (x, y))| format!("line {i}:\n  {x}\n  {y}")).collect();
+    panic!("{what}: {} and {} lines\n{}", a.lines().count(), b.lines().count(), differ.join("\n"));
 }
 
 /// `source` without the items under the hook's def: an `@if` with it on a line of its own takes
@@ -345,7 +354,9 @@ fn a_sheet_gives_light_from_behind_and_never_more_than_falls_in() {
             let count = 20000;
             let out: f32 = every_way(count).filter(|v| v.z > 0.0).map(|v| lobe(v, l, forward) * v.z).sum::<f32>() * 4.0 * PI / count as f32 / PI;
             assert!(out <= 1.0 + 2e-3, "forward {forward}, tilt {tilt}: {out}");
-            assert!(out > 0.3, "forward {forward}, tilt {tilt}: {out}");
+            // The part that keeps its way leaves a sheet the less the flatter it comes: at least
+            // the 3/16 of a ray along the sheet (the lobe 3 c^4 over the half of it that is out).
+            assert!(out >= 1.0 - forward + forward * 3.0 / 16.0 - 2e-3, "forward {forward}, tilt {tilt}: {out}");
         }
     }
 }
