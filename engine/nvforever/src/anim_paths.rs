@@ -78,9 +78,14 @@ pub fn replaced(files: &[String], path: &str, exists: impl Fn(&str) -> bool) -> 
 
 /// Evaluate `actor`'s `AnimGroupOverride` entries now if they never were. A drawn actor's
 /// turn in the poll comes up to `REFRESH_FRAMES` frames after it is first drawn; an idle
-/// started before that would play the shared file to its end. Only an actor that starts
-/// one is evaluated early, so a crowd drawn in one frame stays spread over the poll
-/// [design]. With no entries nothing is done.
+/// started before that would play the shared file to its end. Only a drawn actor that
+/// starts one, or takes a seat, is evaluated early, and once: no more in a frame than are
+/// newly drawn in it, the others stay spread over the poll [design]. With no entries
+/// nothing is done.
+///
+/// `game` must hold the played world (`nvf_play::script::with_world`): entries by weapon,
+/// by the base of an actor created in play and by condition read it, and the stand-in the
+/// game keeps between frames would answer for them until the actor's turn.
 pub fn evaluate_first(game: &mut fnv_game::Game, actor: FormId) {
     if !game.anim_folders.cached_non_polled.contains_key(&actor) {
         game.refresh_anim_folders_for(actor);

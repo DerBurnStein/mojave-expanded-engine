@@ -407,7 +407,7 @@ impl Furnishings {
     /// answers the idle conditions that are about the game's state ([`game_value`]); `own`
     /// are the files the user's clips are replaced with ([`own_files`]).
     #[allow(clippy::too_many_arguments)]
-    fn plan(&mut self, world: &WorldData, sim: Option<&nvf_play::sim::SimState>, ctx: &mut ActorCtx, furniture: u32, from: [f32; 3], who: Who, own: &[String], game: furn::World) -> Result<Plan, PlanError> {
+    fn plan(&mut self, world: &WorldData, sim: Option<&nvf_play::sim::SimState>, ctx: &mut ActorCtx, furniture: u32, from: [f32; 3], who: Who, own: Own, game: furn::World) -> Result<Plan, PlanError> {
         let missing = |what: &str| refused(Refusal::MissingContent, what);
         let placed = placed_at(world, sim, furniture).ok_or_else(|| missing("no such reference"))?;
         let base = placed.base.ok_or_else(|| missing("no base"))?;
@@ -629,20 +629,36 @@ impl<'a, 'w> GameAnswers<'a, 'w> {
 /// The files `actor`'s third-person clips are replaced with now (kNVSE's
 /// `AnimGroupOverride` folders and scripts' paths). A loop is picked once a use, so an actor
 /// whose folders have not been evaluated yet (put back on its seat in the frame it is drawn
-/// again, before its turn in the poll) has them evaluated here [design].
-fn own_files(script: &mut Option<ResMut<ScriptState>>, actor: u32) -> Vec<String> {
+/// again, before its turn in the poll) has them evaluated here [design], with the played
+/// world in the game.
+fn own_files(script: &mut Option<ResMut<ScriptState>>, sim: &mut Option<ResMut<SimState>>, actor: u32) -> Vec<String> {
     let actor = FormId(actor);
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return Vec::new() };
-    crate::anim_paths::evaluate_first(&mut rt.game, actor);
-    rt.game.anim_overrides(actor, false)
+    let files = |rt: &mut nvf_play::script::Runtime| {
+        crate::anim_paths::evaluate_first(&mut rt.game, actor);
+        rt.game.anim_overrides(actor, false)
+    };
+    match sim.as_deref_mut() {
+        Some(sim) => nvf_play::script::with_world(rt, sim, files),
+        None => files(rt),
+    }
+}
+
+/// A user's own files for the loop of a plan ([`own_files`]), and whether a clip fits its
+/// skeleton: one of its own that does not gives way to the file the tree names.
+#[derive(Clone, Copy)]
+struct Own<'a> {
+    files: &'a [String],
+    fits: &'a dyn Fn(&str, &Clip) -> bool,
 }
 
 /// The loop the tree names at `named`, as its user plays it, and its VFS path: the user's
 /// own where one of its files (`own`) stands for it by its name, as for an idle's
-/// (`idles.rs`) [hypothesis: as there]; else, or when that one does not load, `named`.
-fn loop_clip(ctx: &mut ActorCtx, own: &[String], named: &str) -> Option<(Arc<Clip>, String)> {
-    let own = if own.is_empty() { None } else { crate::anim_paths::replaced(own, named, |p| ctx.models.data.vfs.exists(p)) };
-    own.and_then(|path| Some((ctx.clip(&path)?, path))).or_else(|| Some((ctx.clip(named)?, named.to_string())))
+/// (`idles.rs`) [hypothesis: as there]; else, or when that one does not load or does not
+/// fit, `named`.
+fn loop_clip(ctx: &mut ActorCtx, own: Own, named: &str) -> Option<(Arc<Clip>, String)> {
+    let path = if own.files.is_empty() { None } else { crate::anim_paths::replaced(own.files, named, |p| ctx.models.data.vfs.exists(p)) };
+    path.and_then(|path| Some((ctx.clip(&path)?, path))).filter(|(clip, path)| (own.fits)(path, clip)).or_else(|| Some((ctx.clip(named)?, named.to_string())))
 }
 
 fn tell_scripts(script: &mut Option<ResMut<ScriptState>>, user: u32, using: Option<(&Plan, u8)>) {
@@ -890,9 +906,10 @@ pub fn drive_actors(
         let at = game_place(child_of.and_then(|c| parents.get(c.parent()).ok()), t.translation);
         let female = actor_world.as_deref().and_then(|w| w.actors.npcs.get(&FormId(rig.base))).is_some_and(|n| n.female);
         let who = Who { reference: rig.reference, base: rig.base, female };
-        let own = own_files(&mut script, who.reference);
+        let own = own_files(&mut script, &mut sim, who.reference);
+        let own = Own { files: &own, fits: &|path, clip| misfit(rig, path, clip).is_none() };
         let game = GameAnswers::new(&mut script, who.reference);
-        let plan = f.plan(&world, sim.as_deref(), &mut ctx, sit.furniture, at.to_array(), who, &own, &|func, p| game.value(func, p)).and_then(|p| {
+        let plan = f.plan(&world, sim.as_deref(), &mut ctx, sit.furniture, at.to_array(), who, own, &|func, p| game.value(func, p)).and_then(|p| {
             // A clip that does not fit is refused here rather than posed wrongly, before
             // the furniture is taken: anything that gets past the AI's choice
             // (`fnv_ai::furniture`), and `--npc-sit`.
@@ -1258,7 +1275,7 @@ pub fn drive_player(
     mut models: ModelCtx,
     mut script: Option<ResMut<ScriptState>>,
     (mut hud, mut rest, lie_down): (ResMut<nvf_play::activate::HudMessage>, MessageWriter<nvf_play::wait::OpenWait>, Res<nvf_play::furniture::LieDownInBeds>),
-    sim: Option<Res<nvf_play::sim::SimState>>,
+    mut sim: Option<ResMut<SimState>>,
 ) {
     let Some(mut f) = f else { return };
     let dt = time.delta_secs().min(0.1);
@@ -1266,7 +1283,8 @@ pub fn drive_player(
     let who = Who { reference: FormId::PLAYER_REF.0, base: FormId::PLAYER_BASE.0, female: body_state.female().unwrap_or(false) };
     let st = &mut *state_;
     for UseFurniture { reference } in asked.read().copied() {
-        let own = own_files(&mut script, who.reference);
+        let own = own_files(&mut script, &mut sim, who.reference);
+        let own = Own { files: &own, fits: &|_, _| true };
         let game = GameAnswers::new(&mut script, who.reference);
         let bed = if lie_down.0 || st.using.is_some() { None } else { f.sleep_menu_bed(&world, sim.as_deref(), reference, who.reference) };
         match &mut st.using {
@@ -1288,7 +1306,7 @@ pub fn drive_player(
             },
             // A work spot with no clip is not the player's: its body plays furniture through
             // clips only (`BodyClip`) [design, #5550].
-            None => match f.plan(&world, sim.as_deref(), &mut ctx, reference, player.feet, who, &own, &|func, p| game.value(func, p)).and_then(|p| match p.get_on.clone() {
+            None => match f.plan(&world, sim.as_deref(), &mut ctx, reference, player.feet, who, own, &|func, p| game.value(func, p)).and_then(|p| match p.get_on.clone() {
                 Some(c) => Ok((p, c)),
                 None => Err(refused(Refusal::NoClip, format!("no clip for getting onto marker {}", p.entry.marker_id))),
             }) {
@@ -1760,6 +1778,33 @@ mod tests {
             }
         }
 
+        /// Who takes a seat before its turn in the poll is judged by the played world, not by
+        /// the stand-in the game keeps between frames.
+        #[test]
+        fn own_files_go_by_the_played_world() {
+            use fnv_game::ext_state::nvse_anim_folders::FolderEntry;
+            let mut script = ScriptState::over_plugins(&[]);
+            let game = &mut script.rt.as_mut().unwrap().game;
+            game.anim_folders.loaded = true;
+            for (condition, file) in [("GetPos Z > 100", "played.kf"), ("GetPos Z < 100", "stand_in.kf")] {
+                game.anim_folders.entries.push(FolderEntry { condition: Some(condition.into()), third: vec![file.into()], ..Default::default() });
+            }
+            let forms = game.world.forms;
+            let mut refs = fnv_sim::RefTable::default();
+            let mut actor = crate::outfits::tests::placed_ref(ACTOR.0, *b"ACHR");
+            (actor.cell, actor.pos) = (Some(CELL), [0.0, 0.0, 500.0]);
+            refs.refs.insert(ACTOR, actor);
+            let refs = Box::leak(Box::new(refs));
+            let mut app = App::new();
+            app.insert_resource(script).insert_resource(SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) });
+            let files = app
+                .world_mut()
+                .run_system_once(|mut script: Option<ResMut<ScriptState>>, mut sim: Option<ResMut<SimState>>| own_files(&mut script, &mut sim, ACTOR.0))
+                .unwrap();
+            assert_eq!(files, ["played.kf"]);
+            assert!(app.world().resource::<SimState>().world.placed.get(ACTOR).is_some(), "the played world is handed back");
+        }
+
         /// The loop on the furniture is the user's own where its kNVSE files have one of the
         /// loop's name, as an idle's is, also where the loop is what gets it on (a work spot
         /// with no getting-on clip); with no such file, or one that does not load, it is the
@@ -1814,14 +1859,18 @@ mod tests {
                 .run_system_once(move |mut cache: ResMut<ActorParts>, mut models: ModelCtx| {
                     let mut ctx = ActorCtx { cache: &mut cache, models: &mut models };
                     let who = Who { reference: ACTOR.0, base: 0x404, female: false };
-                    let mut paths = |own: &[&str]| {
+                    let mut chosen = |own: &[&str], fits: bool| {
                         let own: Vec<String> = own.iter().map(|f| f.to_string()).collect();
-                        let plan = f.plan(&world, Some(&sim), &mut ctx, SPOT.0, [0.0; 3], who, &own, &|_, _| None).expect("a plan");
+                        let own = Own { files: &own, fits: &move |_, _| fits };
+                        let plan = f.plan(&world, Some(&sim), &mut ctx, SPOT.0, [0.0; 3], who, own, &|_, _| None).expect("a plan");
                         assert!(plan.get_on.is_some() && plan.stay.is_some());
                         assert_eq!(plan.idles.stay, Some(0x502));
                         (plan.get_on_path.unwrap(), plan.stay_path.unwrap())
                     };
                     let both = |path: &str| (path.to_string(), path.to_string());
+                    // One that does not fit the skeleton does not cost it the seat.
+                    assert_eq!(chosen(&["AnimGroupOverride\\One\\_male\\SpotLoop.kf"], false), both(NAMED));
+                    let mut paths = |own: &[&str]| chosen(own, true);
                     assert_eq!(paths(&[]), both(NAMED));
                     assert_eq!(paths(&["AnimGroupOverride\\One\\_male\\SpotLoop.kf"]), both(OWN));
                     // For another clip, and one that is not there.

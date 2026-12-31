@@ -175,8 +175,9 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
     crowd took 7 to 8 ms of it, measured on the Strip with 209 animation pack files].
   - An actor that starts an idle or takes a seat before its first turn is evaluated then
     (`nvforever`, `anim_paths::evaluate_first`): the clip is picked once and played to its
-    end, so a turn a few frames later would come too late for it. Once for each actor, and
-    not for one that starts nothing [design].
+    end, so a turn a few frames later would come too late for it. Once for each actor, only
+    for one that is drawn, and with the played world in the game, which entries by weapon
+    and by condition read [design].
   - Prior recorded [decision: the original checks a condition when the animation starts,
     or continually with `pollCondition` (hypothesis); a quarter second covers both closely
     enough, so `pollCondition` is read but changes nothing.]

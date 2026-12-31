@@ -1736,7 +1736,6 @@ pub fn drive(
                 None => c.retry = RETRY_SECONDS.max(collection.timer),
                 // Its clip is read while the actor waits to play it.
                 Some((idle, _)) => {
-                    crate::anim_paths::evaluate_first(game, FormId(actor));
                     clip_ready(&mut ActorCtx { cache: &mut parts, models: &mut models }, game, FormId(actor), None, idle);
                 }
             }
@@ -2122,7 +2121,7 @@ pub fn drive(
                 failed(st, "the actor is not drawn");
                 continue;
             }
-            crate::anim_paths::evaluate_first(game, actor);
+            with_world(game, &mut |game| crate::anim_paths::evaluate_first(game, actor));
             // Its clip read on a worker thread rather than in this frame (#1429).
             let ready = clip_ready(&mut ctx, game, actor, pov, idle);
             let waited = since.map_or(std::time::Duration::ZERO, |t| t.elapsed());
