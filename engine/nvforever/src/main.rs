@@ -44,6 +44,7 @@ use nvf_platform::android_render_diagnostics;
 use nvf_platform::android_render_admission;
 mod mobile_performance;
 use nvf_platform::quality_governor;
+mod blended_order;
 mod gpu_choice;
 mod gpu_occlusion;
 mod texture_size;
@@ -2132,6 +2133,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Bevy's GPU occlusion culling: the Graphics row Occlusion culling, read at the start
     // (the test aid NVF_OCCLUSION_CULLING overrides it).
     .add_plugins(gpu_occlusion::GpuOcclusionPlugin { read_ini: play_settings || benchmark_reads_ini })
+    // Equal blended meshes in their order too (the test aid NVF_BLENDED_ORDER, off by default).
+    .add_plugins(blended_order::BlendedOrderPlugin)
     // The driver's pipeline cache kept on disk (pipeline_disk_cache.rs).
     .add_plugins(pipeline_disk_cache::PipelineDiskCachePlugin)
     // Lights clustered on the CPU, Bevy's own fallback: its GPU clustering made about six

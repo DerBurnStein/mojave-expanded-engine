@@ -2436,6 +2436,27 @@ Since #3043 each call and each stage also adds up its time (two clock reads a ca
 uncontended lock a stage), and the render thread's stages are marked too (`RENDER_PART`: before,
 in and after `render_system`), for a long frame's parts (nvforever `frame_parts.rs`).
 
+Instance draws (bevy#21739, open upstream; marked `NVForever instance draws`), off unless the
+render world has the resource `NvfSortedInstanceDraws`: in
+`src/batching/gpu_preprocessing.rs` `batch_and_prepare_sorted_render_phase` every instance of
+a sorted phase (Transparent3d, Transmissive3d) that is drawn indirectly begins an indirect
+draw of its own. Upstream lets neighbours with the same mesh and material share one, and
+bevy_pbr's `mesh_preprocess.wesl` gives out the places in it with `atomicAdd`, in the order its
+threads arrive: equal blended meshes are blended in an order that changes from frame to frame
+[observed: Vulkan, 240 equal glass models in one view with the camera at rest: 20 of
+35 pairs of frames differed, by up to 2.33 % of the pixels; in the same places with several
+models in turn, 180 of them blended, 1 of 35, by 8 pixels].
+
+- The idea is that of bevy#25956 (open upstream). The draws stay in one batch set, so in one
+  `multi_draw_indexed_indirect` call; each costs its 20 bytes of metadata and 20 bytes of draw
+  parameters. Binned phases, the shaders and direct drawing (where the CPU gives the places)
+  are as upstream.
+- Not done instead: a fixed place in the shared draw. The culling in the shader leaves gaps,
+  so it would need empty instances or a prefix sum after it, in the shader the binned phases
+  run too, and the second occlusion phase puts its instances behind the first one's.
+- nvforever `blended_order.rs` inserts the resource for `NVF_BLENDED_ORDER=1` and tests the
+  batching and the order without a GPU.
+
 ## bevy_shader 0.20.1 (MIT OR Apache-2.0, Bevy contributors)
 
 The shader cache, for composed shaders kept between runs (perf/pipeline-cache, 2026-11-19).
