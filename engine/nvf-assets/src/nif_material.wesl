@@ -1217,8 +1217,10 @@ fn nif_fragment(
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_duv_dx = dpdx(in.uv);
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_duv_dy = dpdy(in.uv);
     @if((NVF_SKIN_SSS || NVF_OUTFIT) && VERTEX_UVS_A && !PREPASS_PIPELINE) let detail_uv_fw = length(fwidth(in.uv));
-    // The shared fine picture's footprint (surface_detail.wesl), before any discard too.
-    @if(NVF_SURFACE_DETAIL && VERTEX_UVS_A && !PREPASS_PIPELINE) let surface_footprint = DetailFootprint(dpdx(in.uv), dpdy(in.uv), dpdx(camera_p), dpdy(camera_p));
+    // The shared fine picture's footprint (surface_detail.wesl), before any discard too. The
+    // mesh terrain blend has taken the position's derivatives already.
+    @if(NVF_SURFACE_DETAIL && MESH_TERRAIN_BLEND && VERTEX_UVS_A && !PREPASS_PIPELINE) let surface_footprint = DetailFootprint(dpdx(in.uv), dpdy(in.uv), terrain_wdx, terrain_wdy);
+    @if(NVF_SURFACE_DETAIL && !MESH_TERRAIN_BLEND && VERTEX_UVS_A && !PREPASS_PIPELINE) let surface_footprint = DetailFootprint(dpdx(in.uv), dpdy(in.uv), dpdx(camera_p), dpdy(camera_p));
     // A surface laid by place (surface_place.wesl): its kind, 0 for an instance that keeps the
     // shape's own coordinates, and its footprint, before any discard too.
     @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE) let by_place = place_kind(in.instance_index);
