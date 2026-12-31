@@ -60,6 +60,12 @@ impl OffsetKey {
                 texel[6..].copy_from_slice(&half::f16::from_f32(note).to_le_bytes());
             }
         }
+        let neck = nvf_assets::face_tone::enabled().then(|| nvf_assets::face_tone::neck(&planes, egt.rows, egt.columns)).flatten();
+        if let (Some(neck), Some(data)) = (neck, image.data.as_mut()) {
+            for (texel, note) in data.chunks_exact_mut(8).skip(egt.columns).zip(neck) {
+                texel[6..].copy_from_slice(&half::f16::from_f32(note).to_le_bytes());
+            }
+        }
         Ok(image)
     }
 

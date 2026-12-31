@@ -93,6 +93,7 @@ import bevy_pbr::{
 @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE && NVF_SURFACE_DETAIL) import nvf_assets::surface_detail::{DetailSurface, detail_surface_by_place};
 @if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::skin_relief::skin_relief;
 @if(FACEGEN_TINT && NVF_FACE_TINT) import nvf_assets::face_tint::{face_tint, face_tint_skin};
+@if(FACEGEN_TINT && NVF_FACE_TONE && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::face_tone::{face_tone_texel, face_tone_oil, face_tone_shine};
 @if(FACEGEN_TINT && (NVF_FACE_TINT || NVF_EYE_LOOK)) import nvf_assets::nif_surface_bindings::facegen_note;
 @if(NVF_EYE_LOOK && NVF_EYE && !PREPASS_PIPELINE) import nvf_assets::eye_look::{eye_look_coat, eye_look_color, eye_look_iris, eye_look_normal, eye_look_picture, eye_look_shade, eye_look_shift, eye_look_tone};
 @if(NVF_EYE_LOOK && NVF_SKIN_SSS && FACEGEN_TINT && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::eye_look::eye_look_lid;
@@ -1404,6 +1405,7 @@ fn nif_fragment(
             let skin_mask = normal_map_texel(in.instance_index, skin_mask_uv).a;
             skin_oil = select(SKIN_OIL_UNMASKED, smoothstep(0.03, 0.20, skin_mask), (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_SPECULAR_TEXTURE_BIT) != 0u);
         }
+        @if(FACEGEN_TINT && NVF_FACE_TONE && VERTEX_UVS_A) if surface.terrain.w <= 0.5 { skin_oil = face_tone_oil(skin_oil); }
         // NVF_SKIN_THROUGH: how thick the flesh is here, baked where it is thin as its share of
         // the reach less 1 (skin_curvature.rs `with_thickness`); 1 is solid.
         @if(NVF_SKIN_THROUGH && !SHADE_LIGHT) nvf_skin_deep = 1.0;
@@ -1737,9 +1739,11 @@ fn nif_fragment(
         var factor = standard.base_color.rgb;
         @if(FACEGEN_TINT && VERTEX_UVS_A && VERTEX_COLORS) factor *= vin.color.rgb;
         @if(!NVF_FACE_TINT) let tinted = facegen_tint(texel, facegen_offset_at(in.instance_index, uv));
-        @if(NVF_FACE_TINT) let tinted = facegen_tint_by_skin(in.instance_index, uv, texel, facegen_offset_at(in.instance_index, uv));
+        @if(NVF_FACE_TINT && !(NVF_FACE_TONE && !PREPASS_PIPELINE)) let tinted = facegen_tint_by_skin(in.instance_index, uv, texel, facegen_offset_at(in.instance_index, uv));
+        @if(NVF_FACE_TONE && !PREPASS_PIPELINE) let tinted = face_tone_texel(in.instance_index, uv, texel, facegen_offset_at(in.instance_index, uv));
         pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb + factor * (tinted - texel), pbr_input.material.base_color.a);
     }
+    @if(FACEGEN_TINT && NVF_FACE_TONE && NVF_SKIN_SSS && VERTEX_UVS_A && !PREPASS_PIPELINE) pbr_input.material.reflectance *= sqrt(face_tone_shine(pbr_input.material.base_color.rgb));
     @if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * skin_relief_tint, pbr_input.material.base_color.a);
     // The lower lid's edge on a person's face, its colour and its shine (F0 goes with the square of
     // the reflectance).

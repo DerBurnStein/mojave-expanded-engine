@@ -1185,6 +1185,23 @@ A person as light as the picture keeps the plain sum but for the limit on bright
 the hair. Bodies, hands and ghouls keep it altogether. The offset image carries what the shader needs of the person in the
 alpha of its first seven texels (`face_tint.rs`, `notes`).
 
+### 4.8 The face in the tone of its body (an NVForever design feature, off)
+
+The head's offset at the neck is the body's one colour within 3 stored steps [observed on eleven
+people], but over the face it is another: Joe Cobb's face is 1.3 times as light as his body, and the
+darkest bodies come out black, with a brown face above them [observed]. With `NVF_FACE_TONE=1` beside
+`NVF_FACE_TINT=1` (read at the start; `face_tone.wesl`, nvf-assets) [design]:
+
+- a face takes the sum at its neck as its tone where that is less than 0.45 times as light as the
+  picture's skin; from 0.8 on it keeps its own, as the game has it, with a soft change between;
+- its steps go by the light of that tone (as a power of 0.75 / 2.2) and no longer keep 0.85;
+- a body, a hand or a neck whose skin would be darker than the brown (64, 42, 29) goes over to that
+  brown and keeps the steps of its picture. The skin there is the picture at a 16th of its size;
+- a face has half the oil its picture says, at most 0.3, and the darkest skins 0.75 of their
+  reflectance: under a bright sky what a dark skin sends back is mostly reflection, which is grey.
+
+The offset over the neck lies in the alpha of the offset image's second row.
+
 ## 5. CLI contract
 
 - `fnvtool actor facegen-maps <Data> <plugins…> --schema <dir> [--body] [--stride n]

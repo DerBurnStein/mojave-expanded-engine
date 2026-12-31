@@ -41,6 +41,7 @@ pub mod skin_curvature;
 pub mod skin_relief;
 pub mod eye_look;
 pub mod face_tint;
+pub mod face_tone;
 pub mod skin_thickness;
 pub mod tangents;
 pub mod terrain_macro;

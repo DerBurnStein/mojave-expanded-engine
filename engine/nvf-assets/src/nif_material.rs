@@ -1779,6 +1779,9 @@ impl MaterialExtension for NifSurface {
                 if crate::face_tint::enabled() {
                     fragment.shader_defs.push(crate::face_tint::FACE_TINT_DEF.into());
                 }
+                if crate::face_tone::enabled() {
+                    fragment.shader_defs.push(crate::face_tone::FACE_TONE_DEF.into());
+                }
             }
         }
         if key.bind_group_data.add_linear && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
@@ -2432,6 +2435,8 @@ impl Plugin for NifMaterialPlugin {
         load_internal_asset!(app, crate::skin_relief::RELIEF_SHADER, "skin_relief.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/skin_relief.wesl"));
         // The tint of faces by the tone of the skin, imported by nif_material.wesl only with NVF_FACE_TINT.
         load_internal_asset!(app, crate::face_tint::FACE_TINT_SHADER, "face_tint.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/face_tint.wesl"));
+        // The tone of a face by its body, imported by nif_material.wesl only with NVF_FACE_TONE.
+        load_internal_asset!(app, crate::face_tone::FACE_TONE_SHADER, "face_tone.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/face_tone.wesl"));
         // The eyes of people, imported by nif_material.wesl only with NVF_EYE_LOOK.
         load_internal_asset!(app, crate::eye_look::EYE_LOOK_SHADER, "eye_look.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/eye_look.wesl"));
         // The grain of clothes, imported by nif_material.wesl only with NVF_OUTFIT_GRAIN.

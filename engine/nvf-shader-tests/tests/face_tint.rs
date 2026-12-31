@@ -9,7 +9,7 @@ use support::{Compiled, Compiler};
 const NIF: &str = "nvf_assets/nif_material.wesl";
 const DEF: &str = "NVF_FACE_TINT";
 
-fn has(compiled: &Compiled, needle: &str) -> bool {
+pub(crate) fn has(compiled: &Compiled, needle: &str) -> bool {
     compiled.module.functions.iter().any(|(_, f)| f.name.as_deref().is_some_and(|n| n.contains(needle)))
 }
 
@@ -54,29 +54,29 @@ fn the_mirror_is_of_this_text() {
 
 const MIRRORED: u64 = 0xa40d_5569_96ba_1d48;
 
-fn number(name: &str) -> f32 {
+pub(crate) fn number(name: &str) -> f32 {
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let start = format!("const {name}: f32 = ");
     let line = TEXT.get_or_init(wesl).lines().find_map(|l| l.strip_prefix(&start)).unwrap_or_else(|| panic!("{name}"));
     line.trim_end_matches(';').parse().unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
-fn share(v: f32) -> f32 {
+pub(crate) fn share(v: f32) -> f32 {
     let (from, to) = (number("FACE_TINT_NECK_FROM"), number("FACE_TINT_NECK_TO"));
     let t = ((v - from) / (to - from)).clamp(0.0, 1.0);
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
-fn mix(a: f32, b: f32, t: f32) -> f32 {
+pub(crate) fn mix(a: f32, b: f32, t: f32) -> f32 {
     a * (1.0 - t) + b * t
 }
 
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub(crate) fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 /// `face_tint_light`, with bevy_render's `srgb_to_linear`.
-fn light(stored: [f32; 3]) -> f32 {
+pub(crate) fn light(stored: [f32; 3]) -> f32 {
     let linear = stored.map(|c| {
         let c = c.clamp(0.0, 255.0) / 255.0;
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
@@ -89,7 +89,7 @@ fn darkest() -> [f32; 3] {
 }
 
 /// `face_tint_tone`: the skin and how far it went over to the darkest one.
-fn person(skin: [f32; 3], mean: [f32; 3]) -> ([f32; 3], f32) {
+pub(crate) fn person(skin: [f32; 3], mean: [f32; 3]) -> ([f32; 3], f32) {
     let sum: [f32; 3] = std::array::from_fn(|k| (skin[k] + mean[k]).max(0.0));
     let over = (1.0 - light(sum) / light(darkest())).clamp(0.0, 1.0).sqrt();
     (std::array::from_fn(|k| mix(sum[k], darkest()[k], over)), over)
