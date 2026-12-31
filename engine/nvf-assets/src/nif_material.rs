@@ -692,6 +692,19 @@ fn eye_glint_def(on: bool, scattering: &[&str]) -> &'static [&'static str] {
     }
 }
 
+/// The def of the eyes drawn as eyes (`on`: the run's [`crate::eye_look::enabled`]), only beside
+/// the scattering's own def in `scattering` ([`scattering_def`]): on an eye whose mesh has the round
+/// iris's coordinates (`round`: a second set of texture coordinates, `eye_look::bake`), and on a
+/// face, whose FaceGen offset image notes that it is a person's.
+fn eye_look_def(on: bool, scattering: &[&str], key: &NifSurfaceKey, round: bool) -> &'static [&'static str] {
+    let (eye, face) = (scattering.contains(&"NVF_EYE") && round, scattering.contains(&"NVF_SKIN_SSS") && key.facegen);
+    if on && (eye || face) {
+        &[crate::eye_look::EYE_LOOK_DEF]
+    } else {
+        &[]
+    }
+}
+
 /// The def of the skin's fine relief (`on`: the run's [`crate::skin_relief::enabled`]), only
 /// beside the skin's own def in `scattering` ([`scattering_def`]).
 fn skin_relief_def(on: bool, scattering: &[&str]) -> &'static [&'static str] {
@@ -1847,7 +1860,9 @@ impl MaterialExtension for NifSurface {
             descriptor.multisample.count,
             &key.bind_group_data,
         );
-        let glint_def = eye_glint_def(crate::authored::eye_glint(), sss_def);
+        let look_def = eye_look_def(crate::eye_look::enabled(), sss_def, &key.bind_group_data, descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("VERTEX_UVS_B")));
+        // The look has a catchlight of its own size, with or without the catchlight's own switch.
+        let glint_def = eye_glint_def(crate::authored::eye_glint() || !look_def.is_empty(), sss_def);
         let relief_def = skin_relief_def(crate::skin_relief::enabled(), sss_def);
         let folds_def = skin_folds_def(crate::skin_relief::folds(), sss_def);
         let through_def = skin_through_def(crate::skin_relief::through(), sss_def);
@@ -1877,7 +1892,7 @@ impl MaterialExtension for NifSurface {
         let view_defs = crate::authored::view().shader_defs();
         if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(glint_def).chain(relief_def).chain(folds_def).chain(through_def).chain(women_def).chain(outfit_def).chain(grain_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
+                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(look_def).chain(glint_def).chain(relief_def).chain(folds_def).chain(through_def).chain(women_def).chain(outfit_def).chain(grain_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
             }
         }
         if skin_split_applies(crate::authored::screen_sss_enabled(), descriptor, key.mesh_key, &key.bind_group_data, view_defs.is_empty()) {
@@ -2397,6 +2412,8 @@ impl Plugin for NifMaterialPlugin {
         load_internal_asset!(app, crate::skin_relief::RELIEF_SHADER, "skin_relief.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/skin_relief.wesl"));
         // The tint of faces by the tone of the skin, imported by nif_material.wesl only with NVF_FACE_TINT.
         load_internal_asset!(app, crate::face_tint::FACE_TINT_SHADER, "face_tint.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/face_tint.wesl"));
+        // The eyes of people, imported by nif_material.wesl only with NVF_EYE_LOOK.
+        load_internal_asset!(app, crate::eye_look::EYE_LOOK_SHADER, "eye_look.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/eye_look.wesl"));
         // The grain of clothes, imported by nif_material.wesl only with NVF_OUTFIT_GRAIN.
         load_internal_asset!(app, crate::outfit_grain::GRAIN_SHADER, "outfit_grain.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/outfit_grain.wesl"));
         // Every 3D camera gets the view transmission texture, as each one had before Bevy
@@ -2912,6 +2929,29 @@ mod tests {
         assert_eq!(eye_glint_def(false, &["NVF_EYE"]), [""; 0]);
         for other in [&["NVF_SKIN_SSS"][..], &["NVF_HAIR"][..], &[][..]] {
             assert_eq!(eye_glint_def(true, other), [""; 0], "{other:?}");
+        }
+    }
+
+    /// The eyes' look goes on an eye that has the coordinates of its round iris, and on a face with
+    /// an offset image, only where they scatter; on no other skin, and on no robot's or ghoul's eye.
+    #[test]
+    fn the_eyes_look_goes_on_peoples_eyes_and_faces() {
+        let shape = |f: fn(&mut NifSurfaceKey)| {
+            let mut k = NifSurfaceKey::with_hdr(&NifSurface::default(), false);
+            f(&mut k);
+            k
+        };
+        let (eye, face, body) = (shape(|k| k.eye = true), shape(|k| (k.skin, k.facegen) = (true, true)), shape(|k| k.skin = true));
+        assert_eq!(eye_look_def(true, &["NVF_EYE"], &eye, true), ["NVF_EYE_LOOK"]);
+        assert_eq!(eye_look_def(true, &["NVF_EYE"], &eye, false), [""; 0], "an eye without a round iris");
+        assert_eq!(eye_look_def(true, &["NVF_EYE"], &shape(|k| (k.eye, k.facegen) = (true, true)), false), [""; 0], "nor with an offset");
+        for round in [false, true] {
+            assert_eq!(eye_look_def(true, &["NVF_SKIN_SSS"], &face, round), ["NVF_EYE_LOOK"]);
+            assert_eq!(eye_look_def(true, &["NVF_SKIN_SSS"], &body, round), [""; 0], "skin without an offset");
+            for key in [&eye, &face, &body] {
+                assert_eq!(eye_look_def(false, scattering_def(true, true, false, 1, key), key, round), [""; 0], "off");
+                assert_eq!(eye_look_def(true, &[], key, round), [""; 0], "no scattering");
+            }
         }
     }
 

@@ -1123,7 +1123,7 @@ fn facegen_texel(instance_index: u32, p: vec2<i32>) -> vec3<f32> {
 }
 
 // Value `i` of what the FaceGen offset image notes of its person (face_tint.rs `notes`).
-@if(NVF_FACE_TINT) fn facegen_note(instance_index: u32, i: i32) -> f32 {
+@if(NVF_FACE_TINT || NVF_EYE_LOOK) fn facegen_note(instance_index: u32, i: i32) -> f32 {
     @if(BINDLESS) return textureLoad(bindless_textures_2d[nif_indices[material_slot(instance_index)].facegen_offset], vec2(i, 0), 0).a;
     @if(!BINDLESS && !NIF_SURFACE_BLEND) return textureLoad(facegen_offset, vec2(i, 0), 0).a;
     @if(!BINDLESS && NIF_SURFACE_BLEND) return 0.0;

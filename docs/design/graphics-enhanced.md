@@ -6823,6 +6823,22 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   fades into its pixels instead of flickering [checked: nvf-shader-tests `eye_glint.rs`].
   It costs one more read of the sky's cube and of the volume in the pixels of the spot
   alone. Under the display-value sum there is none.
+- **The eyes of people** (`NVF_EYE_LOOK=1`, read at the start; off by default, its look is not
+  settled) [design]: the eye pictures are painted for a face without light of its own, black in
+  their upper half and with a pupil hardly darker than a brown iris, and the surface under the
+  cornea has a reflectance of its own, so an eye mirrors twice and looks like grey glass. With it
+  (eye_look.wesl) the white comes from the picture's own white, the iris from the picture in its own
+  colour, light by a pupil and dark at the rim, with fibres; the lids shade both; the cornea alone
+  mirrors, and its highlight is no narrower than the normals of a pixel spread it, so it does not
+  flare up from picture to picture while a head turns; the catchlight is smaller and lies beside the
+  pupil. On the face the lower lid's edge, a ledge that looks up, loses about half its light: nothing
+  in the lighting knows of the brow and the lashes over it. A person's eye is shaped with the face,
+  so a round spot of the picture is up to about a quarter wider or higher than round on it
+  [observed]; the iris is measured on the eye instead, in a second set of texture coordinates made
+  when the person is (eye_look.rs `bake`), which is also the mark of an eye that takes the look.
+  Ghouls (known by their head model), robots and creatures have none, and keep the eyes above
+  [checked: nvf-shader-tests `eye_look.rs`, nvf-assets `eye_look`]. It costs seven reads of the eye's
+  picture in the pixels of the eyes alone.
 - **Fine relief of skin** (`NVF_SKIN_RELIEF=1`, read at the start; off by default, its look is
   not settled) [design]: the value noise the skin has for pores tilts its normal by about a
   hundredth of a degree on a face, which nobody sees [checked: nvf-shader-tests

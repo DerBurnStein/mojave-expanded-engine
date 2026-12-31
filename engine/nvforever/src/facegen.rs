@@ -32,7 +32,8 @@ pub struct OffsetKey {
     pub egt: String,
     fgts: Vec<u64>,
     /// The hair's record colour of a face that is tinted by its skin's tone
-    /// (`nvf_assets::face_tint`): the image notes it. `None` for the plain sum.
+    /// (`nvf_assets::face_tint`), or whose eyes have their look (`nvf_assets::eye_look`): the
+    /// image notes it. `None` for a head without either.
     hair: Option<[u8; 3]>,
 }
 
@@ -44,7 +45,7 @@ impl OffsetKey {
     /// The key of a head's offset, of a person with hair of colour `hair` (`None`: no colour of
     /// its own, taken as black).
     pub fn face(egt: String, fgts: &[f64], hair: Option<[u8; 3]>) -> OffsetKey {
-        let by_skin = nvf_assets::face_tint::enabled() && nvf_assets::face_tint::takes(&egt);
+        let by_skin = (nvf_assets::face_tint::enabled() || nvf_assets::eye_look::enabled()) && nvf_assets::face_tint::takes(&egt);
         OffsetKey { hair: by_skin.then(|| hair.unwrap_or_default()), ..OffsetKey::new(egt, fgts) }
     }
 
@@ -287,8 +288,9 @@ impl FaceGenCache {
     /// (`Appearance::shape_facegen`) where an `.egm` covers the shape's vertices. With an
     /// `.egm` beside the model: a one-shape part, or a shape with exactly the EGM's
     /// vertex count. Without one: a shape with an `.egm` of its own ([`shape_sibling`])
-    /// of exactly its vertex count.
-    pub fn morph(&mut self, ctx: &mut ActorCtx, part: &PreparedPart, model: &str, fg: &FaceGen) -> Vec<Option<Morphed>> {
+    /// of exactly its vertex count. `round_iris`: an eye model's meshes measure the iris on the
+    /// eye as shaped (`nvf_assets::eye_look`).
+    pub fn morph(&mut self, ctx: &mut ActorCtx, part: &PreparedPart, model: &str, fg: &FaceGen, round_iris: bool) -> Vec<Option<Morphed>> {
         let mut out = vec![None; part.shapes.len()];
         let whole = self.egm(&ctx.models.data, &sibling(model, "egm"));
         for (i, s) in part.shapes.iter().enumerate() {
@@ -311,6 +313,9 @@ impl FaceGenCache {
             let shaped = Arc::new(p.clone());
             if let Some(normals) = self.shape_normals(&s.cpu, &egm) {
                 normals.write(&shaped, &mut mesh);
+            }
+            if round_iris && nvf_assets::eye_look::is_eye(model) {
+                nvf_assets::eye_look::bake(&mut mesh);
             }
             out[i] = Some((ctx.models.meshes.add(mesh), shaped));
             self.morphed_shapes += 1;

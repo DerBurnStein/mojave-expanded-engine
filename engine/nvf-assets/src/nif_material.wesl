@@ -93,7 +93,9 @@ import bevy_pbr::{
 @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE && NVF_SURFACE_DETAIL) import nvf_assets::surface_detail::{DetailSurface, detail_surface_by_place};
 @if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::skin_relief::skin_relief;
 @if(FACEGEN_TINT && NVF_FACE_TINT) import nvf_assets::face_tint::{face_tint, face_tint_skin};
-@if(FACEGEN_TINT && NVF_FACE_TINT) import nvf_assets::nif_surface_bindings::facegen_note;
+@if(FACEGEN_TINT && (NVF_FACE_TINT || NVF_EYE_LOOK)) import nvf_assets::nif_surface_bindings::facegen_note;
+@if(NVF_EYE_LOOK && NVF_EYE && !PREPASS_PIPELINE) import nvf_assets::eye_look::{eye_look_coat, eye_look_color, eye_look_iris, eye_look_normal, eye_look_picture, eye_look_shade, eye_look_shift, eye_look_tone};
+@if(NVF_EYE_LOOK && NVF_SKIN_SSS && FACEGEN_TINT && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::eye_look::eye_look_lid;
 @if(NVF_OUTFIT && NVF_OUTFIT_GRAIN && NVF_PHYSICAL_PBR && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::outfit_grain::{outfit_grain, outfit_picture_size};
 
 @if(PREPASS_PIPELINE) import bevy_pbr::{
@@ -1219,7 +1221,13 @@ fn nif_fragment(
     // An eye's iris shift (eye_iris_shift), its derivatives likewise before any discard.
     @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) let eye_n = normalize(in.world_normal);
     @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) let eye_v = normalize(view.world_position - in.world_position.xyz);
-    @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) let eye_shift = eye_iris_shift(in.uv, dpdx(camera_p), dpdy(camera_p), dpdx(in.uv), dpdy(in.uv), select(-eye_n, eye_n, is_front), eye_v);
+    // NVF_EYE_LOOK: the place on the iris that is seen here, in the round iris's coordinates
+    // (eye_look.rs `bake`), and a pixel's width in them.
+    @if(NVF_EYE_LOOK && NVF_EYE && !PREPASS_PIPELINE) let eye_dat_dx = dpdx(in.uv_b);
+    @if(NVF_EYE_LOOK && NVF_EYE && !PREPASS_PIPELINE) let eye_dat_dy = dpdy(in.uv_b);
+    @if(NVF_EYE_LOOK && NVF_EYE && !PREPASS_PIPELINE) let eye_fine = max(length(eye_dat_dx), length(eye_dat_dy));
+    @if(NVF_EYE_LOOK && NVF_EYE && !PREPASS_PIPELINE) let eye_at = in.uv_b + eye_look_shift(in.uv_b, dpdx(camera_p), dpdy(camera_p), eye_dat_dx, eye_dat_dy, select(-eye_n, eye_n, is_front), eye_v);
+    @if(NVF_EYE && !NVF_EYE_LOOK && VERTEX_UVS_A && !PREPASS_PIPELINE) let eye_shift = eye_iris_shift(in.uv, dpdx(camera_p), dpdy(camera_p), dpdx(in.uv), dpdy(in.uv), select(-eye_n, eye_n, is_front), eye_v);
     // A hair-shader shape's strand direction (hair_strand): its texture coordinates and
     // their change, and the position's, across a view pixel, before any discard.
     @if(NVF_HAIR && VERTEX_UVS_A && !PREPASS_PIPELINE) let hair_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
@@ -1266,7 +1274,8 @@ fn nif_fragment(
     // values", #2435). Made linear at the vertices, the blend kept a colour falling to
     // black bright almost to the black edge: a glow card's soft wash became a board.
     var vin = in;
-    @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) vin.uv = in.uv + eye_shift;
+    @if(NVF_EYE && !NVF_EYE_LOOK && VERTEX_UVS_A && !PREPASS_PIPELINE) vin.uv = in.uv + eye_shift;
+    @if(NVF_EYE_LOOK && NVF_EYE && !PREPASS_PIPELINE) vin.uv = eye_look_picture(eye_at, in.uv);
     // An additive shape's (z 2) by the power add_display takes back, so the stored value is
     // what the display-value sum adds: the sRGB curve's straight foot near black came back as
     // several grey levels, and a glow card ended in a step at its black outline (#9699).
@@ -1713,6 +1722,13 @@ fn nif_fragment(
         pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb + factor * (tinted - texel), pbr_input.material.base_color.a);
     }
     @if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * skin_relief_tint, pbr_input.material.base_color.a);
+    // The lower lid's edge on a person's face, its colour and its shine (F0 goes with the square of
+    // the reflectance).
+    @if(NVF_EYE_LOOK && NVF_SKIN_SSS && FACEGEN_TINT && VERTEX_UVS_A && !PREPASS_PIPELINE) if facegen_note(in.instance_index, 6) != 0.0 {
+        let lid_edge = eye_look_lid(in.uv, normalize(in.world_normal).y);
+        pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * lid_edge, pbr_input.material.base_color.a);
+        pbr_input.material.reflectance *= sqrt(lid_edge.g);
+    }
     // Procedural dermal vascularity & chromophore variation on body skin (breaking up flat
     // neck/torso/limb peaches without altering calibrated head textures).
     @if(NVF_SKIN_SSS && VERTEX_UVS_A && !PREPASS_PIPELINE) {
@@ -1967,14 +1983,14 @@ fn nif_fragment(
     @if(NVF_EYE && !PREPASS_PIPELINE) pbr_input.specular_occlusion = pbr_input.specular_occlusion * eye_sky_share(in.instance_index, normalize(in.world_normal), normalize(view.world_position - in.world_position.xyz));
     @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) let eye_socket = eye_socket_occlusion(in.uv);
     @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) pbr_input.specular_occlusion = pbr_input.specular_occlusion * eye_socket;
-    @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) {
+    @if(NVF_EYE && !NVF_EYE_LOOK && VERTEX_UVS_A && !PREPASS_PIPELINE) {
         let eye_wn = normalize(in.world_normal);
         pbr_input.N = eye_iris_normal(in.instance_index, vin.uv, eye_wn);
         let eye_r = distance(vin.uv, EYE_IRIS_CENTRE) / EYE_IRIS_RADIUS;
         let eye_iris_mask = 1.0 - smoothstep(0.85, 1.05, eye_r);
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.85, eye_iris_mask);
     }
-    @if(NVF_EYE && STANDARD_MATERIAL_CLEARCOAT && VERTEX_UVS_A && !PREPASS_PIPELINE) {
+    @if(NVF_EYE && !NVF_EYE_LOOK && STANDARD_MATERIAL_CLEARCOAT && VERTEX_UVS_A && !PREPASS_PIPELINE) {
         let eye_cc_r = distance(vin.uv, EYE_IRIS_CENTRE) / EYE_IRIS_RADIUS;
         let eye_sclera_t = smoothstep(0.95, 1.35, eye_cc_r);
         pbr_input.material.clearcoat = mix(0.65, 0.28, eye_sclera_t);
@@ -1982,7 +1998,23 @@ fn nif_fragment(
     }
     // The socket's shade warms toward the lids' and the tear duct's rose (red least
     // darkened, blue most) [hypothesis: skin research notes 2026-11-26 §1.6].
-    @if(NVF_EYE && VERTEX_UVS_A && !PREPASS_PIPELINE) pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * eye_limbus(vin.uv) * pow(vec3(eye_socket), vec3(0.65, 0.92, 1.10)), pbr_input.material.base_color.a);
+    @if(NVF_EYE && !NVF_EYE_LOOK && VERTEX_UVS_A && !PREPASS_PIPELINE) pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * eye_limbus(vin.uv) * pow(vec3(eye_socket), vec3(0.65, 0.92, 1.10)), pbr_input.material.base_color.a);
+    // NVF_EYE_LOOK (eye_look.wesl): the eye's colour from the picture's tones, shaded by its lids;
+    // the cornea alone mirrors, so the surface under it has no reflectance.
+    @if(NVF_EYE_LOOK && NVF_EYE && !PREPASS_PIPELINE) {
+        let look_shade = eye_look_shade(in.uv);
+        let look_iris = eye_look_iris(eye_at, eye_fine);
+        let look_gaze = normalize((get_world_from_local(in.instance_index) * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+        pbr_input.N = eye_look_normal(normalize(in.world_normal), look_gaze, look_iris);
+        pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 0.85, look_iris);
+        pbr_input.material.reflectance = vec3(0.0);
+        let look_pixel = 2.0 * distance(view.world_position, in.world_position.xyz) / (view.clip_from_view[1][1] * view.main_pass_viewport.w);
+        let look_coat = eye_look_coat(length(eye_at), look_pixel);
+        pbr_input.material.clearcoat = look_coat.x * look_shade.g;
+        pbr_input.material.clearcoat_perceptual_roughness = look_coat.y;
+        let look_color = eye_look_color(pbr_input.material.base_color.rgb, eye_look_tone(in.instance_index, 0u), eye_look_tone(in.instance_index, 1u), eye_at, in.uv, eye_fine);
+        pbr_input.material.base_color = vec4(look_color * look_shade, pbr_input.material.base_color.a);
+    }
     @if(NVF_EYE && !PREPASS_PIPELINE) pbr_input.diffuse_occlusion = pbr_input.diffuse_occlusion * EYE_SKY_DIFFUSE;
     // A hair-shader shape: the strand tangent for the strand BSDF (nvforever sss.wesl
     // NVF_HAIR), in anisotropy_T, which Bevy reads only under its anisotropy, not set here.

@@ -1121,12 +1121,26 @@ fn nvf_outfit_sheen_sky(NdotV: f32, diffuse_color: vec3<f32>, sheen_strength: f3
 // is on the upper half of the iris of a person who looks at the viewer; it stays with the viewer
 // and not with the gaze, as a mirror image on a ball does. Its colour and strength are the
 // light's own, so an eye in the dark has none.
+// NVF_EYE_LOOK (nvf-assets eye_look.wesl), whose pupil can be seen: a smaller one farther out, so
+// that it does not lie on the pupil. Its clear coat is weaker (0.41), so the share is larger.
+@if(!NVF_EYE_LOOK)
 const NVF_GLINT_UP: f32 = 0.40;
+@if(NVF_EYE_LOOK)
+const NVF_GLINT_UP: f32 = 0.60;
+@if(!NVF_EYE_LOOK)
 const NVF_GLINT_SIDE: f32 = 0.26;
+@if(NVF_EYE_LOOK)
+const NVF_GLINT_SIDE: f32 = 0.40;
+@if(!NVF_EYE_LOOK)
 const NVF_GLINT_HALF: vec2<f32> = vec2(0.14, 0.19);
+@if(NVF_EYE_LOOK)
+const NVF_GLINT_HALF: vec2<f32> = vec2(0.10, 0.10);
 // The width over which its edge fades, in the same tangents: the opening is no sharp slide.
 const NVF_GLINT_SOFT: f32 = 0.14;
+@if(!NVF_EYE_LOOK)
 const NVF_GLINT_SHARE: f32 = 0.22;
+@if(NVF_EYE_LOOK)
+const NVF_GLINT_SHARE: f32 = 0.25;
 // A cornea's reflectance seen straight on [hypothesis: IOR 1.376, the common textbook figure].
 const NVF_GLINT_F0: f32 = 0.025;
 // The eyeball's radius, game units: 12 mm [hypothesis: the common textbook figure; 14.3 mm per
