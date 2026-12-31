@@ -82,13 +82,17 @@ import bevy_pbr::{
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_sampling::{TerrainFootprint, TerrainTaps, terrain_sample_diffuse, terrain_sample_normal, terrain_world_normal};
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint, terrain_taps, terrain_pbr_begin, terrain_pbr_occlusion, terrain_base_diffuse, terrain_base_normal, terrain_base_textured, terrain_flip_y, terrain_back_face};
 @if(TERRAIN_ANTI_TILING && BINDLESS) import nvf_assets::terrain_pbr::{terrain_bindless_diffuse, terrain_bindless_normal};
+// Surface detail: the fine pictures shared by kind of surface (nvf_assets surface_detail.rs).
+@if(NVF_GROUND_DETAIL) import nvf_assets::surface_detail::{detail_fade, detail_ground};
+@if(NVF_GROUND_DETAIL && !TERRAIN_HEIGHT_BLEND && !TERRAIN_PARALLAX) import nvforever::terrain_weights::terrain_ordered_shares;
 // NVForever surface buffer, the general writer's encoding (#8634).
 @if(NVF_SURFACE_BUFFER) import nvf_assets::surface_buffer::{nvf_surface_0, nvf_surface_1, MARK_NONE, KIND_SOLID};
 
 struct TerrainLayers {
     // x: how many layers the material holds (0 to 6); y: bit i set when layer i has a
     // normal map (without one its normal is the surface's own), bit 8 + i when layer i
-    // has a height map, and bit 14 when the base has one; z: 1 with the burn map;
+    // has a height map, and bit 14 when the base has one; z: bit 0 with the burn map, and from bit 4 the kind of
+    // fine picture (four bits each, 0 none) of the base and of layers 0 to 5;
     // w: feature bits, bit 0 height blending, bit 1 anti-tiling, bit 2 parallax (the
     // pipeline's TERRAIN_HEIGHT_BLEND, TERRAIN_ANTI_TILING and TERRAIN_PARALLAX decide; this
     // records the material's state).
@@ -859,6 +863,9 @@ fn fragment(
             height_dy = dpdy(height_uv);
         }
     }
+    // The fine pictures' footprint, likewise before anything can discard.
+    @if(NVF_GROUND_DETAIL) let detail_dx = dpdx(in.from_eye.xz);
+    @if(NVF_GROUND_DETAIL) let detail_dy = dpdy(in.from_eye.xz);
     @if(VISIBILITY_RANGE_DITHER) visibility_range_dither(in.position, in.visibility_range_dither);
     // The layers' opacities, taken out of the attributes that carried them, which then
     // hold what the standard material expects: an opaque vertex colour and a tangent of
@@ -971,6 +978,8 @@ fn fragment(
     // with no shift is shaded the same [design, #3322 review].
     @if(TERRAIN_PARALLAX && !TERRAIN_ANTI_TILING) pbr_input = terrain_pbr_occlusion(pbr_input, parallax_n_pre);
     let counts = layer_counts(in.instance_index);
+    // How much of the base and of each layer is seen here, for the fine pictures.
+    @if(NVF_GROUND_DETAIL) var seen = array<f32, 7>(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     @if(VERTEX_UVS_A) {
         let standard = standard_material(in.instance_index);
         let uv = (standard.uv_transform * vec3(in.uv, 1.0)).xy;
@@ -1017,6 +1026,7 @@ fn fragment(
             }
             pbr_input.material.base_color = vec4(colour, 1.0);
             pbr_input.N = normalize(normal);
+            @if(NVF_GROUND_DETAIL) seen = terrain_ordered_shares(opacity, min(counts.x, 6u));
         }
         @if(TERRAIN_HEIGHT_BLEND && !TERRAIN_ANTI_TILING) {
             let n = min(counts.x, 6u);
@@ -1025,6 +1035,7 @@ fn fragment(
                 // `parallax_w` at the plain UV above: skip redundant base/layer/reference
                 // fetches and only sample diffuse + normal for layers with non-zero weight.
                 let f = parallax_w;
+                @if(NVF_GROUND_DETAIL) seen = f;
                 colour = f[0] * colour;
                 normal = f[0] * normal;
                 for (var k = 0u; k < n; k += 1u) {
@@ -1075,6 +1086,7 @@ fn fragment(
                     }
                 }
                 let f = terrain_height_weights(w, height, params.x);
+                @if(NVF_GROUND_DETAIL) seen = f;
                 // [design] Reuse pre-tint, reference-relative terrain relief.
                 // Negative height is a possible recess. Never darken a flat
                 // surface just because the texture itself is dark.
@@ -1210,6 +1222,7 @@ fn fragment(
                     normal_sum += f[k + 1u] * layer_n;
                 }
             }
+            @if(NVF_GROUND_DETAIL) seen = f;
             let n_pre = pbr_input.N;
             pbr_input.material.base_color = vec4(colour_sum, 1.0);
             pbr_input.N = select(plain, normalize(normal_sum), dot(normal_sum, normal_sum) > 1e-12);
@@ -1219,11 +1232,22 @@ fn fragment(
     // [design] Surface bake of a folded base (terrain_surface.rs): its unlit colour.
     @if(SURFACE_BAKE) return surface_bake(pbr_input.material.base_color.rgb);
     @if(!SURFACE_BAKE) {
-    if counts.z != 0u {
+    if (counts.z & 1u) != 0u {
         let s = scorch(in.instance_index, in.world_position.xyz);
         pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * mix(1.0, SCORCHED, s), 1.0);
     }
     pbr_input.material.base_color.a = 1.0;
+    // Surface detail [design]: the fine picture shared by all surfaces of one kind, as on NIF
+    // shapes (nif_material.wesl), for each kind among the textures seen here.
+    @if(NVF_GROUND_DETAIL) {
+        let detail_share = detail_fade(length(in.from_eye));
+        if detail_share > 0.0 && (counts.z >> 4u) != 0u {
+            let ground = detail_ground(counts.z >> 4u, seen, view.world_position.xz, in.from_eye.xz, detail_dx, detail_dy, detail_share, exp2(view.mip_bias), pbr_input.N, pbr_input.material.perceptual_roughness);
+            pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * ground.colour, 1.0);
+            pbr_input.N = ground.normal;
+            pbr_input.material.perceptual_roughness = ground.roughness;
+        }
+    }
     @if(NVF_PHYSICAL_PBR) {
         let tm = terrain_macro_apply(
             in.world_position.xyz,

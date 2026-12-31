@@ -117,7 +117,7 @@ struct VertexOutput {
     // NVForever surfaces by place (engine/vendor/README.md): the way from the view's eye to the
     // surface on the world's axes. As fine far from the world's origin as at it, which
     // `world_position` is not.
-    @if(NVF_SURFACE_PLACE)
+    @if(NVF_SURFACE_PLACE || NVF_GROUND_DETAIL)
     @location(8) from_eye: vec3<f32>,
 }
 

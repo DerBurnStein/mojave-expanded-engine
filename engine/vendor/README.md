@@ -1055,6 +1055,8 @@ A third, each part marked `NVForever surfaces by place`, for nvf-assets' `surfac
   over `from_eye` (location 8): the surface's place from the eye, both places subtracted before
   the vertex is added (`mesh_from_eye`). `world_position` steps by 0.06 units at 700,000 units,
   more than a texel of a fine picture. Without the definition the shaders are the same text.
+  `NVF_GROUND_DETAIL` (nvforever terrain.rs, for the fine pictures of the surface detail above on
+  the ground) gives `from_eye` too.
 
 The thin surface buffer, slices S1 and S2 (#6151; docs/design/graphics-enhanced.md §3.28), each
 part marked `NVForever surface buffer` [design]; it takes no view binding and no texture of the
