@@ -36,9 +36,12 @@ fn a_sky_colour_in_the_light_keeps_its_brightness_alone() {
 
 /// A made-up morning: a violet zenith over a pale horizon, the sky's light nearly grey. With
 /// the dome's colours in that light no direction above the horizon is bluer than the light at
-/// any roughness, and what the sky sends back stays about as bright.
+/// any roughness, and what the sky sends back keeps its brightness (its luminance: the green
+/// alone rises, as brightness leaves the blue). Between the dome's three colours it may change by
+/// the little that mixing them as display values makes, 1.2 % at most here.
 #[test]
 fn a_violet_morning_reflects_the_colour_of_its_light() {
+    let luma = |v: Vec3| v.dot(Vec3::new(0.2126, 0.7152, 0.0722));
     let light = Some(Vec3::new(0.2, 0.22, 0.28));
     let sky = |light: Option<Vec3>| {
         let dome = |c| in_the_light(c, light);
@@ -59,12 +62,12 @@ fn a_violet_morning_reflects_the_colour_of_its_light() {
     for level in 0..SPECULAR_LEVELS {
         for d in [Vec3::Y, Vec3::new(0.6, 0.8, 0.0), Vec3::new(0.0, 0.5, 0.866)] {
             let (b, a) = (before.colour(d, level), after.colour(d, level));
-            println!("level {level} {d:?}: blue over red {:.2} before, {:.2} in the light; green {:.3}, {:.3}", b.z / b.x, a.z / a.x, b.y, a.y);
+            println!("level {level} {d:?}: blue over red {:.2} before, {:.2} in the light; luminance {:.4}, {:.4}", b.z / b.x, a.z / a.x, luma(b), luma(a));
             assert!(a.z / a.x < 1.5, "level {level} {d}: {a}");
+            assert!((luma(a) / luma(b) - 1.0).abs() < 0.02, "level {level} {d}: {a} {b}");
         }
-        let (b, a) = (before.colour(Vec3::Y, level), after.colour(Vec3::Y, level));
-        assert!(b.z / b.x > 1.7, "the morning is violet without it: {b}");
-        assert!((a.y / b.y - 1.0).abs() < 0.35, "{a} {b}");
+        let b = before.colour(Vec3::Y, level);
+        assert!(b.z / b.x > 4.0, "the morning is violet without it: {b}");
     }
 }
 
