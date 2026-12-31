@@ -197,7 +197,10 @@ A file is a list of entries, or one entry; 59 files are empty. An entry's keys:
   NPC's idles take the replacement that stands for the idle's file (`idles.rs`,
   `clip_path_for`), and its attack, reload, block and aim-form clips the one that stands for
   the clip (`attack_anims.rs`, #1461), the later of two [hypothesis: as the locomotion
-  files]; the next point says which clip that is. A
+  files]; the next point says which clip that is. The loop of an actor on furniture goes by
+  its file in the same way, the clips that get it on and off do not (`furniture.rs`,
+  `loop_clip`) [hypothesis: as the idles; design: a body's way onto a seat and off it is
+  measured from those clips]. A
   file's group is read from its name, not its sequence [hypothesis, as knvse-anim.md §2;
   the mods' `1hpReloadL v2.14.kf` shows names can differ].
 - **Which clip a file stands for** (#9842, `crates/fnv-actor/src/clip_names.rs`, asked by

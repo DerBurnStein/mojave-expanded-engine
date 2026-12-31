@@ -59,6 +59,7 @@ use fnv_actor::furniture_facts::{missing_body_nodes, AssetFacts};
 use fnv_actor::furniture_retry::{worth_logging, Refusal};
 use fnv_actor::idle::Idles;
 use fnv_actor::locomotion::yaw_of;
+use fnv_extender::traits::*;
 use fnv_game::Game;
 use fnv_sim::FormId;
 use nvf_assets::actor::{bind_clip, ActorCtx, ActorParts};
@@ -403,9 +404,10 @@ impl Furnishings {
     }
 
     /// Decide how `who`, standing at `from` (game space), uses `furniture`. `game`
-    /// answers the idle conditions that are about the game's state ([`game_value`]).
+    /// answers the idle conditions that are about the game's state ([`game_value`]); `own`
+    /// are the files the user's clips are replaced with ([`own_files`]).
     #[allow(clippy::too_many_arguments)]
-    fn plan(&mut self, world: &WorldData, sim: Option<&nvf_play::sim::SimState>, ctx: &mut ActorCtx, furniture: u32, from: [f32; 3], who: Who, game: furn::World) -> Result<Plan, PlanError> {
+    fn plan(&mut self, world: &WorldData, sim: Option<&nvf_play::sim::SimState>, ctx: &mut ActorCtx, furniture: u32, from: [f32; 3], who: Who, own: &[String], game: furn::World) -> Result<Plan, PlanError> {
         let missing = |what: &str| refused(Refusal::MissingContent, what);
         let placed = placed_at(world, sim, furniture).ok_or_else(|| missing("no such reference"))?;
         let base = placed.base.ok_or_else(|| missing("no base"))?;
@@ -445,11 +447,16 @@ impl Furnishings {
             GetOn::Step => None,
         };
         let (get_on, get_on_path) = match by {
+            // The loop itself gets it on: the same file as the loop's below.
+            GetOn::Clip(on) if stay_pick.as_ref().is_some_and(|s| s.idle == on.idle) => {
+                let (clip, path) = loop_clip(ctx, own, &on.clip).ok_or_else(|| missing(&format!("{} does not load", on.clip)))?;
+                (Some(clip), Some(path))
+            }
             GetOn::Clip(on) => (Some(ctx.clip(&on.clip).ok_or_else(|| missing(&format!("{} does not load", on.clip)))?), Some(on.clip)),
             GetOn::Step => (None, None),
         };
         let stay_idle = stay_pick.as_ref().map(|p| p.idle.0);
-        let (stay, stay_path) = stay_pick.and_then(|p| Some((ctx.clip(&p.clip)?, p.clip))).unzip();
+        let (stay, stay_path) = stay_pick.and_then(|p| loop_clip(ctx, own, &p.clip)).unzip();
         let idles = PlanIdles { get_on: get_on_idle, stay: stay.as_ref().and(stay_idle) };
         let ends = get_on.as_deref().map(clip_ends).unwrap_or_default();
         let standing_yaw = ends.start.yaw;
@@ -478,11 +485,11 @@ impl Furnishings {
         }
     }
 
-    /// The clip that gets `who` off again, and its VFS path.
-    fn get_off(&self, ctx: &mut ActorCtx, plan: &Plan, who: Who, game: furn::World) -> Option<(String, Arc<Clip>)> {
+    /// The clip that gets `who` off again, and the tree's pick it is from.
+    fn get_off(&self, ctx: &mut ActorCtx, plan: &Plan, who: Who, game: furn::World) -> Option<(furn::Pick, Arc<Clip>)> {
         let pick = self.tree.pick_in(&Self::user(&plan.entry, plan.furniture, plan.base, who, state::GETTING_OFF), game)?;
         let clip = ctx.clip(&pick.clip)?;
-        Some((pick.clip, clip))
+        Some((pick, clip))
     }
 
     fn take(&mut self, plan: &Plan, user: u32) {
@@ -617,6 +624,29 @@ impl<'a, 'w> GameAnswers<'a, 'w> {
     fn value(&self, function: u16, param: Option<FormId>) -> Option<f32> {
         game_value(&mut self.script.borrow_mut(), self.actor, function, param)
     }
+}
+
+/// The files `actor`'s third-person clips are replaced with now (kNVSE's
+/// `AnimGroupOverride` folders and scripts' paths). A loop is picked once a use, so an actor
+/// whose folders have not been evaluated yet (put back on its seat in the frame it is drawn
+/// again, before its turn in the poll) has them evaluated here [design].
+fn own_files(script: &mut Option<ResMut<ScriptState>>, actor: u32) -> Vec<String> {
+    let actor = FormId(actor);
+    let evaluated = |s: &ScriptState| s.rt.as_ref().is_none_or(|rt| rt.game.anim_folders.cached_non_polled.contains_key(&actor));
+    if !script.as_deref().is_none_or(evaluated) {
+        if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+            rt.game.refresh_anim_folders_for(actor);
+        }
+    }
+    script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(Vec::new, |rt| rt.game.anim_overrides(actor, false))
+}
+
+/// The loop the tree names at `named`, as its user plays it, and its VFS path: the user's
+/// own where one of its files (`own`) stands for it by its name, as for an idle's
+/// (`idles.rs`) [hypothesis: as there]; else, or when that one does not load, `named`.
+fn loop_clip(ctx: &mut ActorCtx, own: &[String], named: &str) -> Option<(Arc<Clip>, String)> {
+    let own = if own.is_empty() { None } else { crate::anim_paths::replaced(own, named, |p| ctx.models.data.vfs.exists(p)) };
+    own.and_then(|path| Some((ctx.clip(&path)?, path))).or_else(|| Some((ctx.clip(named)?, named.to_string())))
 }
 
 fn tell_scripts(script: &mut Option<ResMut<ScriptState>>, user: u32, using: Option<(&Plan, u8)>) {
@@ -864,8 +894,9 @@ pub fn drive_actors(
         let at = game_place(child_of.and_then(|c| parents.get(c.parent()).ok()), t.translation);
         let female = actor_world.as_deref().and_then(|w| w.actors.npcs.get(&FormId(rig.base))).is_some_and(|n| n.female);
         let who = Who { reference: rig.reference, base: rig.base, female };
+        let own = own_files(&mut script, who.reference);
         let game = GameAnswers::new(&mut script, who.reference);
-        let plan = f.plan(&world, sim.as_deref(), &mut ctx, sit.furniture, at.to_array(), who, &|func, p| game.value(func, p)).and_then(|p| {
+        let plan = f.plan(&world, sim.as_deref(), &mut ctx, sit.furniture, at.to_array(), who, &own, &|func, p| game.value(func, p)).and_then(|p| {
             // A clip that does not fit is refused here rather than posed wrongly, before
             // the furniture is taken: anything that gets past the AI's choice
             // (`fnv_ai::furniture`), and `--npc-sit`.
@@ -1032,7 +1063,7 @@ pub fn drive_actors(
                         // the next update, at the entry point, by the way of a seat with no
                         // exit clip.
                         let game = GameAnswers::new(&mut script, on.who.reference);
-                        let clip = f.get_off(&mut ctx, &on.plan, on.who, &|func, p| game.value(func, p)).and_then(|(path, c)| match misfit(rig, &path, &c) {
+                        let clip = f.get_off(&mut ctx, &on.plan, on.who, &|func, p| game.value(func, p)).and_then(|(pick, c)| match misfit(rig, &pick.clip, &c) {
                             Some(why) => {
                                 warn!("furniture: {:08X} gets off {:08X} without a clip: {why}", on.who.reference, on.plan.furniture);
                                 None
@@ -1044,7 +1075,7 @@ pub fn drive_actors(
                             // [observed: observer check 7147-wrangler-dealers-stand-at-marker,
                             // run o38: the Atomic Wrangler's blackjack dealer stands, walks
                             // about 35 units and sits again within a few seconds; #7147].
-                            None if on.plan.stay.as_ref().is_some_and(|s| s.name.eq_ignore_ascii_case(&c.name)) => {
+                            None if on.plan.stay.as_ref().is_some_and(|s| s.name.eq_ignore_ascii_case(&c.name)) || on.plan.idles.stay == Some(pick.idle.0) => {
                                 info!("furniture: {:08X}: its exit clip {} is the loop: off without it", on.who.reference, c.name);
                                 None
                             }
@@ -1239,6 +1270,7 @@ pub fn drive_player(
     let who = Who { reference: FormId::PLAYER_REF.0, base: FormId::PLAYER_BASE.0, female: body_state.female().unwrap_or(false) };
     let st = &mut *state_;
     for UseFurniture { reference } in asked.read().copied() {
+        let own = own_files(&mut script, who.reference);
         let game = GameAnswers::new(&mut script, who.reference);
         let bed = if lie_down.0 || st.using.is_some() { None } else { f.sleep_menu_bed(&world, sim.as_deref(), reference, who.reference) };
         match &mut st.using {
@@ -1260,7 +1292,7 @@ pub fn drive_player(
             },
             // A work spot with no clip is not the player's: its body plays furniture through
             // clips only (`BodyClip`) [design, #5550].
-            None => match f.plan(&world, sim.as_deref(), &mut ctx, reference, player.feet, who, &|func, p| game.value(func, p)).and_then(|p| match p.get_on.clone() {
+            None => match f.plan(&world, sim.as_deref(), &mut ctx, reference, player.feet, who, &own, &|func, p| game.value(func, p)).and_then(|p| match p.get_on.clone() {
                 Some(c) => Ok((p, c)),
                 None => Err(refused(Refusal::NoClip, format!("no clip for getting onto marker {}", p.entry.marker_id))),
             }) {
@@ -1730,6 +1762,77 @@ mod tests {
                 }
                 assert!(app.world().get::<OnFurniture>(entity).unwrap().on());
             }
+        }
+
+        /// The loop on the furniture is the user's own where its kNVSE files have one of the
+        /// loop's name, as an idle's is, also where the loop is what gets it on (a work spot
+        /// with no getting-on clip); with no such file, or one that does not load, it is the
+        /// file the tree names. A made-up tree and made-up clips.
+        #[test]
+        fn a_loop_on_furniture_is_the_users_own_by_its_files() {
+            use fnv_actor::idle::{Condition, Idle};
+            const SPOT: FormId = FormId(0x405);
+            const SPOT_BASE: FormId = FormId(0x406);
+            const MODEL: &str = "meshes/spot.nif";
+            const NAMED: &str = "meshes\\made\\up\\spotloop.kf";
+            const OWN: &str = "meshes\\animgroupoverride\\one\\_male\\spotloop.kf";
+            let (mut app, _files) = crate::outfits::tests::asset_fixture_with(|dir| {
+                for folder in ["made/up", "animgroupoverride/one/_male"] {
+                    let folder = dir.join("meshes").join(folder);
+                    std::fs::create_dir_all(&folder).unwrap();
+                    std::fs::copy(dir.join("meshes/mtidle.kf"), folder.join("spotloop.kf")).unwrap();
+                }
+            });
+            let sitting = |op: u8, state: u8| Condition {
+                type_raw: op << 5, comparison_raw: f32::from(state).to_bits(), function: furn::func::GET_SITTING, param1_raw: 0, param2_raw: 0,
+                run_on: None, reference_raw: None,
+            };
+            let idle = |id: u32, model: Option<&str>, parent: Option<u32>, condition: Condition| {
+                let id = FormId(id);
+                (id, Idle {
+                    id, edid: None, plugin: 0, model: model.map(Into::into), conditions: vec![condition], parent: parent.map(FormId), previous: None,
+                    group_raw: None, loop_min: None, loop_max: None, replay_delay: None, flags: None,
+                })
+            };
+            let idles = Idles {
+                idles: [idle(0x501, None, None, sitting(2, 0)), idle(0x502, Some("Made\\Up\\SpotLoop.kf"), Some(0x501), sitting(0, state::LOOP))].into(),
+                issues: Default::default(),
+            };
+            let world = crate::outfits::tests::empty_world_data();
+            let mut refs = fnv_sim::RefTable::default();
+            let mut spot = crate::outfits::tests::placed_ref(SPOT.0, *b"REFR");
+            (spot.base, spot.cell) = (SPOT_BASE, Some(CELL));
+            refs.refs.insert(SPOT, spot);
+            refs.cell_world.insert(CELL, WORLDSPACE);
+            let refs = Box::leak(Box::new(refs));
+            let forms = ScriptState::over_plugins(&[]).rt.as_ref().unwrap().game.world.forms;
+            let mut sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, Default::default()) };
+            sim.world.get(SPOT).unwrap();
+            let record = Furniture { id: SPOT_BASE, edid: None, name: None, model: Some(MODEL.into()), marker_flags: None, has_script: false };
+            let marker = Marker { offset: [0.0; 3], orientation: 0, ref_1: 22, ref_2: 22 };
+            let mut f = Furnishings {
+                bases: HashMap::from([(SPOT_BASE.0, record)]), tree: UseIdles::build(&idles, world.lo), markers: HashMap::from([(MODEL.into(), Arc::new(vec![marker]))]),
+                orders: Vec::new(), users: HashMap::new(), stats: Stats::default(), startup: Vec::new(),
+            };
+            app.world_mut()
+                .run_system_once(move |mut cache: ResMut<ActorParts>, mut models: ModelCtx| {
+                    let mut ctx = ActorCtx { cache: &mut cache, models: &mut models };
+                    let who = Who { reference: ACTOR.0, base: 0x404, female: false };
+                    let mut paths = |own: &[&str]| {
+                        let own: Vec<String> = own.iter().map(|f| f.to_string()).collect();
+                        let plan = f.plan(&world, Some(&sim), &mut ctx, SPOT.0, [0.0; 3], who, &own, &|_, _| None).expect("a plan");
+                        assert!(plan.get_on.is_some() && plan.stay.is_some());
+                        assert_eq!(plan.idles.stay, Some(0x502));
+                        (plan.get_on_path.unwrap(), plan.stay_path.unwrap())
+                    };
+                    let both = |path: &str| (path.to_string(), path.to_string());
+                    assert_eq!(paths(&[]), both(NAMED));
+                    assert_eq!(paths(&["AnimGroupOverride\\One\\_male\\SpotLoop.kf"]), both(OWN));
+                    // For another clip, and one that is not there.
+                    assert_eq!(paths(&["AnimGroupOverride\\One\\_male\\OtherLoop.kf"]), both(NAMED));
+                    assert_eq!(paths(&["AnimGroupOverride\\Two\\_male\\SpotLoop.kf"]), both(NAMED));
+                })
+                .unwrap();
         }
 
         fn assert_pose(app: &App, entity: Entity, expected: Frame) {
