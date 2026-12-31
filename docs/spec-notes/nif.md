@@ -1844,6 +1844,19 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
   soft outer band blends over it instead of hiding it. Whether the game draws its hair
   this way, alpha-tests it, or does something else that comes out the same is not known
   [hypothesis]. Smoke checks `hair-solid-chet`, `hair-shaved-mohawk`.
+  **A wider core** (`NVF_HAIR_CORE=1`, read at the start; off by default, its look is not
+  settled) [design]: on a hair texture made of strands (`WorkerTextures::hair_is_strands`: at most
+  7 % of it lies between alpha 0.5 and 0.8) the core begins at alpha 0.5.
+  A strand that hangs free is a pixel or two wide in a conversation and nearly all of it is the
+  edge between clear and opaque, so with the cut at 0.8 it is drawn by the blended layer alone.
+  That has no depth and no motion, and what the layer changes goes into the upscaler's
+  transparency mask, which takes the protection from thin things; such strands broke into dashes
+  [observed: one frame of a conversation, FSR Quality at 2560x1440; that the mask is the reason
+  is a hypothesis]. The layer stays on top, so the hairline keeps its soft ends. The share is 0.4
+  to 6.5 % on the textures of full hair, 7.7 to 20 % on `hairbalding.dds`,
+  `hairchildmshort01.dds`, `hairraider01.dds` (its shaved sides) and `haircombover.dds`, which
+  keep the core they have [observed]. The rule of the blended cut-outs
+  (`texture::AlphaShares::is_mask`) would leave out `hairbun.dds` and other full hair.
 - **Hair strand direction** (2026-11-23, #1503): the hair textures paint their strands
   along curves that turn across the texture, so neither texture axis is the strand. Over
   the NoHat shapes of the 67 HAIR models, the texture's V axis follows the painted strands

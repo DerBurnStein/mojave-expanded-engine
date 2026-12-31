@@ -29,15 +29,44 @@ pub const MM_PER_UNIT: f32 = 14.3;
 const WELD: f32 = 1e-3;
 
 /// Writes curvature (x, mm⁻¹) and normalized anatomical concavity (y, 0..1) to `mesh`'s
-/// `UV_1`. Leaves a mesh that already has a `UV_1`, or has no positions or normals, as it
-/// was; returns whether it wrote.
+/// `UV_1`, and with [`crate::skin_relief::through`] the thickness of its thin parts in the
+/// concavity's place ([`with_thickness`]). Leaves a mesh that already has a `UV_1`, or has no
+/// positions or normals, as it was; returns whether it wrote.
 pub fn bake(mesh: &mut Mesh) -> bool {
+    bake_with(mesh, crate::skin_relief::through())
+}
+
+/// [`bake`], with the thickness or without.
+pub fn bake_with(mesh: &mut Mesh, thickness: bool) -> bool {
     if mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_some() {
         return false;
     }
-    let Some(uv1) = curvature_and_concavity(mesh) else { return false };
+    let Some(mut uv1) = curvature_and_concavity(mesh) else { return false };
+    if thickness {
+        with_thickness(mesh, &mut uv1);
+    }
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv1);
     true
+}
+
+/// Puts the thickness of flesh thinner than [`crate::skin_thickness::REACH`] into `y`, as that
+/// share less 1: -1 for no thickness at all, up to 0 where the concavity's own numbers begin, so
+/// the one runs into the other across a triangle. What a hollow in thin flesh loses is a shade
+/// of at most a fifth on a face (nif_material.wesl `skin_concav`).
+fn with_thickness(mesh: &Mesh, uv1: &mut [[f32; 2]]) {
+    use crate::skin_thickness::{thickness, REACH};
+    let Some(VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { return };
+    let Some(VertexAttributeValues::Float32x3(normals)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL) else { return };
+    let triangles: Vec<[u32; 3]> = match mesh.indices() {
+        Some(Indices::U32(i)) => i.as_chunks::<3>().0.to_vec(),
+        Some(Indices::U16(i)) => i.as_chunks::<3>().0.iter().map(|t| t.map(u32::from)).collect(),
+        None => return,
+    };
+    for (uv, deep) in uv1.iter_mut().zip(thickness(positions, normals, &triangles)) {
+        if deep < REACH {
+            uv[1] = deep / REACH - 1.0;
+        }
+    }
 }
 
 /// The per-vertex curvature (mm⁻¹) of `mesh`, one value per vertex, or `None` without
@@ -210,6 +239,21 @@ mod tests {
         assert_eq!(uv.len(), n);
         assert!(uv.iter().all(|c| c[0] > 0.0 && c[1] == 0.0));
         assert!(!bake(&mut m), "a mesh with a UV_1 keeps it");
+
+        // A ball of 14 mm across is solid, one of 3 mm is not; the curvature is the same.
+        for (r, thin) in [(1.0, false), (0.1, true)] {
+            let (mut plain, mut with) = (sphere(r, 6, 8), sphere(r, 6, 8));
+            assert!(bake_with(&mut plain, false) && bake_with(&mut with, true));
+            let read = |m: &Mesh| match m.attribute(Mesh::ATTRIBUTE_UV_1) {
+                Some(VertexAttributeValues::Float32x2(uv)) => uv.clone(),
+                _ => panic!("no UV_1"),
+            };
+            for (a, b) in read(&plain).iter().zip(&read(&with)) {
+                assert_eq!(a[0], b[0]);
+                assert_eq!(b[1] < 0.0, thin, "radius {r}: {b:?}");
+                assert!(b[1] >= -1.0);
+            }
+        }
 
         let mut bare = sphere(1.0, 6, 8);
         bare.remove_attribute(Mesh::ATTRIBUTE_NORMAL);

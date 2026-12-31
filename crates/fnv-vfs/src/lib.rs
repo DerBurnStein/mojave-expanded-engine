@@ -239,12 +239,27 @@ pub fn texture_path(raw: &str) -> String {
 /// named this way after its slot 0; hypothesis: the game finds the normal map of a skin
 /// texture it puts in by this name, docs/spec-notes/actors.md §3.1]
 pub fn normal_map_beside(texture: &str) -> Option<String> {
+    picture_beside(texture, "_n")
+}
+
+/// The path of the first-person picture that lies beside a hand's by name: the same path with
+/// `_1st` before the extension (`…\male\handmale.dds` → `…\male\handmale_1st.dds`), as
+/// [`normal_map_beside`] makes its own. [observed: `Fallout - Textures.bsa` holds one for the
+/// plain man's and the plain woman's hand alone, with its normal map; it is the same picture in
+/// the same layout at four times the width.]
+pub fn first_person_picture_beside(texture: &str) -> Option<String> {
+    picture_beside(texture, "_1st")
+}
+
+/// `texture` with `mark` between its file name and its extension; `None` for a path without
+/// either.
+fn picture_beside(texture: &str, mark: &str) -> Option<String> {
     let file_start = texture.rfind(['\\', '/']).map_or(0, |i| i + 1);
     let dot = file_start + texture[file_start..].rfind('.')?;
     if dot == file_start || dot + 1 == texture.len() {
         return None;
     }
-    Some(format!("{}_n{}", &texture[..dot], &texture[dot..]))
+    Some(format!("{}{mark}{}", &texture[..dot], &texture[dot..]))
 }
 
 /// What kind of source a file is read from ([`Vfs::source_kind`], [`Vfs::read_range`]): a
@@ -957,6 +972,19 @@ impl Vfs {
             Location::Archive { archive, .. } => Some(&self.archives[archive].name),
             Location::Loose => Some("loose"),
         }
+    }
+
+    /// The first-person picture ([`first_person_picture_beside`]) that can stand in for the
+    /// hand picture `texture` (as a record names it, `textures\` or not), as written: only
+    /// where the game's own archives ([`is_game_archive`]) give both pictures and their normal
+    /// maps [design]. A mod's own hands, loose or in its archive, a normal map alone among them,
+    /// are never passed over for the game's. Nothing is read.
+    pub fn stock_first_person_picture(&self, texture: &str) -> Option<String> {
+        let first = first_person_picture_beside(texture)?;
+        let stock = |p: &str| self.source_of(&texture_path(p)).map(is_game_archive);
+        let maps = [normal_map_beside(texture), normal_map_beside(&first)];
+        let theirs = stock(texture) == Some(true) && stock(&first) == Some(true) && maps.iter().flatten().all(|m| stock(m) != Some(false));
+        theirs.then_some(first)
     }
 
     /// The file on disk of a loose `path` (for reading a large file as a stream); `None`
@@ -1707,6 +1735,13 @@ mod tests {
         assert_eq!(normal_map_beside("textures\\characters\\male\\headhuman"), None);
     }
 
+    #[test]
+    fn the_first_person_picture_beside_a_hands_is_named_1st() {
+        assert_eq!(first_person_picture_beside("Characters\\Male\\HandMale.dds").as_deref(), Some("Characters\\Male\\HandMale_1st.dds"));
+        assert_eq!(normal_map_beside("Characters\\Male\\HandMale_1st.dds").as_deref(), Some("Characters\\Male\\HandMale_1st_n.dds"));
+        assert_eq!(first_person_picture_beside("textures\\characters\\male\\"), None);
+    }
+
     /// A folder added after the mount opened lies over Data's loose files and is listed last.
     #[test]
     fn an_added_loose_root_lies_over_every_other() {
@@ -1839,6 +1874,47 @@ mod tests {
                 }
             });
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The first-person picture stands in for a hand's where the game's archives give both; a
+    /// mod's picture or normal map on either side, loose or in an archive, keeps things as they
+    /// are.
+    #[test]
+    fn a_mods_hands_are_never_passed_over_for_the_first_person_picture() {
+        use fnv_bsa::{encode_block, flags, write_archive, WriteFile, WriteFolder};
+        let dir = std::env::temp_dir().join(format!("nvf-vfs-hands-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = |name: &str, files: &[&str]| {
+            let files = files.iter().map(|f| WriteFile { name: f.as_bytes().to_vec(), size_flag_bits: 0, data: encode_block(b"made up", false, None) }).collect();
+            let mut bytes = Vec::new();
+            write_archive(&mut bytes, flags::DIR_NAMES | flags::FILE_NAMES, 0x2, 0, &[WriteFolder { name: b"textures\\characters\\made".to_vec(), files }]).unwrap();
+            std::fs::write(dir.join(name), &bytes).unwrap();
+        };
+        let game = "Fallout - Textures.bsa".to_string();
+        archive(&game, &["hand.dds", "hand_1st.dds", "hand_1st_n.dds", "hand_n.dds", "small.dds"]);
+        let hand = "Characters\\Made\\Hand.dds";
+        let stands_in = |archives: &[String]| Vfs::open(&dir, archives).unwrap().stock_first_person_picture(hand);
+
+        let vfs = Vfs::open(&dir, std::slice::from_ref(&game)).unwrap();
+        assert_eq!(vfs.stock_first_person_picture(hand).as_deref(), Some("Characters\\Made\\Hand_1st.dds"), "as the record writes it");
+        assert_eq!(vfs.stock_first_person_picture("textures/characters/made/hand.dds").as_deref(), Some("textures/characters/made/hand_1st.dds"));
+        assert_eq!(vfs.stock_first_person_picture("characters\\made\\small.dds"), None, "has none");
+        assert_eq!(vfs.stock_first_person_picture("characters\\made\\none.dds"), None, "is none itself");
+        assert_eq!(vfs.stock_first_person_picture(""), None);
+        drop(vfs);
+
+        for theirs in ["hand.dds", "hand_n.dds", "hand_1st.dds", "hand_1st_n.dds"] {
+            archive("Hands.bsa", &[theirs]);
+            assert_eq!(stands_in(&[game.clone(), "Hands.bsa".to_string()]), None, "a mod's archive with {theirs}");
+            let loose = dir.join("textures/characters/made");
+            std::fs::create_dir_all(&loose).unwrap();
+            std::fs::write(loose.join(theirs), b"a mod's").unwrap();
+            assert_eq!(stands_in(std::slice::from_ref(&game)), None, "a loose {theirs}");
+            std::fs::remove_dir_all(dir.join("textures")).unwrap();
+        }
+        assert!(stands_in(&[game]).is_some());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

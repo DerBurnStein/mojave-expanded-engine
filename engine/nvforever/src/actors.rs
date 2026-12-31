@@ -766,11 +766,15 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
         let mut layers = Vec::new();
         if p.role == "hair" {
             layers = vec![None; part.shapes.len()];
-            for (i, _) in part.shapes.iter().enumerate().filter(|(_, s)| !s.cap) {
+            for (i, s) in part.shapes.iter().enumerate().filter(|(_, s)| !s.cap) {
                 let Some(mut m) = ctx.models.materials.get(&materials[i]).cloned() else { continue };
                 if matches!(m.base.alpha_mode, AlphaMode::Blend) {
                     layers[i] = nvf_assets::nif_spawn::hair_model_layer(&m).map(|l| ctx.models.materials.add(l));
-                    nvf_assets::nif_spawn::hair_model_cut_out(&mut m);
+                    let cut = nvf_assets::nif_spawn::hair_core_cut(nvf_assets::nif_spawn::wider_hair_core(), || {
+                        let texture = p.texture.as_deref().filter(|_| takes_texture[i]).or_else(|| s.base_texture());
+                        texture.is_some_and(|t| ctx.models.textures.worker_textures().hair_is_strands(t, &ctx.models.data))
+                    });
+                    nvf_assets::nif_spawn::hair_model_cut_out_at(&mut m, cut);
                     materials[i] = ctx.models.materials.add(m);
                 }
             }

@@ -1410,6 +1410,13 @@ pub(crate) trait TextureSource {
     /// The key a NIF texture path loads under (`texture::resolved_path` over this source's
     /// VFS): the diffuse's key is what an authored set is looked up by.
     fn resolve(&self, raw_path: &str) -> String;
+    /// Whether the texture at a NIF texture path comes from one of the game's own archives, not
+    /// from a mod's archive or a loose file: asked only for the maps
+    /// [`crate::skin_relief::weak_map`] names. Every production source answers; the default is
+    /// for test doubles.
+    fn games_own(&self, _raw_path: &str) -> bool {
+        false
+    }
     /// The set (#2981: authored, or height only) for a resolved diffuse key, its maps loaded by
     /// the exact paths the index names (`crate::authored::find`); `None` when the run's setting
     /// is off (then nothing is asked of the index), with no active set, when an authored set's
@@ -1456,6 +1463,10 @@ impl TextureSource for StoreTextures<'_> {
 
     fn resolve(&self, raw_path: &str) -> String {
         crate::texture::resolved_path(raw_path, |p| self.data.vfs.exists(p))
+    }
+
+    fn games_own(&self, raw_path: &str) -> bool {
+        self.data.vfs.source_of(&fnv_vfs::texture_path(raw_path)).is_some_and(fnv_vfs::is_game_archive)
     }
 
     fn authored_on(&self) -> bool {
@@ -2025,6 +2036,8 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     material.extension.decal = props.decal;
     material.extension.skin = props.skin;
     material.extension.skin_body = is_body_skin_shape(props, diffuse.map(String::as_str));
+    material.extension.skin_kind = crate::skin_relief::skin_kind(props.skin, diffuse.map(String::as_str));
+    material.extension.skin_weak_map = crate::skin_relief::women() && props.skin && props.textures.get(1).is_some_and(|n| crate::skin_relief::weak_map(n) && textures.games_own(n));
     material.extension.eye = props.eye;
     material.extension.hair = props.hair;
     // A material that lets light in or through (`NVF_SOFT_MATERIALS=1`), by its picture.
@@ -2036,6 +2049,9 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     }
     let soft = material.extension.foliage;
     material.extension.outfit_kind = classify_outfit_shape(props, diffuse.map(String::as_str), alpha_mode, soft, material.extension.env_cube.is_some());
+    if crate::outfit_grain::enabled() && !props.skin && [OUTFIT_LEATHER, OUTFIT_CLOTH].contains(&material.extension.outfit_kind) {
+        material.extension.outfit_size = crate::picture_size::picture_size(mesh).map_or(0.0, crate::outfit_grain::lane);
+    }
     // An eye under subsurface scattering: a wet cornea over the iris and white, a clear coat
     // as smooth as a tear film (Bevy's Filament clear coat; its F0 is 0.04, a cornea's about
     // 0.025 [hypothesis: IOR 1.376]), which gives the eye its sharp highlight of the sun and
@@ -2152,6 +2168,47 @@ pub const HAIR_DEPTH_CUT: f32 = 0.25;
 /// above it, so a cut above 0.85 would leave those hairs no solid part at all].
 pub const HAIR_MODEL_CUT: f32 = 0.8;
 
+/// The cut of the core on a hair texture made of strands ([`hair_core_cut`]), half way between
+/// clear and opaque as [`BLENDED_CUTOUT_CUT`] [engineering choice].
+pub const HAIR_STRAND_CUT: f32 = 0.5;
+
+/// Most of a hair texture that may lie between the two cuts for it to be made of strands: that
+/// band is what the lower cut makes solid. With strands it is their edges alone; shaved sides,
+/// stubble and a combed-over scalp are whole areas of it [observed: 0.4 to 6.5 % of the game's
+/// textures of full hair, 7.7 to 20 % of `hairbalding.dds`, `hairchildmshort01.dds`,
+/// `hairraider01.dds` and `haircombover.dds`; the limit is an engineering choice between them].
+pub const HAIR_STRAND_BAND: f32 = 0.07;
+
+/// The environment variable of the wider core ([`wider_hair_core`]).
+pub const HAIR_CORE_ENV: &str = "NVF_HAIR_CORE";
+
+/// Whether hair made of strands takes the wider core (`NVF_HAIR_CORE=1`, read once; off by
+/// default until its look is settled).
+pub fn wider_hair_core() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var(HAIR_CORE_ENV).is_ok_and(|v| v.trim() == "1");
+        if on {
+            info!("hair: a solid core from alpha {HAIR_STRAND_CUT} on textures made of strands ({HAIR_CORE_ENV}=1)");
+        }
+        on
+    })
+}
+
+/// The alpha from which a hair model's shape is solid: [`HAIR_MODEL_CUT`], and with the wider
+/// core (`wider`, [`wider_hair_core`]) [`HAIR_STRAND_CUT`] on a texture made of strands
+/// (`strands`, `texture::WorkerTextures::hair_is_strands`, asked only then). A free strand a pixel
+/// or two wide is all edge: with the high cut it is in the blended layer alone, without depth or
+/// motion, where the upscaler gives up its hold on thin things (docs/spec-notes/nif.md §6). Shaved
+/// sides and stubble keep the high cut [design].
+pub fn hair_core_cut(wider: bool, strands: impl FnOnce() -> bool) -> f32 {
+    if wider && strands() {
+        HAIR_STRAND_CUT
+    } else {
+        HAIR_MODEL_CUT
+    }
+}
+
 /// Make a hair model's shape the solid core of the hair: a cut-out at [`HAIR_MODEL_CUT`]
 /// in place of the blend its NiAlphaProperty asks for (docs/spec-notes/nif.md §6). The
 /// fainter texels are drawn by a second, blended draw of the shape
@@ -2164,10 +2221,15 @@ pub const HAIR_MODEL_CUT: f32 = 0.8;
 /// thin. A cut-out draws in the opaque passes, so it hides what lies behind it whatever
 /// the order of the blended shapes, and it casts a shadow.
 pub fn hair_model_cut_out(material: &mut NifMaterial) {
+    hair_model_cut_out_at(material, HAIR_MODEL_CUT);
+}
+
+/// [`hair_model_cut_out`] with the core solid from the alpha `cut` ([`hair_core_cut`]).
+pub fn hair_model_cut_out_at(material: &mut NifMaterial, cut: f32) {
     if !matches!(material.base.alpha_mode, AlphaMode::Blend) || material.extension.refract {
         return;
     }
-    material.base.alpha_mode = AlphaMode::Mask(HAIR_MODEL_CUT);
+    material.base.alpha_mode = AlphaMode::Mask(cut);
     material.extension.alpha_cut = 0.0;
     material.extension.depth_write = false;
 }
@@ -3377,6 +3439,22 @@ mod tests {
         hair_model_cut_out(&mut masked);
         assert_eq!(masked.base.alpha_mode, AlphaMode::Mask(0.7));
         assert!(hair_model_layer(&masked).is_none());
+    }
+
+    /// The core begins lower only when it is asked to and only on strands, whose texture is not
+    /// read otherwise; a cut-out's own cut stays.
+    #[test]
+    fn hair_made_of_strands_can_have_a_wider_core() {
+        assert_eq!(hair_core_cut(false, || panic!("the texture is not asked")), HAIR_MODEL_CUT);
+        assert_eq!(hair_core_cut(true, || false), HAIR_MODEL_CUT, "shaved sides, stubble");
+        assert_eq!(hair_core_cut(true, || true), HAIR_STRAND_CUT);
+        let hair = Props { hair: true, alpha: Some((4333, 0)), ..Default::default() };
+        let (mut m, _) = shape_material_with(&hair, &mut triangle(), &mut NoTextures, Tangents::Generate);
+        hair_model_cut_out_at(&mut m, HAIR_STRAND_CUT);
+        assert_eq!(m.base.alpha_mode, AlphaMode::Mask(HAIR_STRAND_CUT));
+        assert!(!crate::nif_material::see_through(&m), "it casts a shadow");
+        hair_model_cut_out(&mut m);
+        assert_eq!(m.base.alpha_mode, AlphaMode::Mask(HAIR_STRAND_CUT), "a cut-out already");
     }
 
     /// Texture-set lists for the environment-map tests.

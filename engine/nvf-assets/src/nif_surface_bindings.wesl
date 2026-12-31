@@ -1171,6 +1171,18 @@ fn height_texel(instance_index: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>
     @if(!BINDLESS) return textureSampleGrad(pbr_bindings::depth_map_texture, pbr_bindings::depth_map_sampler, uv, dx, dy).r;
 }
 
+// The normal map's `level` at `uv`, and its size.
+fn normal_map_texel_level(instance_index: u32, uv: vec2<f32>, level: f32) -> vec4<f32> {
+    @if(BINDLESS) let i = material_indices[material_slot(instance_index)];
+    @if(BINDLESS) return textureSampleLevel(bindless_textures_2d[i.normal_map_texture], bindless_samplers_filtering[i.normal_map_sampler], uv, level);
+    @if(!BINDLESS) return textureSampleLevel(pbr_bindings::normal_map_texture, pbr_bindings::normal_map_sampler, uv, level);
+}
+
+fn normal_map_size(instance_index: u32) -> vec2<u32> {
+    @if(BINDLESS) return textureDimensions(bindless_textures_2d[material_indices[material_slot(instance_index)].normal_map_texture]);
+    @if(!BINDLESS) return textureDimensions(pbr_bindings::normal_map_texture);
+}
+
 // The normal map sampled at `uv`.
 fn normal_map_texel(instance_index: u32, uv: vec2<f32>) -> vec4<f32> {
     @if(BINDLESS) let i = material_indices[material_slot(instance_index)];
