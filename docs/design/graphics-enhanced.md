@@ -7818,6 +7818,56 @@ rule and its tests) and `surface_place.wesl`; nvforever `surface_by_place.rs`.
   The height in the colour's alpha moves no corners yet: the kind's `rise` and the bindings'
   vertex visibility are prepared for it. The look in the game is untested.
 
+### 3.32 Landmarks (`NVF_LANDMARKS`; a mod's file; off)
+
+[design] Distant objects end at 125,000 units, the usual clear weather's fog is solid at
+200,000, the distant ground ends at 250,000, and the sky's dome stands at about 340,000. On a
+map larger than the game's a city beyond that is not seen at all, whatever a mod does. With
+`NVF_LANDMARKS=1` a mod can have a far group of models and imposters
+(docs/spec-notes/world.md §2) drawn as a city at a shorter distance looks. It ships
+`nvforever\landmarks\<worldspace editor ID>.json` (loose or in its archive, read like any
+other file of `Data`):
+
+```json
+{ "landmarks": [
+    { "anchor": [1000, 2000, 300], "radius": 25000, "near": 100000, "far": 150000,
+      "compress": 0.03, "haze": 100000, "foot": 800,
+      "models": [ { "model": "meshes\\mycity\\tower_lod.nif", "position": [900, 2100, 280],
+                    "rotation": [0, 0, 1.57], "scale": 1 } ],
+      "references": [ "MyCity.esp:000ABC" ] } ] }
+```
+
+| Key | What it says; distances are the camera's from the anchor, in game units |
+|---|---|
+| `anchor`, `radius` | The ground at the middle of the group, and how far its solid pieces reach from there. With a `far` of 150,000 up to 19,500 fits between the last distant ground and the sky; a wider group stands before some hills that should hide it. A glow may reach farther, its dark edge is lost in the sky |
+| `near` | From here on the city's own distant objects take over: down to 0.85 of it the group fades out in front of them |
+| `far` | Up to here the group stands in its true place; at most 325,000 less `radius` |
+| `compress` | The share of the way beyond `far` that is still felt, 0 to 1. The group is as large as a city at `far` + (distance - `far`) x `compress` |
+| `haze` | No fog on the group is thicker than at this distance |
+| `foot` | Beyond `far`, the height above the anchor over which the group rises out of the haze, 0 for none: where no distant ground is drawn below it, it would float |
+| `models` | Models under `Data`, placed as a reference is (radians); drawn as they are, no clip or script |
+| `references` | References with the Imposter flag, as `plugin:FormID`: a city's lights. Beyond 0.85 of `near` they are drawn whether a region lists them or not; one that the camera's region lists stays near the city too, as ever. One of a plugin that is not loaded is left out |
+
+One of the last two may be left out; all other keys are needed. A file with an error is named
+in the log and counts as no file. The
+reader and the reckoning are `crates/fnv-world/src/landmark.rs`; what is drawn is
+`engine/nvforever/src/landmarks.rs` and `landmark.wesl`.
+
+- **In its true direction**, and larger the nearer one comes, without a jump at `far` or `near`.
+- **Behind the hills.** How far away the group is drawn does not change how it looks, only what
+  hides it. It is drawn no nearer than it truly is, or beyond 250,000, where the distant ground
+  ends, and in front of the sky's dome.
+- **Its own material**, in the transparent pass after the moon, the stars and the clouds, so
+  none of them shines through it; solid shapes write depth there. The light is Bevy's, as on
+  every surface. The fog is the weather's own curve and colour at the nearer distance; where it
+  covers the group wholly (a storm), the group fades into the sky.
+- **Lights** (added shapes) keep their models' clips, scripts and emittance sources: the shape
+  itself stays, on no layer, and what changes its material is taken over.
+- Not in any prepass: sun shafts, the volumetric clouds and the air passes see the sky there.
+  No shadows. A second view (a scope, a mirror) sees the group from the main camera's reckoning.
+
+Smoke scenario `landmark-of-a-mod`: the Lucky 38 with its lights as from half the distance.
+
 ## 4. Tried and dropped
 
 - **Bevy `ContactShadows`** on the sun (16 steps, 40 units, thickness 12): the right effect on

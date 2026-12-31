@@ -1,0 +1,15 @@
+[[scenario]]
+name = "landmark-of-a-mod"
+source = "[design] docs/design/graphics-enhanced.md §3.32, Landmarks: with NVF_LANDMARKS=1 a mod folder with nvforever/landmarks/wastelandnv.json says which models and imposters are drawn nearer and smaller, and with a haze of their own"
+note = "the mod folder is tools/smoke/fixtures/mod-landmarks, which holds that one file: the Lucky 38's distant model and its two imposters with the lights, seen from the hill above Goodsprings as from 50,000 units, half the true distance"
+areas = ["renderer", "graphics"]
+paths = ["crates/fnv-world/src/landmark.rs", "engine/nvforever/src/landmarks.rs", "engine/nvforever/src/landmark.wesl", "engine/nvforever/src/imposters.rs", "tools/smoke/fixtures/mod-landmarks/**"]
+args = ["--explore", "--pos=-65347,5770,13970", "--heading", "27", "--hour", "22", "--mod-layer", "{repo}/tools/smoke/fixtures/mod-landmarks"]
+env = { NVF_LANDMARKS = "1" }
+run_seconds = 20
+expect = [
+  { re = 'landmarks: on \(NVF_LANDMARKS\)', label = "the switch" },
+  { re = 'landmarks of WastelandNV: 1 with 1 models and 2 references from nvforever\\landmarks\\wastelandnv\.json', label = "the mod's file is read" },
+]
+forbid = [{ re = 'landmarks: .* did not load' }]
+manual = "the Lucky 38 with its lights is twice as large on the horizon as without --mod-layer, and stands behind the hills in both"

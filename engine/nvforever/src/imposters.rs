@@ -17,6 +17,9 @@
 //! each hides itself by its own GameMode block at the other time of day; with neither
 //! running, both stood there and z-fought (white, red and dark tubes by view angle). Their
 //! Disable and Enable reach the drawn entities through `RefVisual` sync (nvf-play).
+//!
+//! A mod can have far ones drawn nearer and smaller, to be seen across a larger world
+//! (landmarks.rs) [design].
 
 use crate::emittance::EmittanceState;
 use crate::world::{bevy_to_game, ref_affine, spawn_model, Streamer, WorldData, WorldRoot};
@@ -31,10 +34,25 @@ use std::collections::{BTreeSet, HashMap};
 #[derive(Resource, Default)]
 pub struct Imposters {
     /// The worldspace and the regions (indices into `WorldData::imposters`) the camera
-    /// was in when the drawn set was chosen; `None` before the first choice.
-    chosen: Option<(u32, Vec<usize>)>,
+    /// was in when the drawn set was chosen, and [`Self::also`] then; `None` before the
+    /// first choice.
+    chosen: Option<(u32, Vec<usize>, Vec<u32>)>,
     /// Reference → the entity holding its model (a child of the world root).
     drawn: HashMap<u32, Entity>,
+    /// References drawn whatever region the camera is in: a far landmark's (landmarks.rs).
+    pub also: Vec<u32>,
+}
+
+impl Imposters {
+    /// The regions the drawn set was chosen for (indices into `WorldData::imposters`).
+    pub fn regions(&self) -> &[usize] {
+        self.chosen.as_ref().map_or(&[], |(_, regions, _)| regions)
+    }
+
+    /// Reference → the entity holding its model, in game units below the world root.
+    pub fn drawn(&self) -> &HashMap<u32, Entity> {
+        &self.drawn
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -61,12 +79,12 @@ pub fn update(
         let rs = &world.imposters.regions;
         (0..rs.len()).filter(|&i| rs[i].world == Some(world.world) && rs[i].contains(g.x, g.y)).collect()
     };
-    let key = (world.world, regions);
+    let key = (world.world, regions, state.also.clone());
     if state.chosen.as_ref() == Some(&key) {
         return;
     }
     let rs = &world.imposters.regions;
-    let listed: BTreeSet<u32> = key.1.iter().flat_map(|&i| rs[i].refs.iter().copied()).collect();
+    let listed: BTreeSet<u32> = key.1.iter().flat_map(|&i| rs[i].refs.iter().copied()).chain(key.2.iter().copied()).collect();
     // Only flagged references (the GECK draws a listed one only with the flag
     // [documented: GECK wiki "Reference"]), enabled at the start; a script's Enable or
     // Disable later is `RefVisual` sync's (nvf-play).
