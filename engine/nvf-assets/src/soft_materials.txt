@@ -28,7 +28,7 @@ sheet velvet   0.05 0.045 0.04 0.40 1.7 0.0
 # Kubelka and Munk; old paper yellowed [design].
 sheet paper    0.18 0.16 0.11  0.80 1.5 0.0
 # A lamp's shade of cloth on paper [design].
-sheet shade    0.34 0.27 0.17  0.67 1.5 0.0
+sheet shade    0.32 0.26 0.16  0.66 1.5 0.0
 # The clear skin of an insect's wing [design].
 sheet wing     0.60 0.58 0.50  0.40 1.0 0.30
 
