@@ -56,7 +56,7 @@ fn level(size: f32, mm: f32, width: f32, drawn_texels: f32, bias: f32) -> f32 {
     for line in [
         "let drawn = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)) * size * size, 1e-12)) + bias;",
         "return max(max(log2(size * mm / width), drawn), 0.0);",
-        "let women_width = select(400.0, 1300.0, surface.terrain.z > 3.5);",
+        "let women_width = select(400.0, 1300.0, -surface.terrain.z > 3.5);",
         "pbr_input.N = normalize(pbr_input.N + SKIN_WOMEN_GAIN * (women_fine_n - women_coarse_n));",
     ] {
         assert!(text.contains(line), "nif_material.wesl changed; change this mirror with it: {line}");

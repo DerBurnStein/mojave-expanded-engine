@@ -1265,7 +1265,7 @@ pub struct NifSurface {
     /// `NifSurfaceUniform.terrain.w` so body skin keeps anatomical muscle relief and grain.
     pub skin_body: bool,
     /// What the fine relief of skin draws on this shape ([`crate::skin_relief`]), packed into
-    /// `NifSurfaceUniform.terrain.z` of a skin shape, which no outfit class uses.
+    /// `NifSurfaceUniform.terrain.z` of a skin shape with its sign turned.
     pub skin_kind: crate::skin_relief::SkinKind,
     /// Its normal map is one of the game's that hold half the relief of the others
     /// ([`crate::skin_relief::weak_map`]): a quarter on top of `skin_kind` in the same lane.
@@ -1353,7 +1353,8 @@ pub struct NifSurfaceUniform {
     /// x [`NifSurface::terrain_repeat`] (0 when it cannot place anti-tiled reads); y
     /// [`NifSurface::metal_gain`] (#2981; read only by the opted-in main pass of a view with
     /// a reflection cube, on authored materials); z [`NifSurface::outfit_kind`], on a skin
-    /// shape [`NifSurface::skin_kind`]; w [`NifSurface::skin_body`] (1 body skin, 0 head/other).
+    /// shape less [`NifSurface::skin_kind`], below nothing so that no rule for garments (wet
+    /// clothes in the rain) takes skin for one; w [`NifSurface::skin_body`] (1 body skin, 0 head/other).
     pub terrain: Vec4,
     /// [`NifSurface::env`], [`NifSurface::env_how`].
     pub env: Vec4,
@@ -1370,7 +1371,7 @@ pub const REFRACTION_SCREEN: f32 = 0.1;
 impl From<&NifSurface> for NifSurfaceUniform {
     fn from(s: &NifSurface) -> Self {
         let (pipboy_a, pipboy_b) = s.pipboy_or_detail_lanes();
-        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft.with_w(if s.clear_black { 1.0 } else { 0.0 }), pipboy_a, pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, if s.skin { f32::from(s.skin_kind as u8) + if s.skin_weak_map { 0.25 } else { 0.0 } } else { s.outfit_kind }, if s.skin_body { 1.0 } else { s.outfit_size }), env: s.env, env_how: s.env_how }
+        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft.with_w(if s.clear_black { 1.0 } else { 0.0 }), pipboy_a, pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, if s.skin { -(f32::from(s.skin_kind as u8) + if s.skin_weak_map { 0.25 } else { 0.0 }) } else { s.outfit_kind }, if s.skin_body { 1.0 } else { s.outfit_size }), env: s.env, env_how: s.env_how }
     }
 }
 
@@ -2929,9 +2930,12 @@ mod tests {
         }
         use crate::skin_relief::SkinKind;
         let lane = |s: NifSurface| NifSurfaceUniform::from(&s).terrain.z;
-        assert_eq!(lane(NifSurface { skin: true, skin_kind: SkinKind::OldFace, ..default() }), 2.0);
+        assert_eq!(lane(NifSurface { skin: true, skin_kind: SkinKind::OldFace, ..default() }), -2.0);
         assert_eq!(lane(NifSurface { skin: true, ..default() }), 0.0);
-        assert_eq!(lane(NifSurface { skin: true, skin_kind: SkinKind::Face, skin_weak_map: true, ..default() }), 1.25);
+        assert_eq!(lane(NifSurface { skin: true, skin_kind: SkinKind::Face, skin_weak_map: true, ..default() }), -1.25);
+        for skin_kind in [SkinKind::None, SkinKind::Face, SkinKind::OldFace, SkinKind::Hand, SkinKind::Body] {
+            assert!(lane(NifSurface { skin: true, skin_kind, skin_weak_map: true, ..default() }) <= 0.0, "skin is no garment: {skin_kind:?}");
+        }
         assert_eq!(lane(NifSurface { outfit_kind: 1.0, skin_weak_map: true, ..default() }), 1.0, "skin alone");
         assert_eq!(lane(NifSurface { outfit_kind: 3.0, ..default() }), 3.0);
         assert_eq!(outfit_grain_def(true, &["NVF_OUTFIT"]), [crate::outfit_grain::OUTFIT_GRAIN_DEF]);

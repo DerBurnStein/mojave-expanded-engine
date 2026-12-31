@@ -1370,7 +1370,7 @@ fn nif_fragment(
         @if(NVF_SKIN_FOLDS) nvf_skin_fold_normal = pbr_input.world_normal;
         @if(NVF_SKIN_FOLDS && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
             let fold_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
-            let fold_level = skin_fold_level(f32(normal_map_size(in.instance_index).x), detail_duv_dx, detail_duv_dy, view.mip_bias, surface.terrain.z);
+            let fold_level = skin_fold_level(f32(normal_map_size(in.instance_index).x), detail_duv_dx, detail_duv_dy, view.mip_bias, -surface.terrain.z);
             let fold_flags = pbr_input.material.flags;
             nvf_skin_fold_normal = apply_normal_mapping(
                 fold_flags,
@@ -1382,10 +1382,10 @@ fn nif_fragment(
         }
         @if(NVF_SKIN_WOMEN && VERTEX_UVS_A && VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
             // A quarter on top of the kind marks a weak map (nif_material.rs `skin_weak_map`).
-            if fract(surface.terrain.z) > 0.1 {
+            if fract(-surface.terrain.z) > 0.1 {
                 let women_uv = (standard_material(in.instance_index).uv_transform * vec3(in.uv, 1.0)).xy;
                 let women_size = f32(normal_map_size(in.instance_index).x);
-                let women_width = select(400.0, 1300.0, surface.terrain.z > 3.5);
+                let women_width = select(400.0, 1300.0, -surface.terrain.z > 3.5);
                 let women_flags = pbr_input.material.flags;
                 let women_tbn = calculate_tbn_mikktspace(pbr_input.world_normal, in.world_tangent);
                 let women_both = (women_flags & STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT) != 0u;
@@ -1427,7 +1427,7 @@ fn nif_fragment(
         // (sss_screen.wesl `MM_PER_UNIT`), and its slope goes from the texture's coordinates to
         // the surface as micro_uv_bump's does. The pixel is a drawn one, the wider way.
         @if(NVF_SKIN_RELIEF && VERTEX_UVS_A) {
-            let relief = skin_relief(in.uv, max(length(detail_duv_dx), length(detail_duv_dy)), surface.terrain.z);
+            let relief = skin_relief(in.uv, max(length(detail_duv_dx), length(detail_duv_dy)), -surface.terrain.z);
             let relief_r1 = cross(detail_dp_dy, pbr_input.N);
             let relief_r2 = cross(pbr_input.N, detail_dp_dx);
             let relief_det = dot(detail_dp_dx, relief_r1);
