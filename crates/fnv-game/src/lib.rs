@@ -256,6 +256,7 @@ pub mod ui_input;
 pub mod unconscious;
 pub mod under_fire;
 pub mod use_weapon;
+pub mod vehicle_hits;
 pub mod weapon_poison;
 pub mod vats;
 pub mod voice;

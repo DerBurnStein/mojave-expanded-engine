@@ -271,6 +271,7 @@ pub(crate) struct RagdollHooks<'a> {
     pub of_body: &'a HashMap<RigidBodyHandle, (u32, u16)>,
     /// References that pass through one actor's ragdoll ([`PhysWorld::set_ref_passes_ragdoll`]).
     pub passes: &'a HashMap<u32, u32>,
+    pub vehicles: &'a BTreeMap<u32, crate::vehicles::VehicleBody>,
 }
 
 impl PhysicsHooks for RagdollHooks<'_> {
@@ -283,6 +284,15 @@ impl PhysicsHooks for RagdollHooks<'_> {
             let other = if PhysWorld::is_gore(o1) { o2 } else { o1 };
             let alive_or_corpse = matches!(other, Some(Owner::Character { .. } | Owner::Actor { .. })) && !PhysWorld::is_gore(other);
             return (!alive_or_corpse).then_some(SolverFlags::COMPUTE_RIGID_IMPULSES);
+        }
+        // A vehicle with a shape of its own ([`PhysWorld::set_vehicle_shapes`]): actors'
+        // ragdolls meet its boxes, everything else its chassis box.
+        for (vehicle, other) in [(o1, c.rigid_body2), (o2, c.rigid_body1)] {
+            let Some(box_of_shape) = self.shaped(vehicle) else { continue };
+            let person = rag(other).filter(|(f, _)| self.ragdolls.get(f).is_some_and(|r| !r.object));
+            if person.is_some() != box_of_shape || person.is_some_and(|p| !self.meets(p, vehicle)) {
+                return None;
+            }
         }
         match (rag(c.rigid_body1), rag(c.rigid_body2)) {
             (Some((fa, ia)), Some((fb, ib))) if fa == fb => {
@@ -301,6 +311,15 @@ impl PhysicsHooks for RagdollHooks<'_> {
 }
 
 impl RagdollHooks<'_> {
+    /// Whether a collider of a vehicle that was given a shape is a box of it (or its chassis
+    /// box); `None` for everything else.
+    fn shaped(&self, owner: Option<Owner>) -> Option<bool> {
+        match owner {
+            Some(o @ Owner::Ref { form_id, .. }) => self.vehicles.get(&form_id).filter(|v| !v.shapes.is_empty()).map(|_| !crate::vehicles::is_bare_chassis(o)),
+            _ => None,
+        }
+    }
+
     /// Whether body `i` of actor `rag`'s ragdoll has contacts with a collider of `other`:
     /// not with characters or actor hit volumes, nor with a reference set to pass through
     /// it, nor with one that holds the body off its joint. A placed object's parts do not
@@ -1159,6 +1178,15 @@ impl PhysWorld {
         self.center_drawn(form_id, None)
     }
 
+    /// The mass centre of the ragdoll's body on the bone `bone` (named as in the skeleton,
+    /// case ignored), game units.
+    pub fn ragdoll_bone_center(&self, form_id: u32, bone: &str) -> Option<[f32; 3]> {
+        let r = self.ragdolls.get(&form_id)?;
+        let i = r.data.bodies.iter().position(|d| d.object.node.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(bone)))?;
+        let b = self.w.bodies.get(r.bodies.get(i).copied().flatten()?)?;
+        Some(arr3(b.center_of_mass() / self.k))
+    }
+
     /// [`PhysWorld::ragdoll_center`] as drawn this frame, `alpha` of a step after the last
     /// one (`crate::drawn`): for what follows a corpse on screen (the kill camera).
     pub fn drawn_ragdoll_center(&self, form_id: u32, alpha: f32) -> Option<[f32; 3]> {
@@ -1338,10 +1366,10 @@ impl PhysWorld {
 
     /// Step with the ragdolls' contact filter.
     pub(crate) fn step_world(&mut self) {
-        if self.ragdolls.is_empty() && self.gore.is_empty() {
+        if self.ragdolls.is_empty() && self.gore.is_empty() && self.vehicles.values().all(|v| v.shapes.is_empty()) {
             self.w.step();
         } else {
-            let hooks = RagdollHooks { ragdolls: &self.ragdolls, of_body: &self.ragdoll_of, passes: &self.passes_ragdoll };
+            let hooks = RagdollHooks { ragdolls: &self.ragdolls, of_body: &self.ragdoll_of, passes: &self.passes_ragdoll, vehicles: &self.vehicles };
             self.w.step_with_events(&hooks, &());
         }
     }

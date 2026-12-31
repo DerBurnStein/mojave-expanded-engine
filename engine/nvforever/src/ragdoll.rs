@@ -735,6 +735,7 @@ fn start(
     globals: Query<&GlobalTransform>,
     visual_base: Option<Res<crate::codemod_visual::BaseGlobals>>,
     staged: crate::world::StagedHold,
+    script: Option<ResMut<nvf_play::script::ScriptState>>,
 ) {
     let global = |entity| visual_base.as_deref().and_then(|poses| poses.get(entity))
         .or_else(|| globals.get(entity).ok());
@@ -922,6 +923,36 @@ fn start(
             }
         }
     }
+    // Only once a code mod asked for a body (`fnv_game::vehicle_hits`).
+    if let Some(mut script) = script.filter(|s| s.rt.as_ref().is_some_and(|rt| rt.game.other.vehicle_hits.watched)) {
+        if let Some(rt) = script.rt.as_mut() {
+            push_bodies(&mut phys, &mut ragdolls, &mut rt.game);
+        }
+    }
+}
+
+/// Give the bodies the pushes code mods asked for, those of a ragdoll built this frame too,
+/// and tell the game where the fallen bodies are. A push whose ragdoll is not there yet waits.
+fn push_bodies(phys: &mut PhysState, ragdolls: &mut Ragdolls, game: &mut fnv_game::game::Game) {
+    for p in game.take_body_pushes() {
+        let id = p.actor.0;
+        let trunk = || phys.world.ragdoll_bone_center(id, "Bip01 Pelvis").or_else(|| phys.world.ragdoll_center(id));
+        let Some(point) = p.point.or_else(trunk).filter(|_| phys.world.has_ragdoll(id)) else {
+            game.other.vehicle_hits.keep_push(p);
+            continue;
+        };
+        let at_rest = phys.world.ragdoll_asleep(id);
+        if phys.world.push_ragdoll(id, point, p.dv) {
+            ragdolls.pushes += 1;
+            ragdolls.shoved.insert(id);
+            if at_rest {
+                ragdolls.shoved_at_rest.insert(id);
+            }
+        }
+    }
+    let world = &phys.world;
+    let actors = world.ragdolls().filter(|&id| !world.is_object_ragdoll(id) && !world.has_living_ragdoll(id));
+    game.other.vehicle_hits.bodies = actors.filter_map(|id| Some((fnv_sim::FormId(id), world.ragdoll_center(id)?))).collect();
 }
 
 /// Whether a corpse whose ragdoll waits for physics under it is laid down meanwhile
@@ -2648,5 +2679,59 @@ pub(crate) mod tests {
             lies(&world, pelvis, "through the door");
         }
         assert!(world.get::<Corpse>(e).unwrap().live);
+    }
+
+    /// A game in which `KILLED` was just knocked down and pushed, by a code mod.
+    fn pushed(world: &mut World, point: Option<[f32; 3]>, dv: [f32; 3]) {
+        use fnv_game::unconscious::{Cause, KnockOut};
+        let mut script = nvf_play::script::ScriptState::over_plugins(&[]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        let id = fnv_sim::FormId(KILLED);
+        game.extra.entry(id).or_default().knocked_out = Some(KnockOut { cause: Cause::KnockedDown, at: 0.0, facing_up: None, left_up: None, held: false, rising: None, pushed: false, shove: None });
+        assert!(game.push_body(id, point, dv));
+        world.insert_resource(script);
+    }
+
+    fn game(world: &World) -> &fnv_game::Game<'static> {
+        &world.resource::<nvf_play::script::ScriptState>().rt.as_ref().unwrap().game
+    }
+
+    #[test]
+    fn a_push_that_comes_with_the_knock_down_reaches_the_ragdoll_built_that_frame() {
+        let (mut world, _) = killed(false, false, false);
+        pushed(&mut world, None, [0.0, 300.0, 40.0]);
+        run_start(&mut world);
+        let phys = world.resource::<PhysState>();
+        let speed = phys.world.ragdoll_center_speed(KILLED).unwrap();
+        assert!((speed - 300f32.hypot(40.0)).abs() < 1.0, "{speed}");
+        let at = phys.world.ragdoll_center(KILLED).unwrap();
+        assert_eq!(game(&world).other.vehicle_hits.bodies.get(&fnv_sim::FormId(KILLED)), Some(&at), "and its place is told");
+        assert!(!game(&world).other.vehicle_hits.push_waits(None), "given once");
+        assert_eq!(world.resource::<Ragdolls>().pushes, 1);
+        run_start(&mut world);
+        assert_eq!(world.resource::<Ragdolls>().pushes, 1);
+    }
+
+    #[test]
+    fn a_push_waits_until_the_ragdoll_is_there() {
+        let (mut world, _) = killed(false, false, false);
+        pushed(&mut world, Some([0.0, 0.0, 95.0]), [0.0, 300.0, 0.0]);
+        unload(&mut world);
+        run_start(&mut world);
+        run_start(&mut world);
+        assert!(!world.resource::<PhysState>().world.has_ragdoll(KILLED) && game(&world).other.vehicle_hits.push_waits(None));
+        assert!(game(&world).other.vehicle_hits.bodies.is_empty());
+        reload(&mut world);
+        run_start(&mut world);
+        let speed = world.resource::<PhysState>().world.ragdoll_center_speed(KILLED).unwrap();
+        assert!((speed - 300.0).abs() < 1.0, "{speed}");
+        // One whose ragdoll never comes is let go.
+        let (mut world, _) = killed(false, false, false);
+        pushed(&mut world, None, [0.0, 300.0, 0.0]);
+        unload(&mut world);
+        for _ in 0..fnv_game::vehicle_hits::PUSH_FRAMES {
+            run_start(&mut world);
+        }
+        assert!(!game(&world).other.vehicle_hits.push_waits(None));
     }
 }

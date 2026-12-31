@@ -569,6 +569,10 @@ unregistered `NVF…` physical sound falloff bridge functions (not in
 `NVFClearAllSoundFalloffs`.
 All nine calls require both `game.write` and `audio.control`.
 
+Likewise unregistered, and with `game.write` alone: `NVFPushBody`, `NVFBodyPosition`,
+`NVFVehicleShape` and `NVFClearVehicleShapes` (`fnv_game::vehicle_hits`;
+`docs/codemods/api-0.4.md` §21).
+
 The gate is `Game::invoke_gameplay_extender`: the unrestricted dispatcher also has disk
 and script-loading commands. Which more to let through is an open question (#10036).
 

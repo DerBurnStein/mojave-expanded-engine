@@ -18,6 +18,8 @@ pub const VEHICLE_PHYS_ID_BASE: u32 = 0xFE7F_6000;
 
 pub const MAX_VEHICLES_IN_WORLD: usize = 128;
 pub const MAX_VEHICLE_WHEELS: usize = 8;
+/// The most boxes one vehicle's shape may have ([`PhysWorld::set_vehicle_shapes`]).
+pub const MAX_VEHICLE_SHAPES: usize = 16;
 pub const MAX_VEHICLE_LINVEL_MPS: f32 = 120.0;
 pub const MAX_VEHICLE_ANGVEL_RAD: f32 = 12.0;
 pub const MAX_VEHICLE_FORCE_N: f32 = 1_000_000.0;
@@ -35,6 +37,18 @@ pub enum DriveKind {
     Bike,
     HoverBoat,
     VtolAircraft,
+}
+
+/// One box of a vehicle's shape ([`PhysWorld::set_vehicle_shapes`]), in vehicle-local game
+/// units (+X right, +Y forward, +Z up).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VehicleShape {
+    pub centre: [f32; 3],
+    pub half_extents: [f32; 3],
+    /// Quaternion (x, y, z, w).
+    pub rotation: [f32; 4],
+    /// `0.0..=2.0`; the chassis box has 0.35.
+    pub friction: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -275,6 +289,8 @@ struct PendingForce {
 pub(crate) struct VehicleBody {
     pub body: RigidBodyHandle,
     pub collider: ColliderHandle,
+    /// The boxes of its shape, if it was given one ([`PhysWorld::set_vehicle_shapes`]).
+    pub shapes: Vec<ColliderHandle>,
     pub spec: VehicleSpawnSpec,
     pub controls: VehicleControls,
     pub ai_drive: Option<VehicleAiDrive>,
@@ -291,6 +307,15 @@ pub(crate) struct VehicleBody {
 
 fn finite3(v: [f32; 3]) -> bool {
     v.iter().all(|x| x.is_finite())
+}
+
+/// The object number of a chassis box whose vehicle has a shape ([`PhysWorld::set_vehicle_shapes`]).
+const BARE_CHASSIS: u16 = u16::MAX;
+
+/// Whether `owner` is such a chassis box: there for the ground, the world and loose things,
+/// and for no query.
+pub(crate) fn is_bare_chassis(owner: Owner) -> bool {
+    matches!(owner, Owner::Ref { object: BARE_CHASSIS, layer: layers::NON_COLLIDABLE, .. })
 }
 
 fn sanitize_quat(q: [f32; 4]) -> Option<Rotation> {
@@ -433,6 +458,7 @@ impl PhysWorld {
             VehicleBody {
                 body: body_handle,
                 collider: collider_handle,
+                shapes: Vec::new(),
                 spec,
                 controls: VehicleControls::default(),
                 ai_drive: None,
@@ -446,6 +472,66 @@ impl PhysWorld {
                 pending_torques: Vec::new(),
             },
         );
+        Ok(())
+    }
+
+    /// Give a vehicle that is in the world a shape of boxes (at most [`MAX_VEHICLE_SHAPES`]; none
+    /// takes it away again). Actors' ragdolls, characters, shots and other rays then meet the
+    /// boxes, and its one chassis box is left for the ground, the world and loose things: the
+    /// boxes have no mass and touch none of those, so it drives as without them. Without this
+    /// call everything meets the chassis box, as before.
+    ///
+    /// A ragdoll over a hood needs the hood: the chassis box of a car is as high at its front as
+    /// in the middle, and a body struck by it stays upright before it [observed: the jeep of
+    /// Mojave Expanded, 2026-12-31].
+    pub fn set_vehicle_shapes(&mut self, vehicle_id: u32, shapes: &[VehicleShape]) -> Result<(), String> {
+        if shapes.len() > MAX_VEHICLE_SHAPES {
+            return Err(format!("a vehicle has at most {MAX_VEHICLE_SHAPES} shapes, not {}", shapes.len()));
+        }
+        let mut poses = Vec::with_capacity(shapes.len());
+        for (i, s) in shapes.iter().enumerate() {
+            if !finite3(s.centre) || !finite3(s.half_extents) || s.half_extents.iter().any(|h| *h <= 0.0) {
+                return Err(format!("vehicle shape {i}: the centre must be finite and the half extents above 0"));
+            }
+            if !(0.0..=2.0).contains(&s.friction) {
+                return Err(format!("vehicle shape {i}: the friction must be in 0..=2"));
+            }
+            let turn = sanitize_quat(s.rotation).filter(|_| s.rotation.iter().any(|q| q.abs() > 1e-3));
+            poses.push(turn.ok_or_else(|| format!("vehicle shape {i}: the rotation is no quaternion"))?);
+        }
+        let k = self.k;
+        let Some(v) = self.vehicles.get_mut(&vehicle_id) else { return Err(format!("unknown vehicle {vehicle_id}")) };
+        let (body, chassis, old) = (v.body, v.collider, std::mem::take(&mut v.shapes));
+        for h in old {
+            self.w.remove_collider(h);
+        }
+        let owner = |object: u16, layer: u8| Owner::Ref { form_id: vehicle_id, object, layer }.encode();
+        // Characters go by the layer, rays and other queries by [`is_bare_chassis`]; the
+        // solver's contacts by `RagdollHooks`.
+        if let Some(c) = self.w.colliders.get_mut(chassis) {
+            c.user_data = if shapes.is_empty() { owner(0, layers::PROPS) } else { owner(BARE_CHASSIS, layers::NON_COLLIDABLE) };
+        }
+        let groups = InteractionGroups::new(Group::ALL, Group::ALL.difference(crate::character::CHARACTER_SOLVER), InteractionTestMode::And);
+        let mut made = Vec::with_capacity(shapes.len());
+        for (i, (s, rotation)) in shapes.iter().zip(poses).enumerate() {
+            let [x, y, z] = s.half_extents.map(|h| h * k);
+            let at = Vector::new(s.centre[0] * k, s.centre[1] * k, s.centre[2] * k);
+            let c = ColliderBuilder::cuboid(x, y, z)
+                .position(Pose::from_parts(at, rotation))
+                .density(0.0)
+                .friction(s.friction)
+                .restitution(0.05)
+                .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS)
+                .collision_groups(groups)
+                .solver_groups(groups)
+                .user_data(owner(i as u16 + 1, layers::PROPS))
+                .build();
+            made.push(self.w.insert_collider(c, Some(body)));
+        }
+        if let Some(v) = self.vehicles.get_mut(&vehicle_id) {
+            v.shapes = made;
+        }
+        self.mark_dirty(crate::world::DirtyBy::Other);
         Ok(())
     }
 
@@ -1538,8 +1624,8 @@ impl PhysWorld {
         let mut events = Vec::new();
         for (&vid, v) in &self.vehicles {
             let threshold = v.spec.tuning.impact_threshold.max(10.0);
-            for pair in self.w.contact_pairs_with(v.collider) {
-                let other_c = if pair.collider1 == v.collider {
+            for (own, pair) in std::iter::once(v.collider).chain(v.shapes.iter().copied()).flat_map(|c| self.w.contact_pairs_with(c).map(move |p| (c, p))) {
+                let other_c = if pair.collider1 == own {
                     pair.collider2
                 } else {
                     pair.collider1
@@ -1570,7 +1656,7 @@ impl PhysWorld {
                 let mut best_point = [0.0f32; 3];
                 let mut best_normal = [0.0f32, 0.0, 1.0];
                 for manifold in pair.manifolds() {
-                    let n = if pair.collider1 == v.collider {
+                    let n = if pair.collider1 == own {
                         manifold.data.normal
                     } else {
                         -manifold.data.normal
@@ -1579,10 +1665,10 @@ impl PhysWorld {
                         let imp = pt.data.impulse.abs();
                         if imp > best_imp {
                             best_imp = imp;
-                            let world_p = if pair.collider1 == v.collider {
-                                self.w.colliders.get(v.collider).map(|c| c.position().transform_point(pt.local_p1))
+                            let world_p = if pair.collider1 == own {
+                                self.w.colliders.get(own).map(|c| c.position().transform_point(pt.local_p1))
                             } else {
-                                self.w.colliders.get(v.collider).map(|c| c.position().transform_point(pt.local_p2))
+                                self.w.colliders.get(own).map(|c| c.position().transform_point(pt.local_p2))
                             };
                             if let Some(wp) = world_p {
                                 best_point = [wp.x / k, wp.y / k, wp.z / k];
@@ -2629,5 +2715,128 @@ mod tests {
             end_dist < start_dist - 100.0,
             "winch with winch_speed==0 should snap rest length and reel body closer: start={start_dist}, end={end_dist}"
         );
+    }
+
+    /// The car of these tests: its chassis box 84 units high all over, its shape a hood
+    /// 28 units lower in front and a cab behind.
+    const CAR: u32 = VEHICLE_PHYS_ID_BASE + 7;
+    fn car_at(position: [f32; 3]) -> VehicleSpawnSpec {
+        VehicleSpawnSpec { half_extents: [42.0, 84.0, 42.0], ..buggy_at(position) }
+    }
+    fn car_shape() -> [VehicleShape; 2] {
+        let part = |centre, half_extents| VehicleShape { centre, half_extents, rotation: [0.0, 0.0, 0.0, 1.0], friction: 0.1 };
+        [part([0.0, 50.0, -14.0], [42.0, 34.0, 28.0]), part([0.0, -34.0, 0.0], [42.0, 50.0, 42.0])]
+    }
+
+    /// Its place and turn after some seconds of driving round a bend and over a kerb.
+    fn drive(shapes: &[VehicleShape]) -> VehicleTelemetry {
+        let mut w = flat_ground_world();
+        let kerb = static_box([60.0, 10.0, 3.0], layers::STATIC);
+        w.add_ref(&RefPose { form_id: 2, position: [0.0, 260.0, 0.0], rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], scale: 1.0 }, &[kerb]);
+        w.add_vehicle(CAR, car_at([0.0, 0.0, 70.0])).unwrap();
+        w.set_vehicle_shapes(CAR, shapes).unwrap();
+        for i in 0..360 {
+            let steer = if i > 200 { 0.6 } else { 0.0 };
+            w.set_vehicle_controls(CAR, VehicleControls { throttle: if i > 60 { 1.0 } else { 0.0 }, steer, ..Default::default() });
+            w.step();
+        }
+        w.vehicle_state(CAR).unwrap()
+    }
+
+    #[test]
+    fn a_vehicle_drives_the_same_with_a_shape_and_without() {
+        let bare = drive(&[]);
+        assert!(bare.pos[1] > 300.0, "it drove over the kerb: {:?}", bare.pos);
+        // One of its boxes hangs into the ground: it must not matter.
+        let mut shape = car_shape().to_vec();
+        shape.push(VehicleShape { centre: [0.0, 0.0, -80.0], half_extents: [42.0, 84.0, 20.0], rotation: [0.0, 0.0, 0.0, 1.0], friction: 2.0 });
+        let shaped = drive(&shape);
+        for i in 0..3 {
+            assert!((shaped.pos[i] - bare.pos[i]).abs() < 0.5, "{:?}, without a shape {:?}", shaped.pos, bare.pos);
+        }
+        for i in 0..4 {
+            assert!((shaped.rot[i] - bare.rot[i]).abs() < 0.01, "{:?}, without a shape {:?}", shaped.rot, bare.rot);
+        }
+    }
+
+    /// How high over the ground a body dropped on the front of the standing car is after a
+    /// while, and how high a ray from above finds the car there.
+    fn dropped_on_the_front(shapes: &[VehicleShape]) -> (f32, f32) {
+        use fnv_collide::ragdoll::{Ragdoll, RagdollBody};
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+        let mut w = flat_ground_world();
+        w.add_vehicle(CAR, car_at([0.0, 0.0, 70.0])).unwrap();
+        w.set_vehicle_shapes(CAR, shapes).unwrap();
+        w.set_vehicle_controls(CAR, VehicleControls { brake: 1.0, handbrake: true, ..Default::default() });
+        for _ in 0..90 {
+            w.step();
+        }
+        let car = w.vehicle_state(CAR).unwrap().pos;
+        let over = [car[0], car[1] + 60.0, car[2] + 150.0];
+        w.update_queries();
+        let hit = w.queries().ray(over, [0.0, 0.0, -1.0], 400.0, &Filter::default()).unwrap();
+        assert!(matches!(hit.owner, Owner::Ref { form_id: CAR, .. }), "{:?}", hit.owner);
+        let object = CollisionObject {
+            node: Some("Bip01 Pelvis".into()),
+            node_block: 0,
+            node_transform: Iso::IDENTITY,
+            body_transform: Iso::IDENTITY,
+            motion: Motion::Dynamic,
+            layer: layers::BIPED,
+            mass: 10.0,
+            friction: 1.0,
+            restitution: 0.0,
+            shape: Shape::Box { half_extents: [6.0, 6.0, 6.0] }.into(),
+            shell: 0.0,
+            material: None,
+            wind: false,
+        };
+        let body = RagdollBody { object, linear_damping: 0.1, angular_damping: 0.05, stored: Iso::IDENTITY, unit: 7.0, inertia: None };
+        let data = std::sync::Arc::new(Ragdoll { bodies: vec![body], joints: vec![], problems: vec![] });
+        let at = [over[0], over[1], car[2] + 60.0];
+        let nodes = [Iso { translation: at, ..Iso::IDENTITY }];
+        w.add_ragdoll(&crate::ragdoll::RagdollStart { form_id: 0x10, ragdoll: &data, scale: 1.0, nodes: &nodes, velocity: [0.0; 3], parts: &[], asleep: false });
+        for _ in 0..60 {
+            w.step();
+        }
+        let body = w.ragdoll_center(0x10).unwrap()[2];
+        assert_eq!(w.ragdoll_bone_center(0x10, "bip01 pelvis"), w.ragdoll_center(0x10));
+        assert_eq!(w.ragdoll_bone_center(0x10, "Bip01 Head"), None);
+        (body - w.vehicle_state(CAR).unwrap().pos[2], over[2] - hit.distance - car[2])
+    }
+
+    #[test]
+    fn bodies_and_rays_meet_a_vehicles_shape_instead_of_its_box() {
+        let near = |a: f32, b: f32| (a - b).abs() < 2.5;
+        let (body, ray) = dropped_on_the_front(&[]);
+        assert!(near(body, 48.0) && near(ray, 42.0), "without a shape on the box: {body}, {ray}");
+        let (body, ray) = dropped_on_the_front(&car_shape());
+        assert!(near(body, 20.0) && near(ray, 14.0), "on the hood: {body}, {ray}");
+    }
+
+    #[test]
+    fn a_vehicles_shape_is_refused_when_it_is_no_shape_and_can_be_taken_away() {
+        let mut w = flat_ground_world();
+        assert!(w.set_vehicle_shapes(CAR, &car_shape()).is_err(), "no such vehicle");
+        w.add_vehicle(CAR, car_at([0.0, 0.0, 70.0])).unwrap();
+        let [hood, _] = car_shape();
+        assert!(w.set_vehicle_shapes(CAR, &[hood; MAX_VEHICLE_SHAPES + 1]).is_err());
+        for bad in [
+            VehicleShape { half_extents: [1.0, 0.0, 1.0], ..hood },
+            VehicleShape { centre: [f32::NAN, 0.0, 0.0], ..hood },
+            VehicleShape { friction: 3.0, ..hood },
+            VehicleShape { rotation: [0.0; 4], ..hood },
+        ] {
+            assert!(w.set_vehicle_shapes(CAR, &[bad]).is_err(), "{bad:?}");
+        }
+        assert!(w.vehicles[&CAR].shapes.is_empty());
+        let colliders = w.w.colliders.len();
+        w.set_vehicle_shapes(CAR, &[hood; MAX_VEHICLE_SHAPES]).unwrap();
+        assert_eq!(w.w.colliders.len(), colliders + MAX_VEHICLE_SHAPES);
+        w.set_vehicle_shapes(CAR, &[]).unwrap();
+        assert_eq!(w.w.colliders.len(), colliders);
+        w.set_vehicle_shapes(CAR, &car_shape()).unwrap();
+        assert!(w.remove_vehicle(CAR));
+        assert_eq!(w.w.colliders.len(), colliders - 1, "its boxes go with it");
     }
 }

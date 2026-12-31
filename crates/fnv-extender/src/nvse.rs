@@ -714,6 +714,7 @@ pub(crate) fn gameplay_call(g: &mut Game, name: &str, subject: Option<FormId>, a
         .or_else(|| crate::nvse_refs::call(g, name, subject, args))
         .or_else(|| crate::nvse_leveled::call(g, name, args))
         .or_else(|| crate::nvse_traits::codemod_sound_call(g, name, args))
+        .or_else(|| crate::nvse_vehicle_hits::call(g, name, subject, args))
 }
 
 pub(crate) fn actor_receiver(g: &Game, r: FormId) -> bool {

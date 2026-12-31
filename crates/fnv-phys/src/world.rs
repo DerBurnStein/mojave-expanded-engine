@@ -2420,6 +2420,10 @@ impl Filter {
 
     fn accepts(&self, c: &Collider, bodies: &RigidBodySet) -> bool {
         let Some(owner) = Owner::decode(c.user_data) else { return false };
+        // A vehicle with a shape of boxes is met there, not at its chassis box.
+        if crate::vehicles::is_bare_chassis(owner) {
+            return false;
+        }
         if self.no_terrain && matches!(owner, Owner::Terrain { .. }) {
             return false;
         }

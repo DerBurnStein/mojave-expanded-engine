@@ -7033,6 +7033,31 @@ pub(crate) mod tests {
         assert_eq!(game.world.peek(actor).unwrap().rot[2], want);
     }
 
+    /// One knocked down on its way has no character from that frame on: nothing invisible
+    /// stands where it was struck, in the way of the vehicle that struck it.
+    #[test]
+    fn a_walker_knocked_down_loses_its_character_in_that_frame() {
+        use fnv_game::unconscious::{Cause, KnockOut};
+        let forms = Box::leak(Box::new(actor_forms(vec![])));
+        let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
+        let mut game = game(fnv_sim::World::new(forms, refs, Default::default()));
+        let feet = [0.0; 3];
+        let actor = game.world.place(OTHER, Some(FormId(0x200)), feet, [0.0; 3], 1).unwrap();
+        let mut residents = Residents::build(&empty_world_data(), &[], Clock { hour: Some(12.0), days_passed: Some(0.0), rate: 0.0 }, 100.0, true).unwrap();
+        residents.core.add_resident(actor, OTHER.0, false, 1.0, feet, actor.to_string(), false);
+        residents.core.ai.add(&game, actor).unwrap();
+        residents.core.ai.agents.get_mut(&actor).unwrap().activity = Activity::Travelling;
+        let mut phys = PhysState::default();
+        let cell = phys.cell_at(feet);
+        phys.cells.insert(cell, nvf_play::phys::LoadedCell::default());
+        assert!(phys.add_npc(actor.0, feet));
+        residents.core.drop_characters(&game, &mut phys);
+        assert!(phys.npcs.contains_key(&actor.0), "it walks on");
+        game.extra.entry(actor).or_default().knocked_out = Some(KnockOut { cause: Cause::KnockedDown, at: 0.0, facing_up: None, left_up: None, held: false, rising: None, pushed: false, shove: None });
+        residents.core.drop_characters(&game, &mut phys);
+        assert!(!phys.npcs.contains_key(&actor.0));
+    }
+
     /// A fleeing actor runs away from the attacker behind it: no lock on the attacker
     /// (`npc_combat::runs_off`), so it is drawn at its walker's heading along its way and
     /// does not strafe (its step is drawn forward, `nav::step_motion`). Locked as a flight

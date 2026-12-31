@@ -554,6 +554,30 @@ fn sound_falloff_requires_audio_control_and_is_purged_with_its_owner() {
     assert_ne!(game.traits.falloff_revision, revision);
 }
 
+/// The calls for hits by a vehicle (`fnv_game::vehicle_hits`) reach the game with `game.write`
+/// alone, and answer with numbers and text.
+#[test]
+fn a_mod_shapes_its_vehicle_and_pushes_a_body_through_script_call() {
+    let fixture_game = WorldFixture::new();
+    let mut game = fixture_game.game();
+    let mut host = host();
+    host.load(&allowed(), &fixture("", "", "", "", "")).unwrap();
+    let mut tier = host.mods[0].gameplay.take().unwrap();
+    let bridge = tier.store.data().bridge.clone();
+    let data = tier.store.data_mut();
+    let numbers = |n: &[f64]| n.iter().map(|&n| types::Value::Number(n)).collect::<Vec<_>>();
+    let mut say = |name: &str, on, args: Vec<types::Value>, game: &mut Game| {
+        let call = script::Host::call(data, name.into(), on, args);
+        bridge.drive(&mut host, Some(game), call).unwrap()
+    };
+    let shape = [vec![types::Value::Text("jeep".into())], numbers(&[0.0, 50.0, 10.0, 30.0, 40.0, 12.0])].concat();
+    assert!(matches!(say("NVFVehicleShape", None, shape, &mut game), Ok(types::Value::Number(n)) if n == 1.0));
+    assert!(matches!(say("NVFPushBody", Some(PLAYER), numbers(&[0.0, 300.0, 0.0]), &mut game), Ok(types::Value::Number(n)) if n == 0.0));
+    assert!(matches!(say("NVFBodyPosition", Some(PLAYER), vec![], &mut game), Ok(types::Value::Text(t)) if t.is_empty()));
+    assert!(say("NVFPushBody", Some(PLAYER), numbers(&[0.0, f64::NAN, 0.0]), &mut game).is_err());
+    assert_eq!(game.other.vehicle_hits.shape("jeep").len(), 1);
+}
+
 #[test]
 fn script_call_enforces_capability_and_numeric_targets() {
     let fixture_game = WorldFixture::new();

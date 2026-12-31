@@ -461,3 +461,30 @@ with no mod at all. A mod can do two things around it.
   of the screen but their widths and radii in logical pixels; with the size you can
   convert between the two, for example to place a dot at a given distance inside a circle.
 - Luau: `local s = nvf.screen_v04.size()` then `s.width`, `s.height`.
+
+### 21. Bodies and vehicles (called by name, `game.write`)
+Four calls for a vehicle that hits people. They have no table in `nvf`: call them with
+`script.call(name, actor, { ... })`. A build without them answers with the error "unknown
+gameplay function".
+- `NVFPushBody`, on an actor, `{ dvx, dvy, dvz [, px, py, pz] }`: change the velocity of the
+  limb nearest to the point by `dv` (game units a second, at most 2000 on each axis), and
+  turn it as a blow there would; without a point it is the pelvis. 1 when the push was
+  taken, 0 when the actor stands. It works from the `knock-down` on, in the same frame too,
+  and on the dead; a push waits up to 30 frames for the ragdoll. An actor knocked down and
+  pushed goes limp in that frame; one only knocked down may do so a frame later. With
+  pushes at the shins, the hips and the head you can throw a body over a hood. If the hit
+  kills, knock down first, then kill.
+- `NVFBodyPosition`, on an actor: where the trunk of its fallen body is, as the text
+  "x y z", or "" while it has no ragdoll (and at the very first question). The actor's own
+  position stays where it stood.
+- `NVFVehicleShape`, `{ vehicle_key, cx, cy, cz, hx, hy, hz [, friction [, qx, qy, qz, qw]] }`:
+  add a box (centre and half extents in the vehicle's own units, +Y forward; friction 0 to
+  2, 0.35 if left out) to the shape of the vehicles you spawn under that key; the answer is
+  how many it has, at most 16. Fallen bodies, people and shots then meet the boxes, and the
+  one box of `half-extents` is left for the ground, the world and loose things, so it
+  drives as before. It is read when the vehicle's body is made: call it before
+  `spawn-vehicle`, and again after a load. The keys are shared by all mods: put your mod's
+  name in front.
+- `NVFClearVehicleShapes`, `{ vehicle_key }`: vehicles made from now on have only their one
+  box again.
+- In co-op these calls act on this game only.

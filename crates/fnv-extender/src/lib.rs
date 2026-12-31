@@ -93,4 +93,5 @@ pub mod nvse_traits;
 pub mod nvse_ttw;
 pub mod nvse_unlisted;
 pub mod nvse_unlisted2;
+pub mod nvse_vehicle_hits;
 pub mod nvse_vheyes;

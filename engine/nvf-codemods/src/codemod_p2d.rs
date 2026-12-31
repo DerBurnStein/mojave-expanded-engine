@@ -801,6 +801,21 @@ fn find_safe_dismount_spot(
     candidates[0]
 }
 
+/// Give a vehicle just made the shape its mod named for its key (`NVFVehicleShape`), if any.
+fn give_shape(world: &mut fnv_phys::PhysWorld, phys_id: u32, key: &str, boxes: &[fnv_game::vehicle_hits::VehicleBox]) {
+    if boxes.is_empty() {
+        return;
+    }
+    let shapes: Vec<fnv_phys::VehicleShape> = boxes
+        .iter()
+        .map(|b| fnv_phys::VehicleShape { centre: b.centre, half_extents: b.half_extents, rotation: b.rotation, friction: b.friction })
+        .collect();
+    match world.set_vehicle_shapes(phys_id, &shapes) {
+        Ok(()) => info!("codemod[vehicles]: {key}: people and bodies meet a shape of {} boxes", shapes.len()),
+        Err(e) => warn!("codemod[vehicles]: {key}: its shape is not used: {e}"),
+    }
+}
+
 /// Pre-physics sync: spawn/despawn vehicle bodies in `PhysWorld`, push controls/forces/torques,
 /// and apply pending mount/dismount transitions (updating `PlayerSeat`).
 pub(crate) fn pre_physics_vehicles(
@@ -809,6 +824,7 @@ pub(crate) fn pre_physics_vehicles(
     phys: Option<ResMut<nvf_play::phys::PhysState>>,
     mut seat: ResMut<nvf_play::furniture::PlayerSeat>,
     mut player: ResMut<nvf_play::player::Player>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
 ) {
     let Some(bridge) = bridge else { return };
     let Some(mut phys) = phys else { return };
@@ -842,6 +858,8 @@ pub(crate) fn pre_physics_vehicles(
                 Ok(()) => {
                     v.spawned_in_phys = true;
                     just_spawned = true;
+                    let hits = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game.other.vehicle_hits);
+                    give_shape(&mut phys.world, v.phys_id, &v.vehicle_key, hits.map_or(&[], |h| h.shape(&v.vehicle_key)));
                 }
                 Err(e) => {
                     warn!("codemod[vehicles]: failed to spawn physics body for {}: {e}", v.vehicle_key);

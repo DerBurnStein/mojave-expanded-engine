@@ -40,6 +40,7 @@ impl Plugin for KnockoutsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<KnockoutShows>()
             .add_systems(Update, show_knockouts.after(nvf_play::PlaySet::Activation))
+            .add_systems(Update, fall_when_pushed.after(show_knockouts).after(nvf_play::PlaySet::Scripts).before(crate::residents::drive))
             .add_systems(PostUpdate, lay_over.before(bevy::transform::TransformSystems::Propagate))
             .add_systems(Last, report);
     }
@@ -185,6 +186,77 @@ pub(crate) fn left_up(rig: &ActorRig, globals: &Query<&GlobalTransform>) -> Opti
     left_side_up(&points)
 }
 
+/// An actor of [`Shown`] that falls.
+type Falling<'a, 'w> = (Entity, &'a RefVisual, &'a ActorRig, Option<&'a Locomotion>, &'a mut Mut<'w, Transform>, &'a GlobalTransform, Option<&'a crate::outfits::Dressed>);
+
+/// The actor, knocked out, goes limp where it stands.
+#[allow(clippy::too_many_arguments)]
+fn fall(
+    (e, r, rig, lo, t, gt, dressed): Falling,
+    game: &mut fnv_game::game::Game,
+    data: Option<&GameData>,
+    phys: Option<&PhysState>,
+    ragdolls: &mut Ragdolls,
+    shows: &mut KnockoutShows,
+    actor_world: Option<&crate::actors::ActorWorld>,
+    commands: &mut Commands,
+) {
+    let id = fnv_sim::FormId(r.0);
+    let templates = crate::ragdoll::worn_templates(actor_world, dressed.map_or(&[][..], |d| &d.worn));
+    let mut body = data.and_then(|d| ragdolls.corpse(d, rig, &templates));
+    if let Some(v) = game.take_shove(id) {
+        if let Some(b) = body.as_mut() {
+            b.velocity = v;
+        }
+        info!("knockout: {:08X} thrown at ({:.0}, {:.0}, {:.0}) units/s", r.0, v[0], v[1], v[2]);
+    }
+    let falls = body.is_some() && phys.is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
+    let clip = lo.filter(|lo| !falls && !lo.set.death.is_empty()).map(|lo| lo.set.death[(r.0 as usize) % lo.set.death.len()].clone());
+    let stood = **t;
+    if clip.is_none() && !falls {
+        t.rotate_local_x(-std::f32::consts::FRAC_PI_2);
+    }
+    info!("knockout: {:08X} falls ({})", r.0, if falls { "ragdoll" } else if clip.is_some() { "death pose" } else { "laid down" });
+    shows.fell += 1;
+    shows.ragdolls += usize::from(falls);
+    let mut ec = commands.entity(e);
+    ec.insert((Dying { clip, t: 0.0 }, KnockedOut { stood, face_up: None, left_up: None, phase: Phase::Down }));
+    ec.remove::<Flinch>();
+    if let Some(mut c) = body {
+        // Not falling, it lies without its ragdoll already (`ragdoll::unbuilt`).
+        c.laid_out = !falls;
+        c.fell_here = true;
+        ec.insert(c);
+    }
+}
+
+/// Those a code mod knocked down and pushed (`fnv_game::vehicle_hits`) go limp in the frame
+/// of the call: [`show_knockouts`] may have run before the scripts, and a body struck by a
+/// vehicle at speed is well inside it a frame later. Nobody else falls here.
+#[allow(clippy::too_many_arguments)]
+fn fall_when_pushed(
+    mut commands: Commands,
+    script: Option<ResMut<ScriptState>>,
+    data: Option<Res<GameData>>,
+    phys: Option<Res<PhysState>>,
+    mut ragdolls: ResMut<Ragdolls>,
+    mut shows: ResMut<KnockoutShows>,
+    mut actors: Query<Shown>,
+    actor_world: Option<Res<crate::actors::ActorWorld>>,
+) {
+    let waits = |s: &ScriptState| s.rt.as_ref().is_some_and(|rt| rt.game.other.vehicle_hits.push_waits(None));
+    let Some(mut script) = script.filter(|s| waits(s)) else { return };
+    let Some(rt) = script.rt.as_mut() else { return };
+    for (e, r, rig, lo, mut t, gt, ko, dying, _, dressed) in &mut actors {
+        let id = fnv_sim::FormId(r.0);
+        let limp = ko.is_some() || dying || rt.game.is_dead(id);
+        if limp || !rt.game.other.vehicle_hits.push_waits(Some(id)) || !rt.game.knockout(id).is_some_and(|k| k.lying()) {
+            continue;
+        }
+        fall((e, r, rig, lo, &mut t, gt, dressed), &mut rt.game, data.as_deref(), phys.as_deref(), &mut ragdolls, &mut shows, actor_world.as_deref(), &mut commands);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_knockouts(
     time: Res<Time>,
@@ -210,32 +282,7 @@ fn show_knockouts(
             if !down || dying || rt.game.is_dead(id) {
                 continue;
             }
-            let templates = crate::ragdoll::worn_templates(actor_world.as_deref(), dressed.map_or(&[][..], |d| &d.worn));
-            let mut body = data.as_deref().and_then(|d| ragdolls.corpse(d, rig, &templates));
-            if let Some(v) = rt.game.take_shove(id) {
-                if let Some(b) = body.as_mut() {
-                    b.velocity = v;
-                }
-                info!("knockout: {:08X} thrown at ({:.0}, {:.0}, {:.0}) units/s", r.0, v[0], v[1], v[2]);
-            }
-            let falls = body.is_some() && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
-            let clip = lo.filter(|lo| !falls && !lo.set.death.is_empty()).map(|lo| lo.set.death[(r.0 as usize) % lo.set.death.len()].clone());
-            let stood = *t;
-            if clip.is_none() && !falls {
-                t.rotate_local_x(-std::f32::consts::FRAC_PI_2);
-            }
-            info!("knockout: {:08X} falls ({})", r.0, if falls { "ragdoll" } else if clip.is_some() { "death pose" } else { "laid down" });
-            shows.fell += 1;
-            shows.ragdolls += usize::from(falls);
-            let mut ec = commands.entity(e);
-            ec.insert((Dying { clip, t: 0.0 }, KnockedOut { stood, face_up: None, left_up: None, phase: Phase::Down }));
-            ec.remove::<Flinch>();
-            if let Some(mut c) = body {
-                // Not falling, it lies without its ragdoll already (`ragdoll::unbuilt`).
-                c.laid_out = !falls;
-                c.fell_here = true;
-                ec.insert(c);
-            }
+            fall((e, r, rig, lo, &mut t, gt, dressed), &mut rt.game, data.as_deref(), phys.as_deref(), &mut ragdolls, &mut shows, actor_world.as_deref(), &mut commands);
             continue;
         };
         if rt.game.is_dead(id) {
@@ -706,5 +753,67 @@ mod side_tests {
         assert_eq!(left_side_up(&on_left_side), Some(false));
         assert_eq!(left_side_up(&[(Vec3::new(-10.0, 0.0, 3.0), Vec3::new(10.0, 0.0, 3.0))]), None, "on its back: level");
         assert_eq!(left_side_up(&[]), None);
+    }
+}
+
+#[cfg(test)]
+mod pushed_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use fnv_game::unconscious::{Cause, KnockOut};
+    use fnv_sim::FormId;
+
+    fn actor(world: &mut World, id: u32) -> Entity {
+        let rig = ActorRig { reference: id, base: 1, body: 1, skeleton: String::new(), skel: Arc::default(), nodes: vec![], base_scale: 1.0 };
+        world.spawn((RefVisual(id), rig, Transform::IDENTITY, GlobalTransform::IDENTITY)).id()
+    }
+
+    /// Those a code mod pushes fall in the system after the scripts, everybody else where
+    /// they always did.
+    #[test]
+    fn only_a_pushed_body_falls_right_after_the_scripts() {
+        let mut world = World::new();
+        world.init_resource::<Ragdolls>();
+        world.init_resource::<KnockoutShows>();
+        let mut script = ScriptState::over_plugins(&[]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        for id in [0x10, 0x11] {
+            game.extra.entry(FormId(id)).or_default().knocked_out = Some(KnockOut { cause: Cause::KnockedDown, at: 0.0, facing_up: None, left_up: None, held: false, rising: None, pushed: false, shove: Some([0.0, 50.0, 0.0]) });
+        }
+        assert!(game.push_body(FormId(0x10), None, [0.0, 300.0, 0.0]));
+        assert!(!game.push_body(FormId(0x12), None, [0.0, 300.0, 0.0]), "it stands");
+        world.insert_resource(script);
+        let [pushed, thrown, stands] = [0x10, 0x11, 0x12].map(|id| actor(&mut world, id));
+        world.run_system_once(fall_when_pushed).unwrap();
+        assert!(world.get::<KnockedOut>(pushed).is_some() && world.get::<Dying>(pushed).is_some());
+        for e in [thrown, stands] {
+            assert!(world.get::<KnockedOut>(e).is_none() && world.get::<Dying>(e).is_none());
+        }
+        assert_eq!(world.resource::<KnockoutShows>().fell, 1);
+        world.run_system_once(fall_when_pushed).unwrap();
+        assert_eq!(world.resource::<KnockoutShows>().fell, 1, "once");
+        let game = &mut world.resource_mut::<ScriptState>().into_inner().rt.as_mut().unwrap().game;
+        assert_eq!((game.take_shove(FormId(0x10)), game.take_shove(FormId(0x11))), (None, Some([0.0, 50.0, 0.0])));
+        assert!(game.other.vehicle_hits.push_waits(None), "the push itself is for its ragdoll");
+    }
+
+    /// The fall comes after the scripts and before the residents, who take a fallen actor's
+    /// character away (`Core::drop_characters`), in the same frame.
+    #[test]
+    fn a_pushed_body_falls_between_the_scripts_and_the_residents() {
+        use bevy::ecs::schedule::Schedules;
+        fn scripts() {}
+        let mut app = App::new();
+        app.add_plugins(KnockoutsPlugin);
+        let mut update = app.world_mut().resource_mut::<Schedules>().remove(Update).unwrap();
+        // As the game adds them, but in the order that would run them the wrong way round.
+        update.add_systems(crate::residents::drive.after(nvf_play::PlaySet::Scripts));
+        update.add_systems(scripts.in_set(nvf_play::PlaySet::Scripts));
+        update.initialize(app.world_mut()).unwrap();
+        let names: Vec<_> = update.systems().unwrap().map(|(_, s)| s.name().to_string()).collect();
+        let at = |suffix: &str| names.iter().position(|n| n.ends_with(suffix)).unwrap_or_else(|| panic!("{suffix}: {names:?}"));
+        let order = ["::scripts", "knockouts::fall_when_pushed", "residents::drive"].map(at);
+        assert!(order.is_sorted(), "{order:?} of {names:?}");
+        assert!(at("knockouts::show_knockouts") < order[1]);
     }
 }

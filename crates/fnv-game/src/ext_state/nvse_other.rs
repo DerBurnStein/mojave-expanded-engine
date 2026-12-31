@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// "changes are NOT savebaked" [documented]; the rest [hypothesis]).
 #[derive(Debug, Default)]
 pub struct OtherState {
+    /// Pushes on lying bodies, where they are, and vehicles' shapes, for code mods.
+    pub vehicle_hits: crate::vehicle_hits::VehicleHits,
     pub drivables: crate::drivables::DrivablesState,
     pub ccc: crate::ext_state::nvse_jip_ccc::CccState,
     /// Bounded SetMaxAniso request; last call wins until the renderer consumes it. Not saved.

@@ -81,9 +81,9 @@ pub use swim::Stroke;
 pub use vehicles::{
     DriveKind, VehicleAiArrived, VehicleAiDrive, VehicleControls, VehicleImpact,
     VehicleJointBreakReason, VehicleJointBroken, VehicleJointKind, VehicleJointSpec,
-    VehicleJointTarget, VehicleSpawnSpec, VehicleTelemetry, VehicleTuning, WheelSpec,
+    VehicleJointTarget, VehicleShape, VehicleSpawnSpec, VehicleTelemetry, VehicleTuning, WheelSpec,
     WheelTelemetry, MAX_AI_WAYPOINTS, MAX_VEHICLES_IN_WORLD, MAX_VEHICLE_JOINTS_IN_WORLD,
-    MAX_VEHICLE_WHEELS, VEHICLE_PHYS_ID_BASE,
+    MAX_VEHICLE_SHAPES, MAX_VEHICLE_WHEELS, VEHICLE_PHYS_ID_BASE,
 };
 pub use water::{PlacedWater, WaterArea};
 pub use world::{
