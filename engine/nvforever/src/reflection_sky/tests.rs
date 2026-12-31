@@ -20,6 +20,54 @@ fn day() -> Inputs {
     }
 }
 
+/// A colour in the light of another keeps its brightness and has the light's hue; without a
+/// light it is the same colour to the bit.
+#[test]
+fn a_sky_colour_in_the_light_keeps_its_brightness_alone() {
+    let luma = |v: Vec3| v.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    let (violet, light) = (Vec3::new(0.03, 0.035, 0.25), Vec3::new(0.2, 0.22, 0.28));
+    let got = in_the_light(violet, Some(light));
+    assert!((luma(got) - luma(violet)).abs() < 1e-6, "{got}");
+    assert!(near(got / got.x, light / light.x, 1e-4), "{got}");
+    for none in [None, Some(Vec3::ZERO), Some(Vec3::NAN)] {
+        assert_eq!(in_the_light(violet, none), violet);
+    }
+}
+
+/// A made-up morning: a violet zenith over a pale horizon, the sky's light nearly grey. With
+/// the dome's colours in that light no direction above the horizon is bluer than the light at
+/// any roughness, and what the sky sends back stays about as bright.
+#[test]
+fn a_violet_morning_reflects_the_colour_of_its_light() {
+    let light = Some(Vec3::new(0.2, 0.22, 0.28));
+    let sky = |light: Option<Vec3>| {
+        let dome = |c| in_the_light(c, light);
+        let inputs = Inputs::Outdoors {
+            horizon: dome(Vec3::new(0.48, 0.33, 0.34)),
+            lower: dome(Vec3::new(0.33, 0.46, 0.83)),
+            upper: dome(Vec3::new(0.03, 0.035, 0.25)),
+            ambient: Vec3::new(0.65, 0.65, 0.8),
+            sun: Vec3::ZERO,
+            sun_dir: Vec3::Y,
+            sky_scale: 0.88,
+            clip: true,
+            ground: None,
+        };
+        SkyContent::new(&inputs, &DomeProfile::fallback())
+    };
+    let (before, after) = (sky(None), sky(light));
+    for level in 0..SPECULAR_LEVELS {
+        for d in [Vec3::Y, Vec3::new(0.6, 0.8, 0.0), Vec3::new(0.0, 0.5, 0.866)] {
+            let (b, a) = (before.colour(d, level), after.colour(d, level));
+            println!("level {level} {d:?}: blue over red {:.2} before, {:.2} in the light; green {:.3}, {:.3}", b.z / b.x, a.z / a.x, b.y, a.y);
+            assert!(a.z / a.x < 1.5, "level {level} {d}: {a}");
+        }
+        let (b, a) = (before.colour(Vec3::Y, level), after.colour(Vec3::Y, level));
+        assert!(b.z / b.x > 1.7, "the morning is violet without it: {b}");
+        assert!((a.y / b.y - 1.0).abs() < 0.35, "{a} {b}");
+    }
+}
+
 fn dark(mut inputs: Inputs) -> Inputs {
     if let Inputs::Outdoors { sun, .. } = &mut inputs {
         *sun = Vec3::ZERO;

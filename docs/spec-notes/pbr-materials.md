@@ -698,6 +698,13 @@ it acts only with Authored materials on, and changes no picture without a pack.
     colours averaged in 16 steps of the sine of elevation, `DomeProfile`), times the sky's
     display scale (`SkyState::sky_scale`, the image space's LUM Ramp No Tex, as sky.wesl
     scales the dome);
+    Under Physical lighting that dome is not the one drawn: the weather's own colours are the
+    original's painted sky, whose top is violet in the morning, while everything without an
+    `_orm` takes the physical sky's diffuse cube as light and as reflection. Authored guns
+    were violet on what faces the sky at 6:30 [observed]. With `NVF_REFLECT_SKY_LIGHT=1` (read
+    once, off by default; `reflection_sky.rs` `in_the_light`) the three colours keep their
+    brightness and take the colour of that diffuse cube's texel straight up [design]. The
+    visual preset's `sky_saturation` never reached this cube;
   - outdoors, below the horizon, lit ground: an assumed albedo, a neutral warm grey of
     display value (0.33, 0.30, 0.25), linear about (0.089, 0.073, 0.051), under the light
     falling on level ground, the ambient light plus the directional light times the sine of

@@ -70,7 +70,7 @@ impl Plugin for PhysicalIblPlugin {
         if !nvf_assets::authored::physical_pbr() {
             return;
         }
-        app.init_resource::<PhysicalIblState>().init_resource::<SkyLight>().add_systems(
+        app.init_resource::<PhysicalIblState>().init_resource::<SkyLight>().init_resource::<SkyLightUp>().add_systems(
             Update,
             update_physical_ibl
                 .after(crate::sky::update_sky)
@@ -98,6 +98,12 @@ impl Plugin for PhysicalIblPlugin {
         }
     }
 }
+
+/// The sky's light on a level surface outdoors as the last rebuild of the cubes has it (linear,
+/// the clouds not counted): the diffuse cube's texel straight up. For reflection_sky.rs
+/// (`SKY_LIGHT_ENV`). `None` in a room.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SkyLightUp(pub Option<Vec3>);
 
 #[derive(Resource, Default)]
 pub(crate) struct PhysicalIblState {
@@ -738,7 +744,7 @@ fn write_cubemap_bytes_with_base(
     spec_bytes: &mut Vec<u8>,
     base_sky_bytes: Option<&mut Vec<u8>>,
     pool: Option<&TaskPool>,
-) -> (Vec4, Vec4, bool) {
+) -> (Vec4, Vec4, bool, Vec3) {
     let env = CompiledEnvironment::new(params);
     let diff_boost = if env.sky_lut.is_some() { 0.85 } else { 1.0 };
 
@@ -752,6 +758,7 @@ fn write_cubemap_bytes_with_base(
         env.sun_color.extend(diff_boost),
         env.sun_dir.extend(if env.outdoors { 1.0 } else { 0.0 }),
         env.outdoors,
+        convolve_diffuse(&env, Vec3::Y),
     )
 }
 
@@ -1453,7 +1460,7 @@ fn update_physical_ibl(
     creator: Option<Res<nvf_play::creator::CreatorMenu>>,
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<PhysicalIblState>,
-    mut published: ResMut<SkyLight>,
+    (mut published, light_up): (ResMut<SkyLight>, Option<ResMut<SkyLightUp>>),
     world: Query<&GlobalTransform, (With<Camera3d>, With<FlyCam>)>,
 ) {
     let daylight = emittance.as_deref().map_or(0.0, |e| e.weather_daylight_luma);
@@ -1467,7 +1474,7 @@ fn update_physical_ibl(
         let state = &mut *state;
         state.room_ambient = Some(room_ambient);
         let initial = state.diffuse.is_none() || state.specular.is_none();
-        let (sun_color, sun_dir, outdoors) = write_cubemap_bytes_with_base(
+        let (sun_color, sun_dir, outdoors, up) = write_cubemap_bytes_with_base(
             params,
             &mut state.diff_bytes,
             &mut state.spec_bytes,
@@ -1477,6 +1484,9 @@ fn update_physical_ibl(
         state.sun_color = sun_color;
         state.sun_dir = sun_dir;
         state.outdoors = outdoors;
+        if let Some(mut light_up) = light_up {
+            light_up.set_if_neq(SkyLightUp(outdoors.then_some(up)));
+        }
         state.base_sent += 1;
         if initial {
             state.diffuse = Some(images.add(cubemap_image(
@@ -2204,6 +2214,22 @@ mod tests {
         assert!((luma(env.ground) / luma(old_ground) - 1.0).abs() < 0.02);
     }
 
+    /// What reflection_sky.rs takes its colour from (`SKY_LIGHT_ENV`) is the diffuse cube
+    /// straight up, and the last rebuild's; a room has none.
+    #[test]
+    fn the_skys_light_from_above_is_told_outdoors_alone() {
+        for (params, outdoors) in [
+            (clear_sky(0.1, Vec3::new(0.4, 0.4, 0.6)), true),
+            (IblParams::Indoors { ambient: Vec3::splat(0.2), dir_color: Vec3::ZERO, dir_to_light: Vec3::Y }, false),
+        ] {
+            let (mut diff, mut spec) = (Vec::new(), Vec::new());
+            let (_, _, is_out, up) = write_cubemap_bytes_with_base(params, &mut diff, &mut spec, None, None);
+            assert_eq!(is_out, outdoors);
+            assert_eq!(up, convolve_diffuse(&CompiledEnvironment::new(params), Vec3::Y));
+            assert!(up.min_element() > 0.0, "{up}");
+        }
+    }
+
     /// Prints the outdoor cube across the twilight (`-- --nocapture`): the physical sky's
     /// upward average, the weather fill's gain and flat part, the upward diffuse irradiance and
     /// the ground lobe, for a bluish dusk Ambient (`DUSK_AMBIENT`). For tuning
@@ -2279,7 +2305,7 @@ mod tests {
         assert!(spec.texture_descriptor.usage.contains(TextureUsages::STORAGE_BINDING));
 
         let (mut d, mut s, mut base) = (Vec::new(), Vec::new(), Vec::new());
-        let (_, sun_dir, outdoors) = write_cubemap_bytes_with_base(
+        let (_, sun_dir, outdoors, _) = write_cubemap_bytes_with_base(
             IblParams::from_sky(&SkyState::default()),
             &mut d,
             &mut s,

@@ -1243,6 +1243,9 @@ impl ReflectionSky {
 
 /// What the gathering reads beside the sky (module notes, "Indoors").
 pub struct Surroundings<'a> {
+    /// The colour the sky half of the cube takes outdoors ([`in_the_light`]); `None`: the
+    /// weather's own colours.
+    pub sky_light: Option<Vec3>,
     /// The world camera's position (Bevy space).
     pub eye: Vec3,
     pub cell: Option<u32>,
@@ -1302,6 +1305,39 @@ fn interior_light(sky: &SkyState, sun: Option<(&DirectionalLight, &Transform)>, 
     Some(InteriorLight { cell, ambient: shown(l.ambient), fog: shown(l.fog_color), sun, sun_dir, fog_range })
 }
 
+/// Set (`1`), read once: under Physical lighting the cube's sky keeps the brightness of the
+/// weather's sky colours, and takes the colour of the sky's light on every other surface.
+///
+/// The weather's own colours are the original's painted dome, and at sunrise its top is violet
+/// (a clear morning's has eight times as much blue as red in linear light).
+/// Under Physical lighting no such sky is drawn and nothing else is lit by it: surfaces without
+/// an `_orm` take the sky's diffuse cube (physical_ibl.rs) both as light and as reflection. An
+/// authored gun beside them was violet wherever it faced the sky [observed: morning shade at
+/// 6:30, six guns]. The visual preset's `sky_saturation` has no part in it: the cube never
+/// read it. Off: the weather's colours, as before [design].
+pub const SKY_LIGHT_ENV: &str = "NVF_REFLECT_SKY_LIGHT";
+
+fn sky_light_on() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let on = std::env::var(SKY_LIGHT_ENV).is_ok_and(|v| v == "1") && nvf_assets::authored::physical_pbr();
+        if on {
+            info!("reflection sky: the sky in reflections has the colour of the sky's light ({SKY_LIGHT_ENV}=1)");
+        }
+        on
+    });
+    *ON
+}
+
+/// `colour` (linear) as bright as it is, in the colour of `light` ([`SKY_LIGHT_ENV`]); as it
+/// is where there is no light to take a colour from.
+pub fn in_the_light(colour: Vec3, light: Option<Vec3>) -> Vec3 {
+    const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
+    match light.map(|l| (l, l.dot(LUMA))) {
+        Some((l, luma)) if luma > 1e-5 && l.is_finite() => l * (colour.dot(LUMA) / luma),
+        _ => colour,
+    }
+}
+
 /// The inputs now (module notes, "What"), from the sky's state, the directional light, the
 /// interior cell, the room and the lamps.
 fn gather(sky: &SkyState, sun: Option<(&DirectionalLight, &Transform)>, mut s: Surroundings) -> Inputs {
@@ -1321,6 +1357,7 @@ fn gather(sky: &SkyState, sun: Option<(&DirectionalLight, &Transform)>, mut s: S
             let physical_gain = nvf_assets::authored::physical_pbr().then(|| sky.physical_directional_gain());
             let (sun, sun_dir) = directional(sun, physical_gain);
             let c = |t: ColorType| Vec3::from_array(sky.color(t));
+            let dome = |t: ColorType| in_the_light(c(t), s.sky_light);
             // The ground under the eye: by a ray in play mode, else EYE_HEIGHT under it; only
             // looked for with a lamp near.
             let near = s.lamps.iter().any(|(_, l)| l.position.distance(s.eye) - l.radius <= OUTDOOR_LAMP_REACH);
@@ -1331,9 +1368,9 @@ fn gather(sky: &SkyState, sun: Option<(&DirectionalLight, &Transform)>, mut s: S
                 ground_inputs(s.eye, s.eye.y - below.unwrap_or(EYE_HEIGHT), &s.lamps)
             });
             Inputs::Outdoors {
-                horizon: c(ColorType::Horizon),
-                lower: c(ColorType::SkyLower),
-                upper: c(ColorType::SkyUpper),
+                horizon: dome(ColorType::Horizon),
+                lower: dome(ColorType::SkyLower),
+                upper: dome(ColorType::SkyUpper),
                 ambient: c(ColorType::Ambient).map(crate::lights::linear_to_display),
                 sun,
                 sun_dir,
@@ -1468,9 +1505,10 @@ pub fn produce(
     lights: PlaceLights,
     tweaks: Option<Res<nvf_play::tweaks::TweakSettings>>,
     mut probes: Query<(Entity, &mut room_probes::RoomProbe)>,
-    (shown_room, p4c_world): (
+    (shown_room, p4c_world, sky_light): (
         Option<Res<ShownCaptureRoom>>,
         Option<Res<nvf_codemods::codemod_p4c_world::Phase4cWorldBridge>>,
+        Option<Res<crate::physical_ibl::SkyLightUp>>,
     ),
 ) {
     if matches!(state.phase, Phase::Off(_)) {
@@ -1534,7 +1572,8 @@ pub fn produce(
     };
     let fallback = DomeProfile::fallback();
     room_probes::update(&mut state, &mut commands, &mut probes, light.as_ref(), &wanted, served, eye, &lamps, profile.as_deref().unwrap_or(&fallback), lights.current_slot());
-    let surroundings = Surroundings { eye, cell, rooms: rooms.as_deref(), phys: phys.as_deref_mut(), lamps, no_interior_fog };
+    let sky_light = sky_light.filter(|_| sky_light_on()).and_then(|l| l.0);
+    let surroundings = Surroundings { sky_light, eye, cell, rooms: rooms.as_deref(), phys: phys.as_deref_mut(), lamps, no_interior_fog };
     let mut inputs = gather(&sky, sun.single().ok(), surroundings);
     if let Some(probe) = p4c_world
         .as_deref()
