@@ -1240,7 +1240,7 @@ fn measure(
         g.set_camera_sights(seen);
         // Every pair at once: the detectors' on the compute pool, then what comes of them in
         // the pairs' order (`fnv_game::measuring`).
-        let bodies: Vec<Body> = people
+        let present: Vec<Body> = people
             .iter()
             .enumerate()
             .map(|(i, p)| Body {
@@ -1266,7 +1266,7 @@ fn measure(
         for (k, &(i, j)) in ordered.iter().enumerate() {
             looks[i].push(Look { order: k, target: j, clear: eye_sight[k], camera_clear: camera_sight[k] });
         }
-        let measuring = g.prepare_measuring(&settings, exterior, half_field, bodies);
+        let measuring = g.prepare_measuring(&settings, exterior, half_field, present);
         let measured: Vec<Measured> = {
             let _span = info_span!("detection::pairs").entered();
             let shared: &fnv_game::game::Game = g;
