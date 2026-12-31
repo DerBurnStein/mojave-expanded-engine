@@ -4356,12 +4356,17 @@ mod tests {
             let mut drawn = 0;
             for _ in 0..24 {
                 app.update();
-                held.push(app.world().resource::<nvf_play::loading::Loading>().lamp_shadows_busy);
+                let busy = app.world().resource::<nvf_play::loading::Loading>().lamp_shadows_busy;
+                held.push(busy);
+                // A lamp may do all it owes in the frame it is first seen in, so the screen need
+                // not wait a frame; it never goes while something is owed.
+                let owed = app.world().resource::<LampShadowState>().lamps.values().any(owes);
+                assert!(!still || busy || !owed, "the screen goes with a shadow of a still thing missing: {held:?}");
                 drawn += usize::from(app.world().resource::<LampShadowState>().lamps.get(&light).is_some_and(|s| s.composite != 0));
             }
             let state = app.world().resource::<LampShadowState>();
             assert!(state.lamps.get(&light).is_some_and(|s| !s.fresh), "still {still}: the lamp casts and has drawn");
-            assert!(held[..6].contains(&true), "still {still}: the screen waited for its first draw: {held:?}");
+            assert!(still || held[..6].contains(&true), "the screen waited for its first draw: {held:?}");
             assert_eq!(held[16..], [!still; 8], "still {still}: {held:?}");
             assert!(drawn >= 8, "still {still}: the walker is drawn over the lamp's cache as it goes: {drawn}");
             // The screen goes: the walker's shadow goes on.
