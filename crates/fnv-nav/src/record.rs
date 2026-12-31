@@ -233,12 +233,21 @@ fn zstring(b: &[u8]) -> String {
 
 /// Read a NAVM record of plugin `pi`.
 pub fn read_navm(lo: &LoadOrder, pi: usize, r: &Record) -> Result<NavMeshRecord, String> {
+    read_navm_parts(lo, pi, r, true)
+}
+
+/// [`read_navm`], with or without the navmesh's grid.
+pub(crate) fn read_navm_parts(lo: &LoadOrder, pi: usize, r: &Record, grid: bool) -> Result<NavMeshRecord, String> {
     let form_id = lo.to_global(pi, r.header.form_id).ok_or("unmappable FormID")?;
-    read_navm_mapped(form_id, pi, r, |local| fid(lo, pi, local))
+    read_mapped(form_id, pi, r, |local| fid(lo, pi, local), grid)
 }
 
 /// Read a stored NAVM with its global identity and a resolver for local references.
 pub fn read_navm_mapped(form_id: u32, pi: usize, r: &Record, map: impl Fn(u32) -> Option<u32>) -> Result<NavMeshRecord, String> {
+    read_mapped(form_id, pi, r, map, true)
+}
+
+fn read_mapped(form_id: u32, pi: usize, r: &Record, map: impl Fn(u32) -> Option<u32>, grid: bool) -> Result<NavMeshRecord, String> {
     let subs = r.subrecords().map_err(|e| e.to_string())?;
     let mut m = NavMeshRecord { form_id, plugin: pi, flags: r.header.flags, ..Default::default() };
     for s in &subs {
@@ -264,12 +273,14 @@ pub fn read_navm_mapped(form_id: u32, pi: usize, r: &Record, map: impl Fn(u32) -
             }
             b"NVVX" => {
                 size(12, &mut m);
+                m.vertices.reserve_exact(d.len() / 12);
                 while let Some(v) = rd.vec3() {
                     m.vertices.push(v);
                 }
             }
             b"NVTR" => {
                 size(16, &mut m);
+                m.triangles.reserve_exact(d.len() / 16);
                 while rd.left() >= 16 {
                     let v = [rd.u16().unwrap(), rd.u16().unwrap(), rd.u16().unwrap()];
                     let edges = [rd.i16().unwrap(), rd.i16().unwrap(), rd.i16().unwrap()];
@@ -296,6 +307,7 @@ pub fn read_navm_mapped(form_id: u32, pi: usize, r: &Record, map: impl Fn(u32) -
                     }
                 }
             }
+            b"NVGD" if !grid => {}
             b"NVGD" => match read_grid(d) {
                 Ok(g) => m.grid = Some(g),
                 Err(e) => m.issues.push(format!("NVGD: {e}")),

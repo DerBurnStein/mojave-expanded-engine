@@ -40,7 +40,7 @@ fn squares([lo, hi]: Bounds) -> impl Iterator<Item = (i32, i32)> {
 }
 
 /// The lists of one space.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub(crate) struct Squares {
     built: Grid,
     /// Whole lists of the squares that are not as built.
@@ -48,7 +48,7 @@ pub(crate) struct Squares {
 }
 
 /// The lists of a rectangle of squares, row by row, each in ascending order.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 struct Grid {
     low: [i32; 2],
     size: [usize; 2],

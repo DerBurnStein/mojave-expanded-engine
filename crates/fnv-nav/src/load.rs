@@ -1,7 +1,7 @@
 //! Every NAVM and NAVI record of a load order, the last definition of each navmesh
 //! winning (as for every other record; docs/spec-notes/navmesh.md §2).
 
-use crate::record::{read_navi, read_navm, NavInfoMap, NavMeshRecord};
+use crate::record::{read_navi, read_navm_parts, NavInfoMap, NavMeshRecord};
 use fnv_esm::raw::{group_type, visit_records};
 use fnv_esm::{GroupHeader, LoadOrder, Record};
 use rayon::prelude::*;
@@ -44,6 +44,17 @@ pub fn navm_containing_cell(lo: &LoadOrder, plugin: usize, stack: &[&GroupHeader
 impl NavRecords {
     /// Read every NAVM and NAVI record of the load order (in parallel; deterministic).
     pub fn read(lo: &LoadOrder) -> NavRecords {
+        Self::read_with(lo, true)
+    }
+
+    /// [`NavRecords::read`] without what [`crate::graph::NavGraph::build`] has no use for: the
+    /// lists of each navmesh's own grid (a hundred and more small ones a navmesh) and the
+    /// info maps.
+    pub fn read_for_graph(lo: &LoadOrder) -> NavRecords {
+        Self::read_with(lo, false)
+    }
+
+    fn read_with(lo: &LoadOrder, all: bool) -> NavRecords {
         // (plugin, record, the cell group it is in)
         let mut found: Vec<(usize, &Record, Option<u32>)> = Vec::new();
         let mut navi: Vec<(usize, &Record)> = Vec::new();
@@ -53,7 +64,7 @@ impl NavRecords {
                     let cell = navm_containing_cell(lo, pi, stack);
                     found.push((pi, r, cell));
                 }
-                b"NAVI" => navi.push((pi, r)),
+                b"NAVI" if all => navi.push((pi, r)),
                 _ => {}
             });
         }
@@ -72,7 +83,7 @@ impl NavRecords {
             .par_iter()
             .map(|(&g, &i)| {
                 let (pi, r, cell) = found[i];
-                (g, cell, read_navm(lo, pi, r))
+                (g, cell, read_navm_parts(lo, pi, r, all))
             })
             .collect();
         for (g, cell, res) in read {
