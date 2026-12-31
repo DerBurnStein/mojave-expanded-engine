@@ -823,7 +823,13 @@ const BODY_CLEARANCE: f32 = 24.0;
     var out = in;
     out.nvf_shade_sun = sun;
     out.nvf_shade_aux = shade_light;
-    if dot(in.N, lights.directional_lights[sun].direction_to_light) <= 0.0 {
+    // As apply_pbr_lighting's `nvf_faces`: skin's light reaches past the edge of the light, red
+    // farthest, so the shadow is read there too. Put out where the normal map turns from the sun,
+    // that light ended in a hard, ragged line of orange on the arms.
+    let to_sun = lights.directional_lights[sun].direction_to_light;
+    @if(NVF_SKIN_SSS || NVF_HAIR) let faces = dot(in.world_normal, to_sun) > -0.5;
+    @if(!NVF_SKIN_SSS && !NVF_HAIR) let faces = dot(in.N, to_sun) > 0.0;
+    if !faces {
         out.nvf_shade_shadow = 0.0;
         return out;
     }
@@ -1363,9 +1369,13 @@ fn nif_fragment(
     // Carry skin curvature (mm^-1) in unused `material.thickness` for opaque skin. The
     // baked curvature is the mesh's own: SKIN_CURVATURE_SCALE makes up for the bends a
     // 2010 head's few polygons flatten, SKIN_CURVATURE_MIN keeps the broad cheek and
-    // forehead soft, and 0.45 is the top of the scattering fit (sss.wesl).
+    // forehead soft, and 0.45 is the top of the scattering fit (sss.wesl). On the first-person arms
+    // (SHADE_LIGHT), seen from closest, less is kept: on the back of a hand, bent with 30 to 80 mm,
+    // 0.10 makes the red border of the light 6 to 17 mm wide, 0.05 2 to 4 mm [design; checked:
+    // nvf-shader-tests first_person_skin_edge.rs].
     @if(NVF_SKIN_SSS && !PREPASS_PIPELINE && VERTEX_UVS_B) let SKIN_CURVATURE_SCALE = 1.5;
-    @if(NVF_SKIN_SSS && !PREPASS_PIPELINE && VERTEX_UVS_B) let SKIN_CURVATURE_MIN = 0.10;
+    @if(NVF_SKIN_SSS && !PREPASS_PIPELINE && VERTEX_UVS_B && !SHADE_LIGHT) let SKIN_CURVATURE_MIN = 0.10;
+    @if(NVF_SKIN_SSS && !PREPASS_PIPELINE && VERTEX_UVS_B && SHADE_LIGHT) let SKIN_CURVATURE_MIN = 0.05;
     @if(NVF_SKIN_SSS && !PREPASS_PIPELINE && VERTEX_UVS_B) pbr_input.material.thickness = clamp(in.uv_b.x * SKIN_CURVATURE_SCALE, SKIN_CURVATURE_MIN, 0.45);
     @if(NVF_SKIN_SSS && !PREPASS_PIPELINE && !VERTEX_UVS_B) pbr_input.material.thickness = clamp(0.15 + 0.02 * skin_curv_raw, 0.15, 0.18);
     // The fine relief's factor on the skin's colour (skin_relief.wesl), laid on it once the

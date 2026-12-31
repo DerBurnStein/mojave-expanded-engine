@@ -6729,6 +6729,13 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   an arm's shadow on skin drew a dark maroon where the plain shadow is a dim neutral. The
   display-value path keeps the term whole. Light through thin parts (ears, nostrils) comes
   from the shadow map's thickness.
+  *The first-person arms* take the shadow of their shade light as far past the edge of the
+  light as every other skin takes its own (nif_material.wesl `apply_shade_light`: down to
+  N·L = -0.5 of the mesh's normal). Until then it was put out where the normal map turns
+  from the sun, which cut the red light there in a hard, ragged line of orange [observed].
+  Their least curvature is 0.05 mm⁻¹, not 0.10, so on the flat back of a hand the red
+  border is 2 to 4 mm wide, not a centimetre [design; checked: nvf-shader-tests
+  `first_person_skin_edge.rs`].
 - **Skin, screen-space** (with Physical PBR and no multisampling; `NVF_SSSS=0` keeps the
   pre-integration): every diffuse light on the skin, the sky's and the ambient included,
   is blurred across the skin after the opaque pass by the same profile, in two
