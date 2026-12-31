@@ -268,6 +268,29 @@ none brighter than the brighter of the two, a lit one is as it was to the bit, a
 cube's light. It compares light on one surface, not the room's mean, so the contrast between lit and unlit places
 stays; among the unlit ones the light is as even as the cube's. The arithmetic and its tests are nvf-rtgi's beside.rs.
 
+**The room keeps its colour** [design], off unless `NVF_RT_ROOM_COLOUR=1` is set when the game starts (every build; a
+settings row is to come). A cell with a strongly coloured ambient light, violet say, and warm lamps turns brown with
+the bounce light: the floor takes nine tenths of the violet away and the lamps' bounce comes in its place. "Never
+darker" does not help, as it holds the luminance alone, and where few points count, along the edges of walls, the
+violet that stays there shows as a seam. With the switch a surface has both lights' colour at the brightness of
+"never darker":
+
+```text
+both  = max(Y(stock), Y(floor stock + added)) / Y(stock + added)
+light = mix(stock, both (stock + added), here)
+```
+
+So nothing is darker than without the volume or than with the floor alone, a surface with one of the two lights has
+that one to the bit, and the bounce wins as far as it outweighs the room's own light. `both` is between
+1 / (2 - floor) and 1. The seam gets fainter, not gone: at a wall's edge the light still goes over to `stock`.
+
+The solve of such a room leaves its directional light out as well (rtgi_volume.rs `bounced`, the entry and the live
+updates). The physical source bounces a room's directional unshadowed, as if it came through the ceiling
+(rtgi-solver.md "The physical source"), which dyes a room whose directional has another colour than its ambient.
+Surfaces keep the directional as their own light from the light loop. A room whose only light it is has no bounce
+then and keeps the cube's light; one with a bright directional gets darker than with its bounce, not darker than
+without the volume. The arithmetic and its tests are nvf-rtgi's beside.rs (`both`).
+
 **The room's own ambient light** [design]. What stays of it in the dark is two numbers: how much of the cell's ambient
 the room's cube holds (`INDOOR_IBL_SCALE`, 0.45) and the floor. `NVF_PHYSICAL_ROOM_AMBIENT` (0..4) and
 `NVF_PHYSICAL_ROOM_FLOOR` (0..1, over the look's and its aid's) set them when the game starts, in every build, and the
@@ -293,9 +316,9 @@ fog    = F mix(1, times, here)         here: the share, and less where fewer tha
 - The fog is never brighter than the light around it but for `least`, and never darker than the cell's where that light
   is at least as bright as the cell's fog. So a dark cave stays dark, and in a lit room the fog stays or grows brighter,
   up to n times. n = 1 only darkens.
-- `least` is the part of the room's own ambient light that surfaces keep where there is no bounce: the ambient's share in
-  the cube times the floor (both above), or all of that share with `NVF_RT_NEVER_DARKER=1` (`fog_row`). Fog and
-  surfaces fall into the dark together.
+- `least` is the part of the room's own ambient light that surfaces keep where there is no bounce: the ambient's share
+  in the cube times the floor (both above), or all of that share with `NVF_RT_NEVER_DARKER=1` or `NVF_RT_ROOM_COLOUR=1`
+  (`fog_row`). Fog and surfaces fall into the dark together.
 - A room's fog grows evenly with the distance between near and far, whatever power the cell stores, so the even mean is
   that of the light the fog sends on. Six places are 25 % off very many at worst, and 10 % where the light falls off
   more slowly (a made-up light that halves within 100 and within 150 units, on the grid of 64), without a step as the

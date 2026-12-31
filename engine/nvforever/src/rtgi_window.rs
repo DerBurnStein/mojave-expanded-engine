@@ -107,6 +107,8 @@ pub(crate) fn add(app: &mut App) {
     if crate::dev_aids::var(MADE_AID).is_some() {
         return warn!("rtgi window: not with {MADE_AID}, which asks for a volume of its own; the stock light outdoors");
     }
+    // A reference's skin baked in its stored pose is in no file: kept where the capture can copy it.
+    nvf_assets::model::keep_posed();
     let aids = Aids {
         shape: WindowShape::default(),
         points: whole(POINTS_AID, POINTS as usize, 1..=65_536) as u32,

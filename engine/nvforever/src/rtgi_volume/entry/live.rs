@@ -465,6 +465,7 @@ fn watch_light(mut live: ResMut<LiveLight>, entry: Res<Entry>, world: World, lig
     });
     let (lamps, as_entry) = (accepted.lamps.len() + usize::from(torch.is_some()), lane_as_entry(watch.as_entry(), torch.is_some()));
     let (light, _) = light_of(accepted.ambient, accepted.lamps.iter().map(|r| r.lamp).chain(torch).collect(), accepted.directionals.clone());
+    let light = crate::rtgi_volume::bounced(light, crate::rt_settings::room_colour());
     if acceptance_said(why, as_entry, lines()) {
         info!("rtgi live: {:08X} visit {}: light {} accepted in frame {frame}: {}, {lamps} lamps{}", place.cell, place.travels, live.revision, why.text(), if as_entry { ", the entry's light again" } else { "" });
     }

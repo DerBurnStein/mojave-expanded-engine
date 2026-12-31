@@ -197,6 +197,17 @@ pub(crate) fn light_source() -> nvf_rtgi::Source {
     }
 }
 
+/// The light a room's solve bounces, the entry's and the live updates' alike [design]: `seen`, and where the
+/// room keeps its own colour (`room_colour`, rt_settings.rs `ROOM_COLOUR`) under Physical lighting without its
+/// directional lights. A room's directional has no place it comes from and is bounced unshadowed (nvf-rtgi
+/// gather.rs), so a coloured one would dye every wall that it never reaches; surfaces keep it as their own light.
+pub(crate) fn bounced(mut seen: nvf_rtgi::LightState, room_colour: bool) -> nvf_rtgi::LightState {
+    if room_colour && seen.source == nvf_rtgi::Source::Physical {
+        seen.directionals.clear();
+    }
+    seen
+}
+
 /// The developer aid of the window's strength (rtgi-volume.md "The exterior window").
 pub(crate) const SKY_STRENGTH_AID: &str = "NVF_PLAY_DEBUG_RTGI_SKY_STRENGTH";
 /// Its default [design].
@@ -572,8 +583,8 @@ struct RtgiVolumeUniform {
     /// look's openness of the bounce. A room's: 0, its fog's two under Physical lighting ([`fog_row`]), 0.
     sky: Vec4,
     /// Under Physical lighting, the last field (rtgi_volume.wesl `nvf_rtgi_physical`): floor, gain, whether no
-    /// surface gets darker than without the volume (0 or 1), whether the exterior window is read (0 or 1)
-    /// ([`physical_look`]).
+    /// surface gets darker than without the volume (0 or 1; 2: and the room keeps its colour), whether the exterior
+    /// window is read (0 or 1) ([`physical_look`]).
     physical: Vec4,
 }
 
@@ -594,8 +605,11 @@ fn physical_look() -> Vec4 {
             if never_darker {
                 info!("rtgi: under Physical lighting no surface gets darker than without the bounce light ({}=1)", crate::rt_settings::NEVER_DARKER);
             }
+            if crate::rt_settings::room_colour() {
+                info!("rtgi: under Physical lighting a room keeps its own colour beside the bounce light, and no surface gets darker than without it ({}=1)", crate::rt_settings::ROOM_COLOUR);
+            }
         }
-        physical_row(p, never_darker, crate::rt_settings::outdoor_physical())
+        in_colour(physical_row(p, never_darker, crate::rt_settings::outdoor_physical()), crate::rt_settings::room_colour())
     });
     look.x = crate::rt_settings::room_light().floor.unwrap_or(look.x);
     look
@@ -605,6 +619,12 @@ fn physical_look() -> Vec4 {
 fn physical_row(p: crate::rt_settings::PhysicalLook, never_darker: bool, outdoors: bool) -> Vec4 {
     let on = |asked: bool| f32::from(u8::from(asked));
     Vec4::new(p.floor, p.gain, on(never_darker), on(outdoors))
+}
+
+/// `row` ([`physical_row`]) where a room keeps its own colour (rt_settings.rs `ROOM_COLOUR`): 2 in the place of
+/// "never darker", which it holds as well. Else `row` as it is.
+fn in_colour(row: Vec4, room_colour: bool) -> Vec4 {
+    if room_colour { row.with_z(2.0) } else { row }
 }
 
 /// The uniform's `sky` of a room, whose fog has `fog` ([`fog_row`]): `sky.x` 0, a room's, and all of it 0

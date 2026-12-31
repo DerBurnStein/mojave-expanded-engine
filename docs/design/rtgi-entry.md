@@ -51,7 +51,8 @@ The normal device, budget, late-fade and lost-device checks still apply. The sce
    or the texture format refuse it. Refused: nothing is taken, nothing held, one line for the run and
    one for each visit. The two kernels are begun as soon as the device has ray queries, before the
    rest of stage one: [observed 2026-11-26, smoke with three games loading] made cold they took
-   2.6 s, and a first visit ran out of its limit waiting for them.
+   2.6 s, and a first visit ran out of its limit waiting for them. Other code of the main world asks
+   the resource `entry::Link` for the answer (`can_bounce`: none before the device was asked).
 
    **The known-crash rule (#8069).** [design: the pull request author's (spooknik's) decision, 14
    Dec 2026, a stopgap; the player's override, 15 Dec 2026; the maintainer's decision on pull

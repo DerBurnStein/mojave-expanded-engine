@@ -568,7 +568,8 @@ light is 0 exactly where its display light is (both at u >= 1). The directional 
 not in the display mode: the solver's rays stop at both sides of a surface, so a ray towards it would find
 every closed room's ceiling, where Bevy's directional shadow map takes the room's meshes with their cull
 mode [hypothesis: single-sided walls seen from outside do not shadow]; it is therefore light on every
-surface that faces it. Outdoors, in the exterior window (nvf-rtgi-live `Config::window`), it is traced:
+surface that faces it. (With `NVF_RT_ROOM_COLOUR=1` a room is solved without its directionals: rtgi-volume.md
+"The room keeps its colour".) Outdoors, in the exterior window (nvf-rtgi-live `Config::window`), it is traced:
 a shadow ray towards each directional that faces a hit (from the lamps' start, half its lift left out
 as theirs, #7336), those in sight bounced in both source modes
 (rtgi-volume.md "The exterior window: the sun"; nvf-rtgi `window_gathered`). Unlit surfaces use the

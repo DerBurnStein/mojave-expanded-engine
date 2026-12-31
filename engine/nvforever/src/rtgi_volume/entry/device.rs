@@ -81,6 +81,11 @@ pub(super) struct Shared {
 }
 
 impl Shared {
+    /// [`Link::can_bounce`].
+    pub(super) fn can_bounce(&self) -> Option<bool> {
+        self.capability.as_ref().map(Result::is_ok)
+    }
+
     /// A failure to make the kernels, latched as the device's answer: from then on no visit warms
     /// or takes its room (visit.rs), where it would otherwise capture and prepare it and only then
     /// fail at [`Link::wait_for_kernels`] (#7337). The reason the first time, for the one line and
@@ -102,6 +107,13 @@ pub(crate) struct Link(pub(super) Arc<Mutex<Shared>>);
 impl Link {
     pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether this device can light rooms with bounced light; none until it was asked, in the first frames of a run
+    /// with the bounce light on. A yes becomes a no where the kernels cannot be made afterwards. Of the device alone:
+    /// a single room may still be refused. In the main world the link is a resource, there only with the bounce light on.
+    pub(crate) fn can_bounce(&self) -> Option<bool> {
+        self.lock().can_bounce()
     }
 
     /// The visit whose admitted line the main world has said, read in the render world

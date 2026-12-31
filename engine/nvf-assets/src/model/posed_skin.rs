@@ -22,6 +22,19 @@ use bevy::asset::RenderAssetUsages;
 use bevy::math::{Affine3A, Vec3, Vec4};
 use bevy::mesh::{Mesh, VertexAttributeValues};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether posed meshes stay in the main world too ([`keep_posed`]).
+static KEPT: AtomicBool = AtomicBool::new(false);
+
+/// From now on every posed mesh keeps its arrays in the main world as well. For a run whose bounce light reads the
+/// rooms' surfaces (nvforever rtgi_collect): a shared mesh is read again from its file, but a posed one is in no file,
+/// and a surface that cannot be had refuses its whole room. Without it a posed mesh goes to the GPU alone, as ever.
+/// Asked before any model is drawn. The cost is one more copy of each posed mesh, about as large as the skin's own
+/// ([`ShapeSkin::bind`]).
+pub fn keep_posed() {
+    KEPT.store(true, Ordering::Relaxed);
+}
 
 /// A skinned shape's skin, kept with the prepared model so that a posed reference can
 /// draw it from its posed bones ([`ShapeSkin::posed`]).
@@ -62,7 +75,13 @@ impl ShapeSkin {
     /// model), in the model's root space, so drawn at the reference's transform alone.
     /// `None` when a bone's transform is missing or a vertex attribute is not the
     /// expected kind.
+    /// On the GPU alone, unless the run asked to keep it ([`keep_posed`]).
     pub fn posed(&self, node: impl Fn(Option<usize>) -> Option<Affine3A>) -> Option<Mesh> {
+        self.posed_for(if KEPT.load(Ordering::Relaxed) { RenderAssetUsages::all() } else { RenderAssetUsages::RENDER_WORLD }, node)
+    }
+
+    /// [`ShapeSkin::posed`] for the worlds `usage`.
+    fn posed_for(&self, usage: RenderAssetUsages, node: impl Fn(Option<usize>) -> Option<Affine3A>) -> Option<Mesh> {
         let skin: Vec<Affine3A> = self.bones.iter().map(|(n, inv)| node(*n).map(|t| t * *inv)).collect::<Option<_>>()?;
         let blend = |v: usize| -> Affine3A {
             let mut m = [Vec4::ZERO; 4];
@@ -80,7 +99,7 @@ impl ShapeSkin {
         };
         let per_vertex: Vec<Affine3A> = (0..self.joints.len()).map(blend).collect();
         let mut mesh = self.bind.clone();
-        mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        mesh.asset_usage = usage;
         let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) else { return None };
         if p.len() != per_vertex.len() {
             return None;
@@ -153,6 +172,19 @@ mod tests {
         assert!(p[2].distance(Vec3::new(20.0, 0.0, 0.0)) < 1e-4, "the top vertex lies at the far end: {}", p[2]);
         let Some(VertexAttributeValues::Float32x3(n)) = m.attribute(Mesh::ATTRIBUTE_NORMAL) else { panic!("normals") };
         assert!(Vec3::from_array(n[0]).distance(Mat3::from_quat(lie) * Vec3::NEG_Y) < 1e-5);
+    }
+
+    /// Kept for a reader in the main world it is the same mesh, only still there after the GPU took its copy.
+    #[test]
+    fn a_kept_posed_mesh_is_the_same_mesh() {
+        let (skin, bind) = standing();
+        let node = |n: Option<usize>| n.map_or(Some(Affine3A::IDENTITY), |i| bind.get(i).copied());
+        let gone = skin.posed_for(RenderAssetUsages::RENDER_WORLD, node).expect("posed");
+        let kept = skin.posed_for(RenderAssetUsages::all(), node).expect("posed");
+        assert!(!gone.asset_usage.contains(RenderAssetUsages::MAIN_WORLD) && kept.asset_usage.contains(RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD));
+        assert_eq!(positions(&gone), positions(&kept));
+        assert_eq!(gone.indices().map(|i| i.iter().collect::<Vec<_>>()), kept.indices().map(|i| i.iter().collect::<Vec<_>>()));
+        assert_eq!(gone.attributes().count(), kept.attributes().count());
     }
 
     #[test]

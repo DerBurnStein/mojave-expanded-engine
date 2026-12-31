@@ -79,7 +79,10 @@ propagated. Nothing is listed over frames before it and nothing of an earlier fr
   private copy) is copied as it is in the frame, its size looked at before anything is copied, at
   most 2 MiB a visit. Any other is had from its file and block (`ModelCache::sources`) with its
   drawn box, even while its arrays can still be read before the renderer takes them, so that the
-  same wall is had the same way in every frame; else none, for the worker to judge.
+  same wall is had the same way in every frame; else none, for the worker to judge. A skin baked in
+  its reference's stored pose (nvf-assets posed_skin.rs, a toy slumped on a shelf) is in no file, and
+  one such used to refuse its whole room: with the bounce light on they stay in the main world
+  (`keep_posed`) and are copied like the other private ones, within the same 2 MiB.
 - **Materials** by handle, their numbers as the solver takes them (the shader's two alpha tests as
   one cutoff); **textures** by handle, their file (`TextureCache::sources`) and what is drawn of
   them (`Drawn::of`), or why not.

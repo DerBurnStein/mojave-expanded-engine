@@ -892,6 +892,22 @@ fn a_device_refused_in_stage_one_takes_nothing_and_holds_nothing() {
     assert_eq!(v.wait(), Wait::Nothing);
 }
 
+/// Whether the device can do bounced light, for whoever plans ahead of a room: not known before it was asked, then its
+/// answer, and no from the moment its kernels cannot be made.
+#[test]
+fn the_link_says_whether_the_device_can() {
+    let link = Link::default();
+    assert_eq!(link.can_bounce(), None);
+    link.lock().capability = Some(Ok(()));
+    assert_eq!(link.can_bounce(), Some(true));
+    link.lock().kernels = Some(Err("the shader did not compile".into()));
+    link.lock().latch_kernels();
+    assert_eq!(link.can_bounce(), Some(false));
+    let refused = Link::default();
+    refused.lock().capability = Some(Err("the device has no ray queries".into()));
+    assert_eq!(refused.can_bounce(), Some(false));
+}
+
 /// Kernels that failed to compile are the device's refusal, latched once (#7337): a device admitted
 /// by stage one is refused from then on, and the next visit warms nothing and takes no room, where
 /// it would otherwise capture and prepare it and only then fail at the kernels' wait.

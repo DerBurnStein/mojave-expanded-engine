@@ -20,6 +20,28 @@ pub fn kept(stock: V3, added: V3, floor: f32) -> f32 {
     }
 }
 
+/// The share of both lights on a surface, `stock` and `added` as for [`kept`], where the room keeps its own colour
+/// (rtgi_volume.wesl `nvf_rtgi_both`): the light is this much of their sum. It is as bright as [`kept`] makes it (the
+/// brighter of `stock` and of the floor with the bounce) and has the colour of the two lights together, where the floor
+/// leaves the bounce's alone. 1 where there is one of them only, never more, and never less than 1 / (2 - floor).
+pub fn both(stock: V3, added: V3, floor: f32) -> f32 {
+    let (own, more) = (luminance(stock.0), luminance(added.0));
+    if own + more > 0.0 {
+        own.max(floor * own + more) / (own + more)
+    } else {
+        1.0
+    }
+}
+
+/// The light on a surface in a room that keeps its own colour ([`both`]); `here` as in [`beside`].
+pub fn beside_in_colour(stock: V3, added: V3, floor: f32, here: f32) -> V3 {
+    if here <= 0.0 || here.is_nan() {
+        return stock;
+    }
+    let lit = (stock + added) * both(stock, added, floor);
+    V3(std::array::from_fn(|k| stock[k] * (1.0 - here) + lit[k] * here))
+}
+
 /// The light on a surface: `stock` and `added` as for [`kept`], `here` how far the volume counts at the place (0..1),
 /// and whether the surface may get darker than `stock`. All of `stock` where nothing counts.
 pub fn beside(stock: V3, added: V3, floor: f32, here: f32, never_darker: bool) -> V3 {
@@ -136,6 +158,65 @@ mod tests {
             assert_eq!(beside(stock, V3([1.0; 3]), FLOOR, 0.0, false), stock);
         }
         assert_eq!(beside(V3::ZERO, V3([0.5; 3]), FLOOR, 1.0, true), V3([0.5; 3]), "no ambient: the bounce alone");
+    }
+
+    /// A colour's share of each channel in the whole of it.
+    fn hue(v: V3) -> V3 {
+        v * (1.0 / (v[0] + v[1] + v[2]))
+    }
+
+    /// In a room that keeps its own colour every surface is as bright as "never darker" makes it, so never darker than
+    /// without the volume or than the floor with the bounce; one light alone is that light to the bit.
+    #[test]
+    fn in_colour_as_bright_as_never_darker() {
+        for stock in lights() {
+            for added in lights() {
+                let share = both(stock, added, FLOOR);
+                assert!((1.0 / (2.0 - FLOOR) - 1e-6..=1.0).contains(&share), "{stock:?} {added:?}: {share}");
+                for here in [0.2, 0.7, 1.0] {
+                    let (plain, held) = (beside(stock, added, FLOOR, here, false), beside(stock, added, FLOOR, here, true));
+                    let light = beside_in_colour(stock, added, FLOOR, here);
+                    assert!((lum(light) - lum(held)).abs() <= 1e-5 * lum(held), "{stock:?} {added:?} {here}: {light:?}, {held:?}");
+                    assert!(lum(light) >= lum(plain).max(lum(stock)) * (1.0 - 1e-5), "{stock:?} {added:?} {here}: {light:?}, {plain:?}");
+                }
+            }
+            assert_eq!(beside_in_colour(stock, V3::ZERO, FLOOR, 1.0), stock, "no bounce");
+            assert_eq!(beside_in_colour(V3::ZERO, stock, FLOOR, 1.0), stock, "no light of the room's own");
+            assert_eq!(beside_in_colour(stock, V3([1.0; 3]), FLOOR, 0.0), stock, "no point counts");
+        }
+    }
+
+    /// A room of violet light with warm lamps: where the bounce is as strong as the room's own light the floor leaves a
+    /// brown one, less blue than red. In colour it stays between the two, nearer to the violet than the floor's at
+    /// every strength of the bounce, and it turns without a step.
+    #[test]
+    fn a_violet_room_stays_violet_beside_a_warm_lamp() {
+        let (violet, warm) = (V3::new(0.030, 0.020, 0.050), V3::new(0.030, 0.018, 0.006));
+        let off = |v: V3| (hue(v) - hue(violet)).max_abs();
+        let (plain, light) = (beside(violet, warm, FLOOR, 1.0, false), beside_in_colour(violet, warm, FLOOR, 1.0));
+        assert!(plain[2] < 0.5 * plain[0], "the fault: {plain:?}");
+        assert!(light[2] > 0.9 * light[0], "{light:?}");
+        let mut before = 0.0;
+        for i in 1..400 {
+            let added = warm * (i as f32 * 0.01);
+            let (plain, light) = (beside(violet, added, FLOOR, 1.0, false), beside_in_colour(violet, added, FLOOR, 1.0));
+            assert!(off(light) < off(plain), "{i}: {light:?}, {plain:?}");
+            assert!((0.0..0.005).contains(&(off(light) - before)), "{i}: {} after {before}", off(light));
+            before = off(light);
+        }
+        assert!(before < off(warm));
+    }
+
+    /// Where fewer points count, at the edges of walls, the light goes over to the room's own: in colour that way is
+    /// less than two thirds as far as from the floor's light, in every channel's share.
+    #[test]
+    fn the_edges_of_walls_differ_less_in_colour() {
+        let (violet, warm) = (V3::new(0.030, 0.020, 0.050), V3::new(0.030, 0.018, 0.006));
+        for size in [0.5, 1.0, 2.0] {
+            let (plain, light) = (beside(violet, warm * size, FLOOR, 1.0, false), beside_in_colour(violet, warm * size, FLOOR, 1.0));
+            let (was, is) = (hue(plain) - hue(violet), hue(light) - hue(violet));
+            assert!((0..3).all(|k| is[k].abs() <= was[k].abs() * 2.0 / 3.0 + 1e-6), "{size}: {is:?}, {was:?}");
+        }
     }
 
     /// The light falls without a step as the bounce fades.
