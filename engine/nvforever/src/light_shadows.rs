@@ -186,7 +186,8 @@
 //!   ready after about 1 s; one screen drew 12,166 faces of 8 lamps]. With
 //!   `NVF_LIGHT_SHADOW_STILL=1` (off by default) the pre-draw is for what stands still
 //!   ([`owes`]): a lamp never drawn, faces whose cache is out of date or is to be composited, and
-//!   a redraw that is due for casters that were not ready. What only moves draws on the lamps'
+//!   a redraw that is due for casters that were not ready; and [`REPORT_FRAMES`] for the word on
+//!   those. What only moves draws on the lamps'
 //!   budget and turns meanwhile, as in play, so it is as far as in play when the screen goes.
 //! - **Kept shadow phases** (2026-11-19, the patched bevy_pbr: engine/vendor/README.md "kept
 //!   shadow phases"). A held light's shadow phases, pipeline keys and specialized pipelines
@@ -671,6 +672,11 @@ pub fn predraw_busy(drew: bool, waiting: bool, secs: f32) -> bool {
     (drew || waiting) && secs < PREDRAW_CAP_SECS
 }
 
+/// With `NVF_LIGHT_SHADOW_STILL=1` the screen waits this many frames from a draw of what stands
+/// still: the renderer says a frame or two after it whether casters were missing, and only then
+/// is the redraw known to be owed.
+const REPORT_FRAMES: u64 = 2;
+
 /// Under a loading screen, at most this many lamps the camera does not see are shown to
 /// Bevy's culling a frame to draw their maps (nearest first) [engineering choice: a frame of
 /// the pre-draw stays short, so the screen's own picture keeps moving; 32 lamps in four
@@ -905,6 +911,9 @@ struct Predraw {
     screen: bool,
     /// Real seconds (`Time<Real>` elapsed) when the pre-draw began under this screen.
     began: Option<f32>,
+    /// The frame in which something that stands still was drawn last: a lamp's first draw or
+    /// faces of its static cache ([`REPORT_FRAMES`]).
+    still_drew: Option<u64>,
     /// Lights drawn, their faces, and of those the faces drawn into the static cache.
     lights: EntityHashSet,
     faces: u64,
@@ -2878,6 +2887,9 @@ fn shadow_lights(
             state.pass.composited += u64::from(composite.count_ones());
             state.pass.quiet += u64::from(quiet.count_ones());
             if predraw && !l.transient {
+                if s.fresh || to_static != 0 {
+                    state.predraw.still_drew = Some(frame);
+                }
                 state.predraw.lights.insert(l.entity);
                 if shown_now.contains(&l.entity) {
                     state.predraw.unseen.insert(l.entity);
@@ -2913,7 +2925,11 @@ fn shadow_lights(
     // composites may follow) or lamps, seen or not, still have marked faces; at most
     // PREDRAW_CAP_SECS. When the screen comes down, what was pre-drawn is logged.
     let busy = predraw && {
-        let drew = !still && lamps.iter().any(|l| !l.transient && drawing.contains_key(&l.entity));
+        let drew = if still {
+            state.predraw.still_drew.is_some_and(|at| frame.saturating_sub(at) < REPORT_FRAMES)
+        } else {
+            lamps.iter().any(|l| !l.transient && drawing.contains_key(&l.entity))
+        };
         let waiting = lamps.iter().any(|l| !l.transient && state.lamps.get(&l.entity).is_some_and(|s| owes(s) || (!still && s.dirty != 0)));
         predraw_busy(drew, waiting, state.predraw.began.map_or(0.0, |b| time.elapsed_secs() - b))
     };
@@ -4367,15 +4383,14 @@ mod tests {
                 app.update();
                 let busy = app.world().resource::<nvf_play::loading::Loading>().lamp_shadows_busy;
                 held.push(busy);
-                // A lamp may do all it owes in the frame it is first seen in, so the screen need
-                // not wait a frame; it never goes while something is owed.
                 let owed = app.world().resource::<LampShadowState>().lamps.values().any(owes);
                 assert!(!still || busy || !owed, "the screen goes with a shadow of a still thing missing: {held:?}");
                 drawn += usize::from(app.world().resource::<LampShadowState>().lamps.get(&light).is_some_and(|s| s.composite != 0));
             }
             let state = app.world().resource::<LampShadowState>();
             assert!(state.lamps.get(&light).is_some_and(|s| !s.fresh), "still {still}: the lamp casts and has drawn");
-            assert!(still || held[..6].contains(&true), "the screen waited for its first draw: {held:?}");
+            assert!(held[..6].contains(&true), "still {still}: the screen waited for its first draw: {held:?}");
+            assert!(held.iter().filter(|h| **h).count() as u64 >= REPORT_FRAMES, "still {still}: and for the word on its casters: {held:?}");
             assert_eq!(held[16..], [!still; 8], "still {still}: {held:?}");
             assert!(drawn >= 8, "still {still}: the walker is drawn over the lamp's cache as it goes: {drawn}");
             // The screen goes: the walker's shadow goes on.
