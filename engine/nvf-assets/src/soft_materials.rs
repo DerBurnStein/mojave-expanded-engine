@@ -280,6 +280,7 @@ mod tests {
             ("root", [0.68, 0.70, 0.55], [0.0024, 0.0090, 0.12]),
             ("meat", [0.15, 0.21, 0.38], [0.015, 0.077, 0.19]),
             ("hide", [1.09, 1.59, 1.79], [0.013, 0.070, 0.145]),
+            ("ghoul", [0.74, 0.88, 1.01], [0.032, 0.17, 0.48]),
             ("wax", [2.55, 3.21, 3.77], [0.0011, 0.0024, 0.014]),
         ] {
             let m = table.material(name).unwrap();
@@ -351,8 +352,7 @@ mod tests {
         assert_eq!(in_table(&table, None, AlphaMode::Opaque), None);
     }
 
-    /// A mutant's skin and not its armour, a pack animal's and not its pack; a feral ghoul's is
-    /// skin of a person, which the scattering of skin is for.
+    /// A mutant's skin and not its armour, a pack animal's and not its pack.
     #[test]
     fn creatures_have_their_skin_and_not_their_gear() {
         let (table, _) = table(None);
@@ -362,6 +362,9 @@ mod tests {
         }
         for skin in [r"gecko\gecko_d.dds", r"brahmin\brahmin.dds", r"molerat\molerat.dds", r"centaur\centaurevol_d.dds"] {
             assert_eq!(of(&format!(r"textures\creatures\{skin}")), table.material("hide"), "{skin}");
+        }
+        for skin in [r"ghoulferal\ghoulferal.dds", r"ghoulferal\ghoulvariation.dds", r"glowingone\glowingone.dds"] {
+            assert_eq!(of(&format!(r"textures\creatures\{skin}")), table.material("ghoul"), "{skin}");
         }
         for other in [
             r"smspinebreaker\sm_headgear_d.dds",
@@ -373,7 +376,7 @@ mod tests {
             r"packbrahmin\packbrahmin.dds",
             r"brahmin\brahminwaterskins.dds",
             r"molerat\moleratwhiskers.dds",
-            r"ghoulferal\ghoulferal.dds",
+            r"ghoulferal\ghoulshirt.dds",
             r"dog\dog.dds",
         ] {
             assert_eq!(of(&format!(r"textures\creatures\{other}")), None, "{other}");

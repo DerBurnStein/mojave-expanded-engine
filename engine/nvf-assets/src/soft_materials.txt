@@ -43,7 +43,8 @@ leaves spines  0.020 0.032 0.010  0.13 1.0
 leaves petals  0.36 0.34 0.30     0.60 1.0
 
 # Bodies, from Jensen, Marschner, Levoy & Hanrahan 2001, "A practical model for subsurface light
-# transport", table 1: marble, apple, potato, chicken (meat), skin 2 (bare hide), whole milk
+# transport", table 1: marble, apple, potato, chicken (meat), skin 2 (bare hide), skin 1 (a feral
+# ghoul, the same as people), whole milk
 # (wax and the shell of an egg, for want of a measurement of their own [design]). A cactus: the
 # apple's scattering with chlorophyll [design]. The radii are [design].
 body marble    8.51 5.57 3.95   60
@@ -52,6 +53,7 @@ body root     14.27 7.23 2.04   30
 body mushroom 14.27 7.23 2.04   25
 body meat     11.61 3.88 1.75   25
 body hide      4.82 1.69 1.09   25
+body ghoul     3.67 1.37 0.68   20
 # The thick hide of a super mutant or a deathclaw: skin 2 with a hornier outside and less blood,
 # so red goes less far in it and green and blue nearly as far [design]; limbs twice a man's.
 body thickhide 3.20 1.90 1.00   40
@@ -179,8 +181,8 @@ picture egg     all mirelurkeggs
 picture egg     all mantisegg
 picture egg     all nightstalkeregg
 
-# Bare skin of creatures drawn with the ordinary shader (fur, scales and shells are none; a
-# feral ghoul's is a person's). The pictures of what they wear or carry are not named.
+# Bare skin of creatures drawn with the ordinary shader, which the scattering of skin does not
+# reach (fur, scales and shells are none). The pictures of what they wear or carry are not named.
 picture hide    all creatures\gecko\
 picture hide    all creatures\molerat\molerat.
 picture hide    all creatures\giantrat\
@@ -189,6 +191,11 @@ picture hide    all creatures\centaur\
 picture hide    all creatures\failedfevsubject\
 picture hide    all creatures\lakelurks\
 picture hide    all creatures\mirelurkking\
+picture ghoul   all creatures\ghoulferal\ghoulferal.
+picture ghoul   all creatures\ghoulferal\ghoulvariation.
+picture ghoul   all creatures\glowingone\glowingone.
+picture ghoul   all creatures\ghoul\ghoulreaver.
+picture ghoul   all creatures\ghoulferal\ghoulreaver.
 picture thickhide all creatures\deathclaw\deathclaw
 picture thickhide all creatures\smspinebreaker\sm_1_d
 picture thickhide all creatures\smspinebreaker\sm_2_d
