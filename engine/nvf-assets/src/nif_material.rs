@@ -617,6 +617,22 @@ pub fn enable_foliage_canopy(descriptor: &mut RenderPipelineDescriptor) {
     push_canopy_def(descriptor, "NVF_PHYSICAL_PBR");
 }
 
+/// Whether the light goes into or through a shape ([`crate::soft_materials`]): under Physical
+/// lighting (`physical`), and not where the shape has skin's, an eye's or hair's own shading.
+fn lets_light_in(physical: bool, key: &NifSurfaceKey) -> bool {
+    physical && key.foliage && !(key.eye || key.skin || key.hair)
+}
+
+/// The def of such a shape's main pass.
+fn soft_material_opt_in(descriptor: &mut RenderPipelineDescriptor, key: &NifSurfaceKey) {
+    if !lets_light_in(crate::authored::physical_pbr(), key) || descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        return;
+    }
+    if let Some(fragment) = descriptor.fragment.as_mut() {
+        push_shader_def_once(&mut fragment.shader_defs, &ShaderDefVal::from(crate::soft_materials::DEF));
+    }
+}
+
 /// The shader def under which the lighting takes the bounce light of a probe volume
 /// (nvforever rtgi_volume.rs, #3009). Nothing in bevy_pbr pushes it: a NIF surface's pipeline
 /// takes it by [`reads_rtgi_volume`].
@@ -671,17 +687,6 @@ fn scattering_def(on: bool, physical: bool, refused: bool, samples: u32, key: &N
 fn eye_glint_def(on: bool, scattering: &[&str]) -> &'static [&'static str] {
     if on && scattering.contains(&"NVF_EYE") {
         &["NVF_EYE_GLINT"]
-    } else {
-        &[]
-    }
-}
-
-/// The def of a shape that lets light in or through ([`crate::soft_materials`]): only under
-/// Physical lighting (`physical`), and not where the shape has skin's, an eye's or hair's own
-/// shading.
-fn soft_material_def(physical: bool, key: &NifSurfaceKey) -> &'static [&'static str] {
-    if physical && key.foliage && !(key.eye || key.skin || key.hair) {
-        &[crate::soft_materials::DEF]
     } else {
         &[]
     }
@@ -1647,6 +1652,7 @@ impl MaterialExtension for NifSurface {
         apply_ambient_occlusion_policy(descriptor, &key.bind_group_data, key.mesh_key);
         rtgi_volume_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
         surface_weather_opt_in(descriptor);
+        soft_material_opt_in(descriptor, &key.bind_group_data);
         rt_effects_opt_in(descriptor, &key.bind_group_data, key.mesh_key);
         if key.bind_group_data.refract {
             refraction_pipeline(descriptor, &key.bind_group_data);
@@ -1695,7 +1701,6 @@ impl MaterialExtension for NifSurface {
             &key.bind_group_data,
         );
         let glint_def = eye_glint_def(crate::authored::eye_glint(), sss_def);
-        let soft_def = soft_material_def(crate::authored::physical_pbr(), &key.bind_group_data);
         // Outfits and armour without an authored set, by material class, under Physical lighting.
         let outfit_def: &[&str] = if crate::authored::physical_pbr()
             && key.bind_group_data.outfit
@@ -1718,9 +1723,9 @@ impl MaterialExtension for NifSurface {
             &[]
         };
         let view_defs = crate::authored::view().shader_defs();
-        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && soft_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(glint_def).chain(soft_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
+                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(glint_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
             }
         }
         if skin_split_applies(crate::authored::screen_sss_enabled(), descriptor, key.mesh_key, &key.bind_group_data, view_defs.is_empty()) {
@@ -3181,11 +3186,11 @@ mod tests {
         assert!(NifSurfaceKey::from(&NifSurface { skin: true, ..default() }).skin);
         assert!(NifSurfaceKey::from(&NifSurface { foliage: true, ..default() }).foliage);
         // Its def: under Physical lighting, on no skin, eye or hair.
-        let soft = |s: NifSurface| soft_material_def(true, &NifSurfaceKey::from(&s));
-        assert_eq!(soft(NifSurface { foliage: true, ..default() }), [crate::soft_materials::DEF]);
-        assert!(soft_material_def(false, &NifSurfaceKey::from(&NifSurface { foliage: true, ..default() })).is_empty());
+        let soft = |physical: bool, s: NifSurface| lets_light_in(physical, &NifSurfaceKey::from(&s));
+        assert!(soft(true, NifSurface { foliage: true, ..default() }));
+        assert!(!soft(false, NifSurface { foliage: true, ..default() }));
         for other in [NifSurface::default(), NifSurface { foliage: true, skin: true, ..default() }, NifSurface { foliage: true, eye: true, ..default() }, NifSurface { foliage: true, hair: true, ..default() }] {
-            assert!(soft(other).is_empty());
+            assert!(!soft(true, other));
         }
         assert!(NifSurfaceKey::from(&NifSurface { eye: true, ..default() }).eye);
         assert!(NifSurfaceKey::from(&NifSurface { outfit_kind: 1.0, ..default() }).outfit);
