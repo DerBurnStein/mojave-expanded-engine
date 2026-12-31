@@ -5,14 +5,24 @@
 
 use crate::support::Compiler;
 
+/// Where the mesh pipeline binds the tone mapping's table (vendored bevy_pbr mesh_view_bindings.rs).
+const LUT_BINDINGS: [(&str, u32); 2] = [("TONEMAPPING_LUT_TEXTURE_BINDING_INDEX", 18), ("TONEMAPPING_LUT_SAMPLER_BINDING_INDEX", 19)];
+
 #[test]
 fn the_landmark_shader_compiles_in_every_view() {
     for physical in [false, true] {
         let mut compiler = Compiler::for_run(physical, false, false, false);
+        // A view that maps its tones in the shader imports Bevy's tone mapping, which the
+        // compiler does not register by itself.
+        let engine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        for file in ["tonemapping/lut_bindings.wesl", "tonemapping.wesl"] {
+            let source = std::fs::read_to_string(engine.join("vendor/bevy_core_pipeline/src").join(file)).expect("Bevy's tone mapping");
+            compiler.register(&format!("bevy_core_pipeline/{file}"), source);
+        }
         for blend in [&[][..], &["PREMULTIPLY_ALPHA", "BLEND_PREMULTIPLIED_ALPHA"]] {
-            for view in [&[][..], &["DISTANCE_FOG"], &["DISTANCE_FOG", "TONEMAP_IN_SHADER"]] {
+            for view in [&[][..], &["DISTANCE_FOG"], &["DISTANCE_FOG", "TONEMAP_IN_SHADER", "TONEMAP_METHOD_TONY_MC_MAPFACE"]] {
                 let defs = [blend, view].concat();
-                let compiled = compiler.compile("nvforever/landmark.wesl", &defs);
+                let compiled = compiler.compile_with_values("nvforever/landmark.wesl", &defs, true, &LUT_BINDINGS);
                 assert!(compiled.module.entry_points.iter().any(|e| e.stage == naga::ShaderStage::Fragment), "{defs:?}: a fragment entry point");
                 let (_, var) = compiled
                     .module
