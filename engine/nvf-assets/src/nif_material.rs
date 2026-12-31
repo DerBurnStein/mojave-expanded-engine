@@ -1225,7 +1225,7 @@ pub struct NifSurface {
 }
 
 /// The shared pictures a shape's main pass can read.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Reflect)]
 pub struct SharedPictures {
     /// The fine one ([`NifSurface::detail_drawn`]): `specialize` adds
     /// [`crate::surface_detail::SURFACE_DETAIL_DEF`].
