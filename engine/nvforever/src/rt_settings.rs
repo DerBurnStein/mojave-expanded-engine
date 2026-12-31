@@ -439,7 +439,7 @@ pub(crate) const NEVER_DARKER: &str = "NVF_RT_NEVER_DARKER";
 
 pub(crate) fn never_darker() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var(NEVER_DARKER).is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| crate::dev_aids::setting_on(NEVER_DARKER))
 }
 
 /// `1` when the game starts: under Physical lighting a room keeps the colour of its own ambient light
@@ -451,7 +451,7 @@ pub(crate) const ROOM_COLOUR: &str = "NVF_RT_ROOM_COLOUR";
 
 pub(crate) fn room_colour() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var(ROOM_COLOUR).is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| crate::dev_aids::setting_on(ROOM_COLOUR))
 }
 
 /// `1` when the game starts: the exterior window (the bounce light outdoors) is made under Physical
@@ -462,7 +462,7 @@ pub(crate) const OUTDOOR_PHYSICAL: &str = "NVF_RT_OUTDOOR_PHYSICAL";
 
 pub(crate) fn outdoor_physical() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var(OUTDOOR_PHYSICAL).is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| crate::dev_aids::setting_on(OUTDOOR_PHYSICAL))
 }
 
 /// `1` when the game starts: a room of more points than there may be (a large cave), or whose
@@ -473,7 +473,7 @@ pub(crate) const LARGE_ROOMS: &str = "NVF_RT_LARGE_ROOMS";
 
 pub(crate) fn large_rooms() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var(LARGE_ROOMS).is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| crate::dev_aids::setting_on(LARGE_ROOMS))
 }
 
 /// `1` when the game starts: ray-traced lamp shadows in interiors under Physical lighting too, with
@@ -485,7 +485,7 @@ pub(crate) const LAMP_SHADOWS_PHYSICAL: &str = "NVF_RT_LAMP_SHADOWS_PHYSICAL";
 
 pub(crate) fn lamp_shadows_physical() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    nvf_assets::authored::physical_pbr() && *ON.get_or_init(|| std::env::var(LAMP_SHADOWS_PHYSICAL).is_ok_and(|v| v.trim() == "1"))
+    nvf_assets::authored::physical_pbr() && *ON.get_or_init(|| crate::dev_aids::setting_on(LAMP_SHADOWS_PHYSICAL))
 }
 
 /// How many bounces a room's light makes after its first, from when the game starts, in every build
@@ -498,7 +498,7 @@ const MOST_FURTHER: u32 = 8;
 
 pub(crate) fn further_bounces() -> u32 {
     static MANY: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *MANY.get_or_init(|| further_from(std::env::var(FURTHER_BOUNCES).ok().as_deref()))
+    *MANY.get_or_init(|| further_from(crate::dev_aids::setting(FURTHER_BOUNCES).as_deref()))
 }
 
 fn further_from(set: Option<&str>) -> u32 {
@@ -529,7 +529,7 @@ static ROOM_LIGHT: std::sync::Mutex<Option<RoomLight>> = std::sync::Mutex::new(N
 
 pub(crate) fn room_light() -> RoomLight {
     *ROOM_LIGHT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| {
-        let light = room_light_from(|name| std::env::var(name).ok());
+        let light = room_light_from(crate::dev_aids::setting);
         if light != room_light_from(|_| None) {
             info!("under Physical lighting a room has {}", light.words());
         }
@@ -593,7 +593,7 @@ const MOST_LIT_FOG: f32 = 16.0;
 /// 0 where the fog stays the cell's.
 pub(crate) fn lit_fog() -> f32 {
     static MOST: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *MOST.get_or_init(|| lit_fog_from(std::env::var(LIT_FOG).ok().as_deref()))
+    *MOST.get_or_init(|| lit_fog_from(crate::dev_aids::setting(LIT_FOG).as_deref()))
 }
 
 /// 0 for none, no number, 0 and less; else 1 to [`MOST_LIT_FOG`].
@@ -881,7 +881,7 @@ pub(crate) fn add_rows(app: &mut App, group: &'static str) {
         },
     );
     app.add_systems(Update, hear_known_crash);
-    if let Ok(text) = std::env::var(ROOM_LIGHT_AID) {
+    if let Some(text) = crate::dev_aids::setting(ROOM_LIGHT_AID) {
         match room_light_steps(&text) {
             Ok(steps) => {
                 app.insert_resource(steps).add_systems(Update, step_room_light);

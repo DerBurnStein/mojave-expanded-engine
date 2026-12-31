@@ -24,6 +24,18 @@ pub fn var(name: &str) -> Option<String> {
     if ON { std::env::var(name).ok() } else { None }
 }
 
+/// The variable of a setting that has no row on the settings page yet (or of its test aid), as text. Read in **every** build,
+/// a player's too, unlike an aid's ([`var`]): the setting is off, or the look's own, unless it is set.
+#[inline]
+pub(crate) fn setting(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// Whether such a [`setting`] is on: `1` and nothing else.
+pub(crate) fn setting_on(name: &str) -> bool {
+    setting(name).is_some_and(|v| v.trim() == "1")
+}
+
 /// A finite tuning value within the aid's range. Invalid inputs keep its default.
 pub(crate) fn bounded(name: &str, default: f32, range: std::ops::RangeInclusive<f32>) -> f32 {
     bounded_text(name, var(name).as_deref(), default, range)
@@ -55,6 +67,22 @@ pub fn var_os(name: &str) -> Option<std::ffi::OsString> {
 
 #[cfg(test)]
 mod tests {
+    /// A setting's variable is read in every build: no word in it of the condition that keeps the aids out of a
+    /// player's. (A test build has the aids, so only the text can say it.)
+    #[test]
+    fn a_setting_is_read_in_every_build() {
+        let text = include_str!("dev_aids.rs").replace("\r\n", "\n");
+        for head in ["#[inline]\npub(crate) fn setting(name: &str) -> Option<String> {\n", "\npub(crate) fn setting_on(name: &str) -> bool {\n"] {
+            let at = text.find(head).unwrap_or_else(|| panic!("{head}"));
+            let body = text[at + head.len()..].split("\n}\n").next().unwrap();
+            assert!(!body.contains("ON") && !body.contains("cfg") && !body.contains(" var("), "{body}");
+            let before = text[..at].trim_end().lines().last().unwrap();
+            assert!(!before.contains("cfg"), "{before}");
+        }
+        assert_eq!(super::setting("NVF_NO_SUCH_SETTING_TEST"), None);
+        assert!(!super::setting_on("NVF_NO_SUCH_SETTING_TEST"));
+    }
+
     /// The volumetric medium's and its sources' aids, the bounce light's (the made volume, the
     /// collected room) and the archetype clouds' (`NVF_CLOUD_LAB`, `NVF_PLAY_DEBUG_CLOUD_DAY`,
     /// `NVF_PLAY_DEBUG_CLOUD_HEIGHT`) and the air's (`NVF_PLAY_DEBUG_LOW_AIR`), come through this
