@@ -608,7 +608,7 @@ fn physical_look() -> Vec4 {
                 info!("rtgi: under Physical lighting no surface gets darker than without the bounce light ({}=1)", crate::rt_settings::NEVER_DARKER);
             }
             if crate::rt_settings::room_colour() {
-                info!("rtgi: under Physical lighting a room keeps its own colour beside the bounce light, and no surface gets darker than without it ({}=1)", crate::rt_settings::ROOM_COLOUR);
+                info!("rtgi: under Physical lighting a room keeps all of its own light beside the bounce light, and most of its picture's own tint ({}=1)", crate::rt_settings::ROOM_COLOUR);
             }
         }
         in_colour(physical_row(p, never_darker, crate::rt_settings::outdoor_physical()), crate::rt_settings::room_colour())

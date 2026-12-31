@@ -782,6 +782,18 @@ fn apply_preset_tint(base: fnv_world::imagespace::Cinematic, imagespace_tint: f3
     fnv_world::imagespace::Cinematic { tint_amount: base.tint_amount * imagespace_tint.clamp(0.0, 1.0), ..base }
 }
 
+/// The least part of a room's own `IMGS` tint its picture takes where rooms keep their colour
+/// (rt_settings.rs `ROOM_COLOUR`) [design: a look choice, fitted by picture].
+const ROOM_TINT: f32 = 0.85;
+
+/// The part of the base `IMGS` tint to take: a visual preset's `asked`, but at least [`ROOM_TINT`]
+/// indoors where rooms keep their colour (`room_colour`) [design]. A preset has one number for the
+/// open country and for rooms, and one that is small for the sake of a clear sky takes the tint out
+/// of rooms too, whose ambient light was chosen to be seen through it: a violet one gets far too strong.
+fn room_tint(asked: f32, indoors: bool, room_colour: bool) -> f32 {
+    if indoors && room_colour && asked.is_finite() { asked.max(ROOM_TINT) } else { asked }
+}
+
 /// Packs a visual preset's `[split_tone]` into `(split_shadows, split_highlights,
 /// split_params)` shader uniforms [design, #7524], clamping values for defense in depth
 /// against direct callers. Exact zeros when inactive so Default skips the split-tone branch
@@ -939,7 +951,7 @@ pub(crate) fn update_grade(
     mods.hdr = Some((base.hdr, c_hdr.hdr));
     let grade_base = apply_preset_tint(
         effective_grade_base(base, nvf_assets::authored::physical_pbr(), sky.interior.is_some()),
-        preset_vals.post.imagespace_tint,
+        room_tint(preset_vals.post.imagespace_tint, sky.interior.is_some(), nvf_assets::authored::physical_pbr() && crate::rt_settings::room_colour()),
     );
     let c = graded(&grade_base, &effect);
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
@@ -1382,7 +1394,7 @@ pub(crate) fn blur_pass(
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_preset_tint, black_over, black_text, bokeh_text, dof_reads_text, hidden_text, dof_text, Extent3d, effective_grade_base, engine_dof, graded, motion_blur, motion_frames, split_tone_uniforms,
+        ROOM_TINT, apply_preset_tint, room_tint, black_over, black_text, bokeh_text, dof_reads_text, hidden_text, dof_text, Extent3d, effective_grade_base, engine_dof, graded, motion_blur, motion_frames, split_tone_uniforms,
         tile_menu_blur, tile_menu_blur_text, DofSettings, Hdr, ImageSpaceGrade, LensGrade, ScreenEffect, TileMenuBlur, MOTION_EXPOSURE, PIPBOY_BLUR, TALK_DOF_DISTANCE,
         TALK_DOF_RANGE, TALK_DOF_STRENGTH, WAIT_MENU_BLUR,
     };
@@ -1941,6 +1953,29 @@ mod tests {
         let stripped = graded(&apply_preset_tint(base, 0.0), &imad);
         assert!((stripped.tint_amount - 0.5).abs() < 1e-6);
         assert_eq!(stripped.tint, [0.8, 0.1, 0.1]);
+    }
+
+    /// Only a room that keeps its colour raises a preset's small tint; more than that, outdoors, without the switch and
+    /// a number that is none stay as asked. A strong violet comes out weaker through a strong warm tint.
+    #[test]
+    fn a_room_that_keeps_its_colour_keeps_most_of_its_tint() {
+        for asked in [0.0, 0.4, 0.85, 0.9, 1.0] {
+            for (indoors, room_colour) in [(false, false), (false, true), (true, false)] {
+                assert_eq!(room_tint(asked, indoors, room_colour), asked);
+            }
+            assert_eq!(room_tint(asked, true, true), asked.max(ROOM_TINT));
+        }
+        assert!(room_tint(f32::NAN, true, true).is_nan(), "as before: no preset");
+        // The grade's tint as in imagespace.wesl: towards one colour at the picture's own luminance.
+        let strong = |part: f32| {
+            let (c, tint, amount) = ([0.30f32, 0.20, 0.50], [0.65f32, 0.55, 0.45], 0.6 * part);
+            let lum = c[0] * 0.2125 + c[1] * 0.7154 + c[2] * 0.0721;
+            let out: [f32; 3] = std::array::from_fn(|k| c[k] * (1.0 - amount) + lum * tint[k] * amount);
+            let most = out.into_iter().fold(0.0, f32::max);
+            (most - out.into_iter().fold(1.0, f32::min)) / most
+        };
+        let (preset, room) = (strong(room_tint(0.4, true, false)), strong(room_tint(0.4, true, true)));
+        assert!(room < 0.9 * preset && room > 0.3, "{preset} to {room}");
     }
 
     #[test]

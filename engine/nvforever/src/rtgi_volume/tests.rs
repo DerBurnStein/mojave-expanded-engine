@@ -326,7 +326,7 @@ fn never_darker_is_a_path_of_its_own() {
     assert_eq!(RtgiVolumeUniform::empty().physical, Vec4::ZERO);
 }
 
-/// "The room keeps its colour" (`physical.z` 2, nvf-rtgi beside.rs `both` has its arithmetic and the tests of it) is a
+/// "The room keeps its colour" (`physical.z` 2, nvf-rtgi beside.rs `beside_in_colour` has its arithmetic and the tests of it) is a
 /// path of its own before that of "never darker", whose uniform has 1; off in the uniform unless asked for. And the
 /// solve of such a room bounces no directional light under Physical lighting; every other one takes the light as seen.
 #[test]
@@ -336,19 +336,12 @@ fn a_room_keeps_its_colour_on_a_path_of_its_own() {
     let path = body.find(
         "if nvf_rtgi.physical.z > 1.5 {
         let added = albedo * bounce / max(exposure, 1e-6);
-        let both = nvf_rtgi_both(stock, added, nvf_rtgi.physical.x);
-        nvf_rtgi_taken.a = (1.0 - both) * here;
-        return mix(stock, both * (stock + added), here);
+        nvf_rtgi_taken.a = 0.0;
+        return mix(stock, stock + added, here);
     }",
     );
     let path = path.expect("the path");
     assert!(body.find("if !(here > 0.0) {").unwrap() < path && path < body.find("if nvf_rtgi.physical.z > 0.5 {").unwrap());
-    let both = block_after(&wesl, "fn nvf_rtgi_both(");
-    for line in ["let own = nvf_rtgi_luminance(stock);", "let more = nvf_rtgi_luminance(added);", "if own + more > 0.0 {
-        return max(own, least * own + more) / (own + more);
-    }", "return 1.0;"] {
-        assert_eq!(both.matches(line).count(), 1, "{line}");
-    }
     let look = crate::rt_settings::Look::Softer.physical();
     for never_darker in [false, true] {
         let row = physical_row(look, never_darker, false);
