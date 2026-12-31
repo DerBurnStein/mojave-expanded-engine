@@ -92,13 +92,33 @@ fn off_is_the_shader_without_the_hook() {
     }
 }
 
-/// Two shaders are the same text; else the first lines that differ are told.
+/// Two shaders have the same items, each to the letter; else what only one of them has is told.
+/// The WESL compiler links the items in another order from one composition to the next
+/// (camera_relative_derivatives.rs `items`), so their order is left out.
 fn assert_same(a: &str, b: &str, what: &str) {
+    let (a, b) = (items(a), items(b));
     if a == b {
         return;
     }
-    let differ: Vec<String> = a.lines().zip(b.lines()).enumerate().filter(|(_, (x, y))| x != y).take(6).map(|(i, (x, y))| format!("line {i}:\n  {x}\n  {y}")).collect();
-    panic!("{what}: {} and {} lines\n{}", a.lines().count(), b.lines().count(), differ.join("\n"));
+    let only = |x: &[String], y: &[String]| x.iter().filter(|i| !y.contains(i)).take(3).cloned().collect::<Vec<_>>().join("\n");
+    panic!("{what}: {} and {} items\nonly in the first:\n{}\nonly in the second:\n{}", a.len(), b.len(), only(&a, &b), only(&b, &a));
+}
+
+/// The top-level items of a composed shader, each whole, in sorted order.
+fn items(wgsl: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut item, mut depth) = (String::new(), 0i32);
+    for line in wgsl.lines().filter(|l| !l.trim().is_empty()) {
+        item.push_str(line);
+        item.push('\n');
+        depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+        if depth == 0 && line.trim_end().ends_with([';', '}']) {
+            out.push(std::mem::take(&mut item));
+        }
+    }
+    assert!(item.is_empty() && depth == 0, "the text ends inside an item: {item}");
+    out.sort();
+    out
 }
 
 /// `source` without the items under the hook's def: an `@if` with it on a line of its own takes
