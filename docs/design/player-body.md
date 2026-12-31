@@ -972,6 +972,25 @@ tuned by eye]:
   default) adds a dip at each footfall, the camera's trail of a rise or a fall and its drop
   indoors on top of this [owner 2026-12-07, #6536].
 
+### 1.4a.6 Vaulting
+
+NVF Features › Gameplay's `vaulting`, off by default [design throughout; the original has no
+such movement]. A jump asked for while going ahead on the ground first looks for a way over
+or onto what stands in front (`fnv_phys::PhysWorld::find_vault`: rays forward for the face,
+rays down behind it for the top and the depth, then the player's own shape tried along the
+whole way); with none it is the game's jump. `nvf_play::vault::Vaulting` walks the way in the
+frame's own time (0.45 to 0.85 s by height) through the step's pass-through, so there is no
+fall and no gravity on it; the body plays its jump, the weapon goes down as far as in a
+sprint (`Vaulting::arms`), and the ground velocity goes on where it ends. Stairs, slopes,
+loose things and people are not climbed. Nothing is looked for but on the press.
+
+### 1.4a.7 Forgiving jumps
+
+NVF Features › Gameplay's `forgiving-jumps`, off by default [design]. The original drops a
+jump pressed in the air. On, a press up to 0.13 s before the landing jumps there, and one up
+to 0.10 s after walking off an edge still jumps (`nvf_play::jump_timing`, before the step's
+controller, whose jump it is).
+
 ### 1.4a.5 Third-person body motion (owner, 2026-12-07, #6536)
 
 NVF Features › Visual Only, after Camera Motion: the main switch Third-person body motion

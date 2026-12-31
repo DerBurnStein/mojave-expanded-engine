@@ -7056,7 +7056,7 @@ type TimeAndReal<'w> = (Res<'w, Time>, Option<Res<'w, Time<Real>>>);
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn drive_body(
     mut commands: Commands,
-    (time, play_clock, paused, turbo, sim, mut told_scale, sequences, mut trace, stance_motion, mouse): (TimeAndReal, Option<Res<nvf_play::pause::PlayClock>>, Option<Res<nvf_play::pause::Paused>>, Option<Res<nvf_play::script::PlayerTimeScale>>, Option<Res<nvf_play::sim::SimState>>, Local<Option<f32>>, Res<crate::script_sequences::PlayerSequences>, Local<MotionTrace>, Option<Res<nvf_play::stance::StanceMotion>>, Option<Res<bevy::input::mouse::AccumulatedMouseMotion>>),
+    (time, play_clock, paused, turbo, sim, mut told_scale, sequences, mut trace, stance_motion, mouse, vaulting): (TimeAndReal, Option<Res<nvf_play::pause::PlayClock>>, Option<Res<nvf_play::pause::Paused>>, Option<Res<nvf_play::script::PlayerTimeScale>>, Option<Res<nvf_play::sim::SimState>>, Local<Option<f32>>, Res<crate::script_sequences::PlayerSequences>, Local<MotionTrace>, Option<Res<nvf_play::stance::StanceMotion>>, Option<Res<bevy::input::mouse::AccumulatedMouseMotion>>, Option<Res<nvf_play::vault::Vaulting>>),
     d: Res<PlayWorld>,
     intent: Res<MoveIntent>,
     control: Res<PlayerControl>,
@@ -7907,8 +7907,9 @@ fn drive_body(
     }
     let sway = crate::weapon_lower::then(sway, crate::weapon_lower::pose(lowered, crate::weapon_lower::weight(prefix), crate::weapon_lower::turns_in(prefix)));
     // Sprinting lowers the gun further (`sprint_view.rs`), faded where the arms are not the
-    // player's.
-    let sprint_pose = m.sprint.pose_share(sprint_share, idles.held.is_none() && !idles.first.covers() && pipboy.is_none(), dt);
+    // player's; a vault takes it down as far (`nvf_play::vault`).
+    let down = sprint_share.max(vaulting.as_deref().map_or(0.0, nvf_play::vault::Vaulting::arms));
+    let sprint_pose = m.sprint.pose_share(down, idles.held.is_none() && !idles.first.covers() && pipboy.is_none(), dt);
     let sprint_weight = if prefix == UNARMED { crate::sprint_view::FISTS } else { crate::weapon_lower::weight(prefix) };
     let sway = crate::weapon_lower::then(sway, crate::sprint_view::pose(sprint_pose, sprint_weight, crate::weapon_lower::turns_in(prefix)));
     // A code mod's viewmodel motions (a rifle bash, a pistol whip) move the arms and the

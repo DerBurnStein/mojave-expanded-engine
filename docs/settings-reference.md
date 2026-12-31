@@ -1662,13 +1662,15 @@ The movement controls are the tab's own rows (above); after Sprint's stands its 
 ### `sprint-mode`: Sprint mode
 
 - On the page: Hold: sprint while the Sprint control is held. Toggle: a press sprints until
-  you press it again, stop going forward, aim, attack, reload, sneak or run out of AP.
+  you press it again, stop, aim, attack, reload, sneak or run out of AP. Toggle on
+  Controller: the keyboard holds.
 - In full: Hold (the default) sprints while the Sprint control (its key, or its controller
   button) is held, as before. Toggle: one press starts the sprint and it keeps going with
   the control let go, until the control is pressed again or anything that stops a sprint
   ends it (the keys not going ahead, aiming, attacking, reloading, sneaking, no AP left,
   a hotkey swap, over-encumbered, in water); then it waits for a new press and never comes
-  back by itself. A press while one of those holds does nothing. Greyed while Sprint
+  back by itself. A press while one of those holds does nothing. Toggle on Controller is
+  Toggle while the controller is the device in use and Hold with the keyboard. Greyed while Sprint
   (`sprint`, NVF Features › Gameplay) or its Global Toggle is off (#6634).
 - Registered in `engine/nvf-play/src/sprint.rs`
 
@@ -2979,6 +2981,25 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
 - On the page: On: sprinting only drains Action Points while in combat, allowing free sprinting while exploring. Off: always drains AP.
 - Off by default. Greyed while Sprint or the Global Toggle is off.
 - Registered in `engine/nvf-play/src/sprint.rs`
+
+### `vaulting`: Vaulting
+
+- On the page: On: Jump while walking into a wall, a fence or a ledge up to your chest climbs over it or onto it, where there is room. Off: Jump only jumps, as in the original.
+- In full: Jump pressed while going ahead on the ground, with something 34 to 92 units high
+  in front, carries you over it (up to 56 units deep) or up to stand on it. The whole way
+  must have room for a standing person: no window, no low ceiling, nobody behind. Where no
+  way is found, the jump is the original's. It costs no Action Points.
+- Off by default.
+- Registered in `engine/nvf-play/src/vault.rs`
+
+### `forgiving-jumps`: Forgiving Jumps
+
+- On the page: On: Jump pressed a moment before landing, or just after walking off an edge, still jumps. Off: such a press is lost, as in the original.
+- In full: a press up to 0.13 s before the feet touch the ground is kept for the landing,
+  and one up to 0.10 s after they left an edge jumps as if still on it. The height and the
+  rules of the jump stay the game's.
+- Off by default.
+- Registered in `engine/nvf-play/src/jump_timing.rs`
 
 ### `poker-tables`: Poker tables
 

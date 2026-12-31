@@ -142,7 +142,7 @@ pub const MOBILE_SECTIONS: &[Section] = &[
 /// The rows the NVF Features tab may hold: only what the owner named there [design: owner
 /// 2026-11-15]. Adding a key needs the owner's word; a bigger gameplay change is offered to
 /// the owner for this tab, never moved here unasked (docs/design/settings-page.md).
-pub const NVF_FEATURES_KEYS: [&str; 34] = [
+pub const NVF_FEATURES_KEYS: [&str; 36] = [
     "advanced-movement",
     "movement-weight",
     "movement-inertia",
@@ -150,6 +150,8 @@ pub const NVF_FEATURES_KEYS: [&str; 34] = [
     "advanced-recoil",
     "sprint",
     "sprint-ap-combat-only",
+    "vaulting",
+    "forgiving-jumps",
     "poker-tables",
     "PipBoyGlance",
     // The glance's two sizes beside its switch [owner 2026-12-23, #9746].
@@ -398,7 +400,7 @@ pub const SECTIONS: &[Section] = &[
     // The owner's own layout of the movement work (tech/movement-inertia, 2026-11-15).
     section(NVF_FEATURES_TAB, Some("Advanced Movement"), &["advanced-movement", "movement-weight"]),
     // Sprint after Advanced Recoil (#3000), followed by its combat-only AP switch.
-    section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "sprint-ap-combat-only", "poker-tables", "PipBoyGlance", "pipboy-glance-size-first-person", "pipboy-glance-size-third-person", "real-terminals"]),
+    section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "sprint-ap-combat-only", "vaulting", "forgiving-jumps", "poker-tables", "PipBoyGlance", "pipboy-glance-size-first-person", "pipboy-glance-size-third-person", "real-terminals"]),
     // Third-person body motion after Camera Motion: its main switch, the list, the switch,
     // then the sliders [owner 2026-12-07, #6536]. NPC diagonal movement last [owner 2026-12-23].
     section(NVF_FEATURES_TAB, Some("Visual Only"), &["weapon-inertia", "animation-smoothing", "camera-motion", "third-person-motion", "third-person-head-look", "third-person-diagonal", "third-person-lean", "third-person-lag", "third-person-turn-sway", "third-person-head-bob", "third-person-interior-drop", "npc-diagonal-movement"]),
