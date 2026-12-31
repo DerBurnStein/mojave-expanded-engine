@@ -1086,7 +1086,8 @@ pub struct NifSurface {
     /// Seconds for the normal map of a refracting shape to scroll once up its texture,
     /// negative for down (module notes, "Fire refraction"); 0: it does not move.
     pub fire_period: f32,
-    /// Unlit emissive rules: x 1 skips the image-space scale; y holds each light channel
+    /// Unlit emissive rules: x 1 skips the image-space scale, x [`EFFECT_HELD`] takes it and
+    /// holds a driven effect shape at white ([`effect_hold`]); y holds each light channel
     /// to that value on the soft path (0: no hold), below 0 a blended particle system whose
     /// whole alpha counts twice (`crate::particles`, #10052); z 1: the vertex colours are display
     /// values, made linear per fragment (`nif_spawn::unlit_vertex_colors`), z 2 the same of an
@@ -2333,6 +2334,25 @@ pub const BLEND_ALPHA_POWER: f32 = 1.5;
 /// blend; the share of what lies behind is kept.
 pub fn blend_colour_scale(a: f32) -> f32 {
     a.clamp(0.0, 1.0).sqrt()
+}
+
+/// `NifSurface::emissive_rule` x of an effect shape held at white ([`effect_hold`]); set on the
+/// copies an emittance source drives, under Physical lighting only (nvforever emittance.rs).
+pub const EFFECT_HELD: f32 = -1.0;
+
+/// The factor that holds an effect shape's colour at white with its hue kept: 1 for a colour
+/// `driven` (linear) up to white, one over its brightest channel above it (CPU mirror of
+/// nif_material.wesl) [design].
+///
+/// A glow card or a beam that names a light as its emittance source is drawn at its own
+/// multiplier x that light's colour x the light's fade x the image space's Emissive Mult, which
+/// comes to ten times white and more. Physical lighting keeps such values, so a card with a
+/// small alpha, meant as a faint shine over a town, covered the picture with a flat field that
+/// ended at the card's edge. Neon and lamp glass (opaque or cut out) are not held: they are
+/// what burns.
+pub fn effect_hold(driven: Vec3) -> f32 {
+    let top = driven.max_element();
+    if top > 1.0 { 1.0 / top.min(1e30) } else { 1.0 }
 }
 
 /// The share of the frame behind a stack of squares below which nothing of it shows: one
@@ -4124,6 +4144,28 @@ mod tests {
         assert_eq!(blend_colour_scale(1.0), 1.0);
         assert_eq!(blend_colour_scale(0.0), 0.0);
         assert_eq!(blend_colour_scale(2.0), 1.0);
+    }
+
+    /// A driven effect shape goes no higher than white and keeps its hue; up to white it is
+    /// left alone. The shader has the same factor, under Physical lighting alone.
+    #[test]
+    fn a_driven_effect_shape_is_held_at_white() {
+        for dim in [Vec3::ZERO, Vec3::new(0.2, 0.9, 0.4), Vec3::ONE] {
+            assert_eq!(effect_hold(dim), 1.0, "{dim}");
+        }
+        for bright in [Vec3::new(4.0, 2.0, 1.0), Vec3::new(0.5, 12.0, 3.0), Vec3::splat(1.5)] {
+            let held = bright * effect_hold(bright);
+            assert!((held.max_element() - 1.0).abs() < 1e-6, "{bright}: {held}");
+            assert!((held.normalize() - bright.normalize()).length() < 1e-6, "{bright}: the hue");
+        }
+        assert_eq!(effect_hold(Vec3::splat(f32::NAN)), 1.0);
+        assert!(effect_hold(Vec3::splat(f32::INFINITY)) > 0.0, "never infinite x 0");
+        let shader = include_str!("nif_material.wesl").replace("\r\n", "\n");
+        assert!(shader.contains("@if(NVF_PHYSICAL_PBR) fn effect_hold(driven: vec3<f32>) -> f32 {\n    return 1.0 / clamp(max(driven.r, max(driven.g, driven.b)), 1.0, 1e30);\n}"));
+        let uses: Vec<&str> = shader.lines().filter(|l| l.contains("surface.emissive_rule.x < 0.0")).collect();
+        assert_eq!(uses.len(), 1);
+        assert!(uses[0].trim_start().starts_with("@if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) "), "the original look has none of it");
+        const { assert!(EFFECT_HELD < 0.0) };
     }
 
     #[test]

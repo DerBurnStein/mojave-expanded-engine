@@ -578,6 +578,13 @@ fn blend_colour_scale(a: f32) -> f32 {
     return sqrt(saturate(a));
 }
 
+// The factor that holds an effect shape's driven colour at white, its hue kept (CPU mirror and
+// the reasons: nif_material.rs `effect_hold`): 1 up to white, one over the brightest channel
+// above it.
+@if(NVF_PHYSICAL_PBR) fn effect_hold(driven: vec3<f32>) -> f32 {
+    return 1.0 / clamp(max(driven.r, max(driven.g, driven.b)), 1.0, 1e30);
+}
+
 // A particle system's square of colour `colour` and alpha `a`, one of `deep` that lie on one
 // another, over the opaque frame `behind` (NifSurface::emissive_rule.z below 0, the depth
 // negated; CPU mirror and the reasons: nif_material.rs `stacked_blend`, #10052). The colour
@@ -2202,6 +2209,14 @@ fn nif_fragment(
             } else {
                 out.color = vec4(hot_light(vec3(0.0), unlit_e), out.color.a);
             }
+        }
+        // [design] An effect shape that an emittance source drives and that blends or adds over
+        // the frame (emissive_rule.x below 0: nvforever emittance.rs) goes no higher than white
+        // under Physical lighting. By the shape's colour before its texture and vertex colours,
+        // so its shading stays as it is.
+        @if(!PREPASS_PIPELINE && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) if surface.emissive_rule.x < 0.0 {
+            let own = standard_material(in.instance_index).base_color.rgb;
+            out.color = vec4(out.color.rgb * effect_hold(select(own, own * e.rgb, any(e.rgb > vec3(0.0)))), out.color.a);
         }
     }
     @if(!PREPASS_PIPELINE) out.color = vec4(mix(out.color.rgb, surface.holes_edge.rgb, holes_band), out.color.a);

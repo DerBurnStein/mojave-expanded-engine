@@ -805,6 +805,12 @@ quaternions [documented: nif.xml hkQuaternion vs Quaternion].
     `fx_strip_b`) show no cone at all [observed]. Rule since 2026-10-25 [hypothesis]:
     additive shapes do not take the image space's Emissive Mult (`nif_material.wesl`);
     the gate's box is then 94 against the original's 76 (79 with the beams not drawn).
+    Under Physical lighting an unlit shape that blends or adds over the frame and is driven by
+    an emittance source goes no higher than white, its hue kept [design: nif_material.rs
+    `effect_hold`, set on the driven copies by nvforever emittance.rs `held_at_white`]: these
+    beams' tint × fade 4 and a glow card's multiplier × fade came to several times to ten times
+    white, and Physical lighting keeps such values, so a wide card of small alpha covered the
+    picture with a flat field that ended at its edge. The original's lighting order is as before.
   - X-13's door lamps (`fxlightbeambrt03`) show as two beams, as in the original; Primm
     and the Strip's other effects are otherwise unchanged.
   - The Prospector Saloon's window rays, from the camera of the table below (shown minus
