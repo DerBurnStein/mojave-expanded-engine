@@ -459,6 +459,143 @@ mod tests {
         assert!(!colour_is_pending(None, &seen, |_| false), "a view with depth alone");
     }
 
+    /// What can happen to a thing between two frames.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Event {
+        Nothing,
+        /// It leaves the view, or comes (back) into it.
+        Turn,
+        /// The program that draws its colour is ready.
+        ColourBuilt,
+        /// It changed, and with it the program of its colour, which is to be built again.
+        Changed,
+        /// Its material is replaced by one that is not prepared yet.
+        MaterialGone,
+        MaterialReady,
+        /// It is despawned; the next [`Event::Turn`] brings it back as another render entity.
+        Despawned,
+        /// Everything in the view is queued again.
+        ViewChanged,
+    }
+
+    /// Plays `events`, one a frame, through the lists the vendored bevy_pbr's
+    /// `specialize_prepass_material_meshes` and `queue_prepass_material_meshes` work with, in their
+    /// order. The bins are a set here; the real ones panic where this gives an error. Whether the
+    /// depth's own program is built plays no part: the queue does not ask.
+    fn play(events: &[Event], waits: bool) -> Result<(), String> {
+        use bevy::pbr::{colour_is_pending, SpecializedMaterialViewPipelineCache};
+        use bevy::render::camera::{DirtySpecializations, PendingQueues};
+        use bevy::render::render_resource::CachedRenderPipelineId;
+        use bevy::render::sync_world::{MainEntity, MainEntityHashSet};
+        use bevy::render::view::{RenderVisibleEntitiesClass, RetainedViewEntity};
+        let mut world = World::new();
+        let [eye, thing, first, second] = [(); 4].map(|()| world.spawn_empty().id());
+        let (eye, thing) = (MainEntity::from(eye), MainEntity::from(thing));
+        let view = RetainedViewEntity { main_entity: eye, auxiliary_entity: None, subview_index: 0 };
+        let mut colour = SpecializedMaterialViewPipelineCache::default();
+        colour.insert(thing, CachedRenderPipelineId::INVALID);
+        let (mut pending, mut scratch) = (PendingQueues::default(), MainEntityHashSet::default());
+        let (mut specialized, mut bins) = (MainEntityHashSet::default(), MainEntityHashSet::default());
+        let (mut render, mut seen, mut built, mut material) = (first, false, false, true);
+        for (frame, &event) in events.iter().enumerate() {
+            let (was, before) = (seen, render);
+            let mut dirty = DirtySpecializations::default();
+            match event {
+                Event::Nothing => {}
+                Event::Turn => seen = !seen,
+                Event::ColourBuilt => built = true,
+                Event::Changed => {
+                    built = false;
+                    dirty.changed_renderables.insert(thing);
+                }
+                Event::MaterialGone => {
+                    material = false;
+                    dirty.changed_renderables.insert(thing);
+                }
+                Event::MaterialReady => material = true,
+                Event::Despawned => {
+                    (seen, render) = (false, if render == first { second } else { first });
+                    dirty.removed_renderables.insert(thing);
+                }
+                Event::ViewChanged => {
+                    dirty.views.insert(view);
+                }
+            }
+            dirty.sort_changed_renderables();
+            let mut visible = RenderVisibleEntitiesClass::default();
+            if seen {
+                visible.entities_cpu_culling.push((render, thing));
+            }
+            if seen && !was {
+                visible.added_entities.push((render, thing));
+            }
+            if was && !seen {
+                visible.removed_entities.push((before, thing));
+            }
+            let waiting = pending.prepare_for_new_frame(view);
+            for gone in dirty.iter_to_despecialize() {
+                specialized.remove(gone);
+            }
+            for (&entity, &main) in dirty.iter_to_specialize(view, &visible, &waiting.prev_frame) {
+                if material {
+                    specialized.insert(main);
+                } else {
+                    waiting.current_frame.insert((entity, main));
+                }
+            }
+            for gone in dirty.iter_to_dequeue(view, &visible) {
+                bins.remove(gone);
+            }
+            for (&entity, &main) in dirty.iter_to_queue(view, &visible, &waiting.prev_frame, &mut scratch) {
+                if !specialized.contains(&main) {
+                    continue;
+                }
+                if !material || (waits && colour_is_pending(Some(&colour), &main, |_| built)) {
+                    waiting.current_frame.insert((entity, main));
+                } else if !bins.insert(main) {
+                    return Err(format!("frame {frame}: binned twice"));
+                }
+            }
+            let wanted = seen && material && (built || !waits);
+            if bins.contains(&thing) != wanted {
+                return Err(format!("frame {frame}: in the bins {}, wanted {wanted}", !wanted));
+            }
+        }
+        Ok(())
+    }
+
+    /// The first order of six events, of all there are, that goes wrong.
+    fn first_fault(waits: bool) -> Option<String> {
+        const ALL: [Event; 8] = [
+            Event::Nothing,
+            Event::Turn,
+            Event::ColourBuilt,
+            Event::Changed,
+            Event::MaterialGone,
+            Event::MaterialReady,
+            Event::Despawned,
+            Event::ViewChanged,
+        ];
+        (0..ALL.len().pow(6)).find_map(|n| {
+            let events: [Event; 6] = std::array::from_fn(|k| ALL[n / ALL.len().pow(k as u32) % ALL.len()]);
+            play(&events, waits).err().map(|fault| format!("{events:?}: {fault}"))
+        })
+    }
+
+    /// A thing whose depth waits for its colour is binned once and only while it is seen, whatever
+    /// happens to it meanwhile. One that left the view while it waited was binned unseen, and again
+    /// when it came back, which panics in the real bins.
+    #[test]
+    fn a_waiting_thing_is_binned_once_whatever_happens_meanwhile() {
+        assert_eq!(first_fault(true), None);
+    }
+
+    /// The same without the wait, as Bevy does it.
+    #[test]
+    fn without_the_wait_nothing_is_binned_twice() {
+        assert_eq!(first_fault(false), None);
+    }
+
     #[test]
     fn pause_bridge_requires_fresh_quiet_samples_and_includes_shadows() {
         use nvf_play::graphics_resume::GraphicsResume;
