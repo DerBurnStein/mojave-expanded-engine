@@ -15,6 +15,9 @@
 //!   save most first, and none for a shape newer than [`SETTLED`] frames, whose levels may
 //!   still be on their way to the GPU.
 //!
+//! A mesh may also have a **finer** one for shapes seen from near (`MeshLevels::near`): that is
+//! then the first level, and the full mesh the second.
+//!
 //! Equal shapes at one level are drawn from one mesh, so they share their draws as before.
 //! Shadows are cast by the level that is drawn.
 
@@ -83,7 +86,7 @@ struct Lod {
 pub struct MeshLod {
     full: Handle<Mesh>,
     levels: Arc<MeshLevels>,
-    /// The level drawn, 0 for the full mesh.
+    /// The level drawn, the full mesh's to begin with (`MeshLevels::full_level`).
     now: usize,
     /// The frame it came on; `None` before its first level is chosen.
     since: Option<u32>,
@@ -91,7 +94,7 @@ pub struct MeshLod {
 
 impl MeshLod {
     fn mesh(&self, level: usize) -> &Handle<Mesh> {
-        level.checked_sub(1).and_then(|i| self.levels.coarser.get(i)).map_or(&self.full, |l| &l.mesh)
+        self.levels.mesh(&self.full, level)
     }
 
     /// The level to draw at `place`, seen in `views`.
@@ -103,7 +106,7 @@ impl MeshLod {
         let radius = self.levels.radius * scale;
         let unseen = |v: &View| unseen_error(pixels, v.eye.distance(centre) - radius, scale, v.pixels_a_radian);
         // Without a view nothing is known: the full mesh.
-        let allowed = views.iter().map(unseen).reduce(f32::min).unwrap_or(0.0);
+        let Some(allowed) = views.iter().map(unseen).reduce(f32::min) else { return self.levels.full_level() };
         self.levels.pick(allowed, self.since.map(|_| self.now))
     }
 }
@@ -117,7 +120,7 @@ fn mark(mut commands: Commands, models: Res<ModelCache>, new: Query<(Entity, &Me
     }
     for (e, mesh) in &new {
         if let Some(levels) = models.levels.get(mesh.id()) {
-            commands.entity(e).try_insert(MeshLod { full: mesh.0.clone(), levels: levels.clone(), now: 0, since: None });
+            commands.entity(e).try_insert(MeshLod { full: mesh.0.clone(), levels: levels.clone(), now: levels.full_level(), since: None });
         }
     }
 }
@@ -199,17 +202,21 @@ fn report(mut exit: MessageReader<AppExit>, lod: Res<Lod>, models: Res<ModelCach
     if exit.read().last().is_none() {
         return;
     }
-    let (mut n, mut coarse, mut full, mut drawn) = (0u64, 0u64, 0u64, 0u64);
+    let (mut n, mut fine, mut coarse, mut full, mut drawn) = (0u64, 0u64, 0u64, 0u64, 0u64);
     for s in &shapes {
         n += 1;
-        coarse += u64::from(s.now > 0);
+        fine += u64::from(s.now < s.levels.full_level());
+        coarse += u64::from(s.now > s.levels.full_level());
         full += u64::from(s.levels.triangles);
         drawn += u64::from(s.levels.triangles_of(s.now));
     }
     info!(
-        "mesh levels: {} meshes with levels in the cache; {n} placed shapes have them, {coarse} drawn coarser now: {drawn} triangles in place of {full}; {} changes to finer, {} to coarser",
+        "mesh levels: {} meshes with levels in the cache; {n} placed shapes have them, {coarse} drawn coarser and {fine} finer now: {drawn} triangles in place of {full}; {} changes to finer, {} to coarser",
         models.levels.len(), lod.finer, lod.coarser
     );
+    if let Some(edges) = nvf_assets::edge_detail::summary() {
+        info!("{edges}");
+    }
 }
 
 #[cfg(test)]
@@ -217,7 +224,7 @@ mod tests {
     use super::*;
     use bevy::camera::{ComputedCameraValues, RenderTargetInfo};
     use bevy::ecs::system::RunSystemOnce;
-    use nvf_assets::mesh_levels::Coarser;
+    use nvf_assets::mesh_levels::{Coarser, Near};
 
     /// A world with one mesh whose three levels are wrong by 1, 2 and 4 units, and a view from
     /// the origin in which a radian is 1000 pixels: 1 pixel is 1 unit at a distance of 1000.
@@ -235,7 +242,7 @@ mod tests {
             let full = add();
             let coarser = [(1.0, 500), (2.0, 250), (4.0, 125)].map(|(error, triangles)| Coarser { mesh: add(), error, triangles }).to_vec();
             let mut models = ModelCache::default();
-            models.levels.add(&full, Arc::new(MeshLevels { centre: Vec3::ZERO, radius: 10.0, triangles: 1000, coarser }));
+            models.levels.add(&full, Arc::new(MeshLevels { near: None, centre: Vec3::ZERO, radius: 10.0, triangles: 1000, coarser }));
             world.insert_resource(meshes);
             world.insert_resource(models);
             world.insert_resource(Lod { pixels: 1.0, ..default() });
@@ -349,6 +356,32 @@ mod tests {
         s.frames(TURNS);
         assert!(s.world.get::<MeshLod>(shape).is_none());
         assert_eq!(s.world.get::<Mesh3d>(shape).unwrap().0, other);
+    }
+
+    /// A finer mesh than the full one (`MeshLevels::near`) is drawn from near only, and the shape
+    /// holds its own all the while.
+    #[test]
+    fn a_finer_mesh_is_drawn_from_near() {
+        let mut s = Scene::new();
+        let mesh = s.world.resource_mut::<Assets<Mesh>>().add(Mesh::from(Cuboid::default()));
+        let near = Near { mesh: mesh.clone(), error: 0.5, triangles: 4000 };
+        let full = s.full.clone();
+        s.world.resource_mut::<ModelCache>().levels.add_near(&full, near, MeshLevels::default());
+        let (close, middle, far) = (s.shape(300.0), s.shape(700.0), s.shape(1100.0));
+        s.frames(1);
+        let drawn = |s: &Scene, e| s.world.get::<Mesh3d>(e).unwrap().0.clone();
+        assert_eq!((drawn(&s, close), drawn(&s, middle)), (mesh.clone(), full.clone()));
+        assert_eq!(s.level(far), 1);
+        assert_eq!(s.world.get::<MeshLod>(close).unwrap().full, full);
+        s.put(middle, 200.0);
+        s.frames(TURNS);
+        assert_eq!(drawn(&s, middle), mesh);
+        s.put(middle, 900.0);
+        s.frames(SETTLED + TURNS);
+        assert_eq!(drawn(&s, middle), full);
+        s.world.despawn(s.camera);
+        s.frames(SETTLED + TURNS);
+        assert_eq!(drawn(&s, close), full);
     }
 
     #[test]

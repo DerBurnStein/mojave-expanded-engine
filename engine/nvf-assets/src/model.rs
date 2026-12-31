@@ -15,7 +15,8 @@
 
 use crate::anim_play::{Clip, MaterialTarget, MaterialTrack, OwnCycle, Playing};
 use crate::material_anim::{MaterialSlot, RigMaterials};
-use crate::mesh_levels::{MeshLevels, Rules};
+use crate::edge_detail::{Collector, Surface};
+use crate::mesh_levels::{MeshLevels, Near, Rules};
 use crate::data::GameData;
 use crate::nif_material::NifMaterial;
 use crate::nif_spawn::{affine, is_editor_marker, shaded_model, shape_material_with, shape_props, to_bevy, AdmittedShape, NumericRejections, StoreTextures, TextureSource};
@@ -1360,6 +1361,11 @@ impl SharedGeometry {
         }
         handle
     }
+
+    /// Whether `mesh` is a cached sibling's.
+    fn is_offered(&self, mesh: &Handle<Mesh>) -> bool {
+        self.offered.values().any(|m| m == mesh)
+    }
 }
 
 /// [design] The key a drawn mesh is shared by ([`SharedGeometry`]): the shape's block and a
@@ -1468,6 +1474,9 @@ pub(crate) trait ModelSink: TextureSource {
     /// The coarser versions of `full` ([`crate::mesh_levels::LevelTable`]). A sink that
     /// keeps no table drops them.
     fn levels(&mut self, _full: &Handle<Mesh>, _levels: Arc<MeshLevels>) {}
+    /// A finer version of `full` for near by ([`crate::mesh_levels::LevelTable::add_near`]),
+    /// likewise.
+    fn near(&mut self, _full: &Handle<Mesh>, _near: Near, _plain: MeshLevels) {}
 }
 
 /// The main thread's asset stores.
@@ -1532,6 +1541,9 @@ impl ModelSink for Stores<'_> {
     fn levels(&mut self, full: &Handle<Mesh>, levels: Arc<MeshLevels>) {
         self.levels.add(full, levels);
     }
+    fn near(&mut self, full: &Handle<Mesh>, near: Near, plain: MeshLevels) {
+        self.levels.add_near(full, near, plain);
+    }
 }
 
 /// A worker thread's stores: handles reserved from the main thread's stores, the assets
@@ -1572,6 +1584,7 @@ pub(crate) struct DeferredAssets {
     bindposes: Vec<(Handle<SkinnedMeshInverseBindposes>, SkinnedMeshInverseBindposes)>,
     morphs: Vec<(AssetId<Mesh>, Arc<crate::morph::ShapeMorph>)>,
     levels: Vec<(Handle<Mesh>, Arc<MeshLevels>)>,
+    near: Vec<(Handle<Mesh>, Near, MeshLevels)>,
 }
 
 impl TextureSource for Deferred {
@@ -1641,6 +1654,9 @@ impl ModelSink for Deferred {
     }
     fn levels(&mut self, full: &Handle<Mesh>, levels: Arc<MeshLevels>) {
         self.out.levels.push((full.clone(), levels));
+    }
+    fn near(&mut self, full: &Handle<Mesh>, near: Near, plain: MeshLevels) {
+        self.out.near.push((full.clone(), near, plain));
     }
 }
 
@@ -2229,6 +2245,9 @@ impl ModelCtx<'_> {
         for (full, levels) in out.levels {
             self.cache.levels.add(&full, levels);
         }
+        for (full, near, plain) in out.near {
+            self.cache.levels.add_near(&full, near, plain);
+        }
     }
 
     /// The texture cache's list for workers: the last copy while it is unchanged and a
@@ -2726,6 +2745,8 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     // for models small enough to be a door.
     let mut handle_points: Vec<Vec3> = Vec::new();
     let mut drawn_over: Vec<String> = Vec::new();
+    // A building's shapes, for the edges it shows from near (off, or what moves: `None`).
+    let mut edges = Collector::new(path).filter(|_| rig.is_none() && !first_person && !attachments);
     for o in objects.iter().filter(|o| !o.is_node) {
         // Walk to the root: accumulate the transform below the root's own and look
         // for hidden ancestors.
@@ -2876,6 +2897,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         // Before the material goes to the store: whether far copies are drawn coarser (off: `None`).
         let fixed = skin.is_some() || morph.is_some() || managed_morph.is_some() || props.no_authored;
         let level_rules = crate::mesh_levels::allowed().and_then(|_| Rules::of(&material, fixed));
+        let edged = edges.as_ref().filter(|_| !hidden && !hidden_at_rest).and_then(|_| Surface::of(&material, fixed));
         let material = sink.material(material);
         let cpu = keep_cpu.then(|| Arc::new(mesh.clone()));
         let posable_skin = skin.as_ref().filter(|_| has_bodies).and_then(|k| ShapeSkin::of(&mesh, &k.bones, &k.inverse_binds, k.weights(), root, &node_index)).map(Arc::new);
@@ -2901,7 +2923,11 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
         // The finished mesh, or a cached sibling's with the same geometry (`SharedGeometry`);
         // a morphing mesh is always the variant's own.
         let shareable = morph.is_none() && managed_morph.is_none();
+        let edged = edged.map(|surface| (surface, mesh.clone()));
         let mesh = share.mesh(&mut *sink, o.block as u32, mesh, shareable, level_rules);
+        if let (Some(e), Some((surface, copy))) = (&mut edges, edged) {
+            e.take(&mesh, copy, surface, t, props.textures.first(), share.is_offered(&mesh));
+        }
         if let Some(m) = &morph {
             sink.morph(mesh.id(), m.clone());
             if let Some((skinned, ..)) = &rig_skinned {
@@ -2967,6 +2993,9 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     }
     if attachments { out.objects = attachment::objects(&objects, &dec, &shape_objects, rig.as_ref().map(|(_, index)| index)); }
     rejected.report(path);
+    if let Some(e) = edges {
+        e.finish(&mut *sink);
+    }
     out.rig = rig.map(|(r, _)| r);
     if handle_points.len() < HANDLE_POINTS_MAX {
         out.handle = handle_point(&handle_points);
@@ -3670,6 +3699,49 @@ mod bc5_model_tests {
         share.offered.insert(share.drawn[1].0, full.clone());
         assert_eq!(share.mesh(&mut stores, 1, sheet(32), true, rules), full);
         assert_eq!((stores.levels.len(), stores.meshes.len()), (1, held));
+    }
+
+    /// So does a finer mesh for near by ([`ModelSink::near`]), beside the coarser ones.
+    #[test]
+    fn both_sinks_take_a_near_mesh() {
+        let owned = OwnedData::new();
+        let mut cache = TextureCache::default();
+        let mut images = Assets::default();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<NifMaterial>::default();
+        let mut bindposes = Assets::<SkinnedMeshInverseBindposes>::default();
+        let mut morphs = crate::morph::MorphMeshes::default();
+        let mut levels = crate::mesh_levels::LevelTable::default();
+        let rules = Some(Rules { keeps: 0.0 });
+        let sheet = crate::mesh_levels::tests::sheet;
+        let mut deferred = Deferred {
+            data: owned.data.clone(),
+            providers: Providers {
+                meshes: meshes.get_handle_provider(), materials: materials.get_handle_provider(),
+                bindposes: bindposes.get_handle_provider(), images: images.get_handle_provider(),
+            },
+            cached: Arc::new(TextureSnapshot::new()), workers: cache.workers.clone(), bc_supported: true,
+            unmasked: HashMap::new(), out: DeferredAssets::default(),
+        };
+        let full = deferred.mesh(sheet(2));
+        let mesh = deferred.mesh(sheet(4));
+        deferred.near(&full, Near { mesh: mesh.clone(), error: 0.5, triangles: 32 }, MeshLevels { triangles: 8, ..default() });
+        assert_eq!((deferred.out.near.len(), &deferred.out.near[0].0, &deferred.out.near[0].1.mesh), (1, &full, &mesh));
+
+        let mut stores = Stores {
+            textures: StoreTextures { textures: &mut cache, data: &owned.data, images: &mut images, formats: None },
+            meshes: &mut meshes, materials: &mut materials, bindposes: &mut bindposes, morphs: &mut morphs, levels: &mut levels,
+        };
+        let mut share = SharedGeometry::default();
+        let full = share.mesh(&mut stores, 1, sheet(32), true, rules);
+        assert!(!share.is_offered(&full));
+        let coarser = stores.levels.get(full.id()).unwrap().coarser.len();
+        let mesh = stores.mesh(sheet(64));
+        stores.near(&full, Near { mesh: mesh.clone(), error: 0.5, triangles: 8192 }, MeshLevels::default());
+        let held = stores.levels.get(full.id()).unwrap();
+        assert!(coarser > 0 && held.coarser.len() == coarser && held.near.as_ref().unwrap().mesh == mesh);
+        share.offered.insert(share.drawn[0].0, full.clone());
+        assert!(share.is_offered(&full));
     }
 
     /// The worker source finds an authored set (#2981) as the main thread does: the members

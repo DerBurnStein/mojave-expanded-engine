@@ -171,7 +171,7 @@ fn what_lies_on_or_blends_over_another_surface_stays_whole() {
 
 fn levels(errors: &[f32]) -> MeshLevels {
     let coarser = errors.iter().enumerate().map(|(i, &error)| Coarser { mesh: Handle::default(), error, triangles: 500 >> i }).collect();
-    MeshLevels { centre: Vec3::ZERO, radius: 10.0, triangles: 1000, coarser }
+    MeshLevels { near: None, centre: Vec3::ZERO, radius: 10.0, triangles: 1000, coarser }
 }
 
 #[test]
@@ -230,6 +230,52 @@ fn the_table_knows_the_full_mesh_and_lets_go_with_it() {
     assert!(table.get(a_id).is_none());
     assert_eq!(table.full(a_level), a_level);
     assert_eq!(table.full(lb.coarser[0].mesh.id()), b.id());
+}
+
+#[test]
+fn a_finer_mesh_for_what_is_near() {
+    let mut store = Assets::<Mesh>::default();
+    let mut table = LevelTable::default();
+    let mesh = ball(24, 48);
+    let made = make(&mesh, RULES).unwrap();
+    let full = store.add(mesh);
+    let l = Arc::new(MeshLevels::stored(made, |m| store.add(m)));
+    table.add(&full, l.clone());
+    let near = |store: &mut Assets<Mesh>| Near { mesh: store.add(ball(8, 8)), error: 0.5, triangles: 8192 };
+    let first = near(&mut store);
+    table.add_near(&full, first.clone(), MeshLevels::default());
+    // What it had stays, and whoever asks what the finer one is gets the shape's own mesh.
+    let with = table.get(full.id()).unwrap().clone();
+    assert_eq!((with.coarser.len(), with.triangles, with.radius), (l.coarser.len(), l.triangles, l.radius));
+    assert_eq!(table.full(first.mesh.id()), full.id());
+    assert_eq!((with.full_level(), l.full_level()), (1, 0));
+    assert_eq!([0, 1, 2].map(|i| with.mesh(&full, i)), [&first.mesh, &full, &l.coarser[0].mesh]);
+    assert_eq!([0, 1].map(|i| l.mesh(&full, i)), [&full, &l.coarser[0].mesh]);
+    assert_eq!([0, 1, 2].map(|i| with.triangles_of(i)), [8192, l.triangles, l.triangles_of(1)]);
+    // It is drawn below its own error; past that the others are, by theirs.
+    let mut last = 0;
+    for i in 0..200 {
+        let allowed = 0.02 * i as f32;
+        let now = with.pick(allowed, None);
+        assert_eq!(now, if allowed < 0.5 { 0 } else { 1 + l.pick(allowed, None) });
+        assert!(now >= last);
+        last = now;
+    }
+    // A second variant's is not taken.
+    let second = near(&mut store);
+    table.add_near(&full, second.clone(), MeshLevels::default());
+    assert_eq!(table.get(full.id()).unwrap().near.as_ref().unwrap().mesh, first.mesh);
+    // A mesh without levels gets its ball from the caller.
+    let other = store.add(ball(4, 4));
+    table.add_near(&other, second.clone(), MeshLevels { radius: 7.0, triangles: 8, ..Default::default() });
+    let alone = table.get(other.id()).unwrap();
+    assert_eq!((alone.radius, alone.pick(0.1, None), alone.pick(9.0, None)), (7.0, 0, 1));
+    // It goes with the full one.
+    let id = other.id();
+    drop(other);
+    table.sweep();
+    assert!(table.get(id).is_none());
+    assert_eq!(table.full(second.mesh.id()), second.mesh.id());
 }
 
 #[test]
