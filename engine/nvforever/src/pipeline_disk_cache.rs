@@ -41,9 +41,14 @@
 //! `validate_pipeline_cache`; `fallback: true` makes an empty cache instead]. wgpu does not
 //! check the body (its header's hash space is a constant; protecting the body is left to
 //! the app), so the file ends with a trailer of its own, [`TRAILER_MAGIC`] and the body's
-//! hash, checked before the body reaches the driver: a damaged body is not used. Past
-//! [`MAX_DRIVER_BYTES`] the file is removed, and the next run starts a new cache, since a
-//! `VkPipelineCache` keeps all it was loaded with and would never fit again. The composed
+//! hash, checked before hash, checked before the body reaches the driver: a damaged body is not used. A
+//! `VkPipelineCache` keeps all it was loaded with, and no single entry can be taken out of
+//! it: past [`MAX_DRIVER_BYTES`] the file stays as it was last written and is read by every
+//! later run, so nothing it holds is compiled again; what comes after that is kept by the
+//! pipeline list alone, which builds it from the start of a run [observed 2026-12-31: about
+//! 0.1 MB a pipeline, 100 MB for 894; until then the file was removed past 128 MiB, about an
+//! hour's play, and the next run compiled everything again]. A big file is written less
+//! often ([`driver_gap`]). The composed
 //! shaders' file carries the same trailer: a damaged composition would fail its pipeline for
 //! the run, so a file whose body does not match is not used at all. (The pipeline list has
 //! none: a damaged line is skipped, and a damaged recipe only fails its own build, inside an
@@ -144,9 +149,11 @@ const COMPOSED_MIN_GAP_SECS: f64 = 60.0;
 const COMPOSED_NEW_BATCH: u32 = 16;
 /// A driver cache bigger than this is neither written nor read: it keeps every pipeline it
 /// was ever given (each new build's or driver's shaders add to it [observed: 7.8 MB for one
-/// set, 23 MB after three]), so past this its file is removed and the next run starts a
-/// new one.
-const MAX_DRIVER_BYTES: usize = 128 << 20;
+/// set, 23 MB after three]). Past this the file of the last save that fitted stays.
+const MAX_DRIVER_BYTES: usize = 512 << 20;
+/// The driver cache is written whole: at most this many bytes a second on average, so that a
+/// big one is not copied out and written again for every few new pipelines ([`driver_gap`]).
+const DRIVER_BYTES_PER_SEC: f64 = (4 << 20) as f64;
 /// The driver cache file's trailer: this, then the body's hash (`source_hash`, 8 bytes
 /// little-endian).
 const TRAILER_MAGIC: &[u8; 8] = b"NVFPCH01";
@@ -265,10 +272,29 @@ struct DiskCache {
     writer: Arc<SaveSlot>,
     /// The hash of the driver cache's contents last written.
     driver_saved: Arc<AtomicU64>,
+    /// Their size, or that of the file read at the start ([`driver_gap`]).
+    driver_bytes: Arc<AtomicU64>,
+    /// The pipelines asked for when the driver cache was last saved, and when that was.
+    driver_asked: u32,
+    last_driver_save: Option<Instant>,
     /// The warm-up's mark ([`prepare_dir`]) until [`end_warming`] removes it.
     warming: Option<PathBuf>,
     /// A loading screen has come down this run.
     screen_done: bool,
+}
+
+impl DiskCache {
+    /// The driver cache holds pipelines its file does not. Once over the cap (`save_driver`)
+    /// nothing more is written this run: the contents are not copied out only to be thrown
+    /// away.
+    fn driver_dirty(&self, asked: u32) -> bool {
+        self.driver.is_some() && asked > self.driver_asked && self.driver_saved.load(Relaxed) != OVER_CAP
+    }
+
+    /// [`Self::driver_dirty`], and long enough after its last save for its size.
+    fn driver_due(&self, asked: u32, now: Instant) -> bool {
+        self.driver_dirty(asked) && driver_turn(self.last_driver_save.map(|t| now.duration_since(t).as_secs_f64()), self.driver_bytes.load(Relaxed))
+    }
 }
 
 /// What this run keeps (`NVF_PIPELINE_CACHE`, `NVF_PIPELINE_MANIFEST`, module notes).
@@ -402,6 +428,7 @@ impl Plugin for PipelineDiskCachePlugin {
             .detach();
         let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
         let world = render.world_mut();
+        let read = driver.as_ref().and_then(|file| file.data.as_ref()).map_or(0, Vec::len);
         let driver = driver.and_then(|file| driver_cache(world, &dir, file));
         // Recipes with ray queries (the RT effects' aid, rt_shadows.rs) are held at load and built
         // ahead only once the device admitted the RT effects (`PipelineManifest::admit_ray_queries`,
@@ -446,6 +473,7 @@ impl Plugin for PipelineDiskCachePlugin {
             composed,
             list,
             warming: Some(dir.join(WARMING_FILE)),
+            driver_bytes: Arc::new(AtomicU64::new(read as u64)),
             ..default()
         })
         // Last runs after Update, where Bevy's ExitSystems can emit AppExit. The .after()
@@ -515,8 +543,12 @@ fn read_composed(file: PathBuf) -> (Arc<ComposedStore>, PathBuf) {
 
 fn read_driver(path: PathBuf) -> DriverFile {
     let began = Instant::now();
-    let data = std::fs::read(&path).ok().and_then(|bytes| match driver_body(&bytes) {
-        Ok(body) => Some(body.to_vec()),
+    let data = std::fs::read(&path).ok().and_then(|mut bytes| match driver_body(&bytes).map(<[u8]>::len) {
+        // The body comes first: cut in place, a big one is not held twice.
+        Ok(len) => {
+            bytes.truncate(len);
+            Some(bytes)
+        }
         Err(why) => {
             info!("pipeline cache: {} bytes at {}, {why}: starting a new one", bytes.len(), path.display());
             None
@@ -676,6 +708,16 @@ fn due(asked: u32, saved_asked: u32, quiet_for: Option<f64>, since_save: Option<
     asked > saved_asked && quiet_for.is_some_and(|q| q >= QUIET_SECS) && since_save.is_none_or(|s| s >= MIN_GAP_SECS)
 }
 
+/// The least seconds between two saves of a driver cache of `bytes`.
+fn driver_gap(bytes: u64) -> f64 {
+    (bytes as f64 / DRIVER_BYTES_PER_SEC).max(MIN_GAP_SECS)
+}
+
+/// Whether a driver cache of `bytes`, last saved `since` seconds ago, may be saved again.
+fn driver_turn(since: Option<f64>, bytes: u64) -> bool {
+    since.is_none_or(|s| s >= driver_gap(bytes))
+}
+
 /// Whether `composed-shaders.bin` is due to be rewritten during a quiet save window:
 /// the first save runs as soon as `changed` is set; later hit-only touches wait for
 /// [`COMPOSED_MIN_GAP_SECS`] unless at least [`COMPOSED_NEW_BATCH`] new compositions
@@ -695,7 +737,9 @@ fn save_when_quiet(mut exit: MessageReader<AppExit>, gate: Option<Res<PipelineGa
         }
         let quiet_since = *disk.quiet_since.get_or_insert(now);
         let since_save = disk.last_save.map(|t| now.duration_since(t).as_secs_f64());
-        if !due(asked, disk.saved_asked, Some(now.duration_since(quiet_since).as_secs_f64()), since_save) {
+        // A driver cache put off for its size comes due without a new pipeline.
+        let saved_asked = if disk.driver_due(asked, now) { disk.saved_asked.min(disk.driver_asked) } else { disk.saved_asked };
+        if !due(asked, saved_asked, Some(now.duration_since(quiet_since).as_secs_f64()), since_save) {
             return;
         }
     }
@@ -710,10 +754,7 @@ fn save_when_quiet(mut exit: MessageReader<AppExit>, gate: Option<Res<PipelineGa
     if exiting && disk.unattended {
         return;
     }
-    let driver_dirty = asked > disk.saved_asked;
-    // Once over the cap (`save_driver`) nothing more is written this run: the contents are
-    // not copied out only to be thrown away.
-    let driver = disk.driver.clone().filter(|_| driver_dirty && disk.driver_saved.load(Relaxed) != OVER_CAP);
+    let driver = disk.driver.clone().filter(|_| if exiting { disk.driver_dirty(asked) } else { disk.driver_due(asked, now) });
     let since_composed = disk.last_composed_save.map(|t| now.duration_since(t).as_secs_f64());
     let composed = disk.composed.clone().filter(|(store, _)| {
         composed_save_due(store.changed(), store.pending_new(), if exiting { None } else { since_composed })
@@ -723,8 +764,8 @@ fn save_when_quiet(mut exit: MessageReader<AppExit>, gate: Option<Res<PipelineGa
     if driver.is_none() && composed.is_none() && list.is_none() {
         return;
     }
-    let saving_composed = composed.is_some();
-    let driver_saved = disk.driver_saved.clone();
+    let (saving_composed, saving_driver) = (composed.is_some(), driver.is_some());
+    let (driver_saved, driver_bytes) = (disk.driver_saved.clone(), disk.driver_bytes.clone());
     let save = move || {
         // `get_data` is a driver call: not while the device is being switched (the gate
         // bevy_render's compile tasks hold for the same reason).
@@ -737,6 +778,7 @@ fn save_when_quiet(mut exit: MessageReader<AppExit>, gate: Option<Res<PipelineGa
         });
         if let Some((data, file)) = data {
             save_driver(&data, &file, &driver_saved, asked);
+            driver_bytes.store(data.len() as u64, Relaxed);
         }
         if let Some((store, file)) = composed {
             let began = Instant::now();
@@ -777,6 +819,9 @@ fn save_when_quiet(mut exit: MessageReader<AppExit>, gate: Option<Res<PipelineGa
     if saving_composed {
         disk.last_composed_save = Some(now);
     }
+    if saving_driver {
+        (disk.driver_asked, disk.last_driver_save) = (asked, Some(now));
+    }
 }
 
 type SaveSlot = Mutex<Option<std::thread::JoinHandle<()>>>;
@@ -812,16 +857,17 @@ fn wait_for(save: &SaveSlot, limit: std::time::Duration) -> bool {
 const OVER_CAP: u64 = u64::MAX;
 
 /// Write the driver cache's contents unless they are what was written last. Past
-/// [`MAX_DRIVER_BYTES`] the file is removed instead, so the next run starts a new cache
-/// (this one holds everything it was loaded with, so it would never fit again).
+/// [`MAX_DRIVER_BYTES`] the file stays as it is and nothing more is written this run: later
+/// runs go on reading what it holds.
 fn save_driver(data: &[u8], file: &Path, saved: &AtomicU64, asked: u32) {
-    if data.len() > MAX_DRIVER_BYTES {
+    save_driver_within(data, file, saved, asked, MAX_DRIVER_BYTES);
+}
+
+/// [`save_driver`] with the cap given, so a test needs no 512 MiB.
+fn save_driver_within(data: &[u8], file: &Path, saved: &AtomicU64, asked: u32, cap: usize) {
+    if data.len() > cap {
         if saved.swap(OVER_CAP, Relaxed) != OVER_CAP {
-            match std::fs::remove_file(file) {
-                Ok(()) => info!("pipeline cache: {} bytes, more than {MAX_DRIVER_BYTES}: {} removed, the next run starts a new one", data.len(), file.display()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => warn!("pipeline cache: {} bytes, more than {MAX_DRIVER_BYTES}; {} not removed: {e}", data.len(), file.display()),
-            }
+            info!("pipeline cache: {} bytes, more than {cap}: {} stays as it was last written; new pipelines are kept in the list alone", data.len(), file.display());
         }
         return;
     }
@@ -1427,15 +1473,37 @@ mod tests {
     }
 
     #[test]
-    fn a_driver_cache_past_the_cap_is_removed_so_the_next_run_starts_a_new_one() {
+    fn a_driver_cache_past_the_cap_keeps_the_file_that_fitted() {
         let dir = std::env::temp_dir().join(format!("nvf-pipeline-cache-cap-{}", std::process::id()));
         let file = dir.join("key.bin");
         let saved = AtomicU64::new(0);
-        save_driver(b"data", &file, &saved, 1);
-        assert!(file.exists());
-        save_driver(&vec![0; MAX_DRIVER_BYTES + 1], &file, &saved, 2);
-        assert!(!file.exists(), "over the cap: removed, not left to be read and grow again");
+        save_driver_within(b"data", &file, &saved, 1, 6);
+        save_driver_within(b"data and more", &file, &saved, 2, 6);
+        assert_eq!(saved.load(Relaxed), OVER_CAP);
+        assert_eq!(read_driver(file.clone()).data.as_deref(), Some(b"data".as_slice()), "what was kept before is read by the next run");
+        // Nor does a later run that grows past the cap again lose it, at the cap itself too.
+        let saved = AtomicU64::new(0);
+        save_driver_within(b"data and new", &file, &saved, 3, 6);
+        assert_eq!(read_driver(file.clone()).data.as_deref(), Some(b"data".as_slice()));
+        let saved = AtomicU64::new(0);
+        save_driver_within(b"data 2", &file, &saved, 4, 6);
+        assert_eq!(read_driver(file.clone()).data.as_deref(), Some(b"data 2".as_slice()), "exactly the cap still fits");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing else is left beside it");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_big_driver_cache_is_written_less_often() {
+        assert_eq!(driver_gap(0), MIN_GAP_SECS);
+        assert_eq!(driver_gap(8 << 20), MIN_GAP_SECS, "a small one as before");
+        assert_eq!(driver_gap(100 << 20), 25.0);
+        assert_eq!(driver_gap(MAX_DRIVER_BYTES as u64), 128.0);
+        assert!(driver_turn(None, MAX_DRIVER_BYTES as u64), "the first save of a run at once");
+        assert!(!driver_turn(Some(24.0), 100 << 20) && driver_turn(Some(25.0), 100 << 20));
+        // Put off for its size, it comes due with no pipeline newer than the list's save.
+        let (asked, list_asked, driver_asked) = (12, 12, 10);
+        assert!(!due(asked, list_asked, Some(QUIET_SECS), Some(30.0)));
+        assert!(due(asked, list_asked.min(driver_asked), Some(QUIET_SECS), Some(30.0)));
     }
 
     #[test]
