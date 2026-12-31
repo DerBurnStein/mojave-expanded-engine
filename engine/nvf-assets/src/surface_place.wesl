@@ -88,7 +88,8 @@ struct PlaceSurface {
 
 // A place's rest over whole pictures of `size` units. Exact in 32 bits: `size` is whole and a
 // place below 2^24 units is a whole number of its own steps, so the product and the difference
-// are both numbers a 32-bit float holds (surface_place.rs tests this). A quotient rounded over
+// are both numbers a 32-bit float holds (surface_place.rs tests this). Only a place within one
+// picture before the origin is rounded, to a 2^24th of the picture. A quotient rounded over
 // a whole number only gives a rest one picture off, which shows the same picture.
 fn place_rest(at: vec3<f32>, size: f32) -> vec3<f32> {
     return at - size * floor(at / size);
