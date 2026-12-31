@@ -2019,6 +2019,12 @@ than 15 units over the ground. The path decides the amount only, never whether a
 neither height nor shape tells a road from a floor. A source material that both kinds share gets one
 clone for each.
 
+Small low things keep their own look: a shape whose box is lower than 24 units in the world and
+whose middle size is less than 96 units (`ShapeSize`: boards, logs, bottles, lumps of asphalt) would
+lie under the pile almost whole. The height alone would also leave out pavements and long pieces
+of road. The size is measured once, after the shape's bounds are known, and only while `edge` is
+drawn; the ready line counts such shapes as `low-shapes` when there are any.
+
 Where they end, the two surfaces' fine heights compete: the model's (its height where it has
 one, else its colour as drawn against its picture's mean) moves the border by up to 6 units, the
 ground's (its colour against the cache's mean over about a metre) by up to 4, so cracks fill

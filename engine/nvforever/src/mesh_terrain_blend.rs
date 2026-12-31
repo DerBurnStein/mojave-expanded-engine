@@ -28,6 +28,7 @@
 
 use crate::mesh_blend_rule::BlendRule;
 use crate::terrain_surface::{SurfaceCache, update_cache};
+use bevy::camera::primitives::Aabb;
 use bevy::light::NotShadowCaster;
 use bevy::log::tracing;
 use bevy::pbr::MaterialGate;
@@ -193,6 +194,46 @@ fn kept_clean(model: &str) -> bool {
     if folders.next().is_some_and(|f| f.eq_ignore_ascii_case("landscape")) { return false; }
     let file = model.rsplit(['\\', '/']).next().unwrap_or(model);
     !["road", "rock", "cliff", "boulder"].iter().any(|word| has(file, word))
+}
+
+/// [design] How large a shape stands in the world, in units: the height of its box there, and the
+/// middle one of its box's own three sizes (a board's width, whichever way it lies). Only the
+/// torn edge measures shapes ([`measure_shapes`]).
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+struct ShapeSize { height: f32, width: f32 }
+
+impl ShapeSize {
+    fn of(bounds: &Aabb, to_world: &GlobalTransform) -> Self {
+        let (m, half) = (to_world.affine().matrix3, Vec3::from(bounds.half_extents));
+        let axes = [Vec3::from(m.x_axis) * half.x, Vec3::from(m.y_axis) * half.y, Vec3::from(m.z_axis) * half.z];
+        let mut sizes = axes.map(Vec3::length);
+        sizes.sort_by(f32::total_cmp);
+        Self { height: 2.0 * axes.iter().map(|a| a.y.abs()).sum::<f32>(), width: 2.0 * sizes[1] }
+    }
+    /// [design] Whether the torn edge leaves the shape as it is. Its pile (up to 21 units at the
+    /// default band) would bury boards, logs, bottles and lumps of asphalt almost whole. The height
+    /// alone would also leave out pavements and long pieces of road, which lie as low but are wide.
+    fn small_and_low(self, band: f32) -> bool {
+        self.height < LOW_HEIGHT * band / DEFAULT_BAND && self.width < LOW_WIDTH
+    }
+}
+
+/// The limits of [`ShapeSize::small_and_low`]: the height scales with the band as the pile does.
+const LOW_HEIGHT: f32 = 24.0;
+const LOW_WIDTH: f32 = 96.0;
+
+/// Shapes the blend may draw, once their bounds are known (in the PostUpdate after they appear,
+/// when their place in the world is known too), until they are measured.
+type Unmeasured<'w, 's> = Query<'w, 's, (Entity, &'static Aabb, &'static GlobalTransform), (With<BlendShape>, Without<ShapeSize>)>;
+
+fn measure_shapes(mut commands: Commands, shapes: Unmeasured) {
+    for (e, bounds, to_world) in &shapes {
+        commands.entity(e).try_insert(ShapeSize::of(bounds, to_world));
+    }
+}
+/// Whether the torn edge is drawn: nothing is measured for the other shapes.
+fn edge_active(state: Res<BlendState>) -> bool {
+    state.active.is_some_and(|c| c.shape == ContactShape::Edge)
 }
 
 /// [design] The blend wanted now: the aid's value when given (comparison runs), else the
@@ -641,6 +682,8 @@ struct Census {
     pending: usize,
     reasons: [usize; reason::NAMES.len()],
     admitted: [usize; 5],
+    /// Shapes without a reason that the torn edge leaves out ([`ShapeSize::small_and_low`]).
+    low: usize,
 }
 impl Census {
     fn count(&mut self, base_type: BaseType, mask: u32) {
@@ -674,6 +717,7 @@ impl Census {
             let _ = write!(out, " admitted-{name}={n}");
         }
         let _ = write!(out, " scol-shapes={}", self.scol_shapes);
+        if self.low > 0 { let _ = write!(out, " low-shapes={}", self.low); }
         out
     }
 }
@@ -1001,6 +1045,8 @@ impl Plugin for MeshTerrainBlendPlugin {
             .add_systems(Update, (
                 crate::mesh_blend_rule::hear.before(follow_setting).run_if(not(resource_exists::<BlendRule>)),
                 follow_setting.before(crate::world::stream),
+                // Before new shapes appear: theirs is known only after this frame's PostUpdate.
+                measure_shapes.after(follow_setting).before(crate::world::stream).run_if(edge_active),
                 close_gate.after(follow_setting).run_if(draining),
                 (crate::world::blend_backfill, crate::terrain_surface::backfill_cells).after(follow_setting).run_if(active),
             ))
@@ -1164,20 +1210,21 @@ type Temporary = (Has<nvf_play::fade::Fading>, Has<MaterialOverride>);
 /// The see-through shadow markers (nif_material.rs `see_through_casts_no_shadow`).
 type ShadowMarks = (Has<NotShadowCaster>, Has<SeeThroughNoShadow>);
 /// Every shape the blend tracks: convertible ones ([`BlendShape`]) and census-only ones.
-type Tracked<'w, 's> = Query<'w, 's, (Entity, Option<&'static mut BlendShape>, Option<&'static BlendCensus>, Option<Ref<'static, MeshMaterial3d<NifMaterial>>>, Temporary, ShadowMarks), Or<(With<BlendShape>, With<BlendCensus>)>>;
+type Tracked<'w, 's> = Query<'w, 's, (Entity, Option<&'static mut BlendShape>, Option<&'static BlendCensus>, Option<Ref<'static, MeshMaterial3d<NifMaterial>>>, Temporary, ShadowMarks, Option<&'static ShapeSize>), Or<(With<BlendShape>, With<BlendCensus>)>>;
 
 /// [design] Tracked shapes whose conversion inputs changed since the conversion last ran:
 /// a `BlendShape` added or replaced (only the conversion edits one in place, and a system
 /// never sees its own edits as changes), a `BlendCensus` added or replaced, an ordinary
 /// material put on or written on a convertible shape (any write: the pass's eviction of an
 /// owned source republished under the same handle reads its change tick), a temporary
-/// owner's marker added. Census-only shapes' ordinary materials: [`CensusDrawn`].
+/// owner's marker added, and with the torn edge a shape's size. Census-only shapes' ordinary
+/// materials: [`CensusDrawn`].
 /// Removals: [`Removals`]. The shadow marks are left out on purpose: the pass reads them
 /// only where it swaps a shape's material, which in a frame the gate skips no shape needs
 /// (see [`pass_needed`]).
 type ShapeChanges<'w, 's> = Query<'w, 's, (), (Or<(With<BlendShape>, With<BlendCensus>)>, Or<(
     Changed<BlendShape>, Changed<BlendCensus>, (Changed<MeshMaterial3d<NifMaterial>>, With<BlendShape>),
-    Added<nvf_play::fade::Fading>, Added<MaterialOverride>,
+    Added<nvf_play::fade::Fading>, Added<MaterialOverride>, Added<ShapeSize>,
 )>)>;
 
 /// [design] Census-only shapes (no `BlendShape`) whose ordinary material component was put
@@ -1507,7 +1554,7 @@ fn full_pass(
     // A producer can edit an owned source in place and republish the same handle
     // (NIF block material edits). Evict once per source before creating shared clones.
     let mut ordinary_live = HashSet::new();
-    for (entity, shape, _, drawn, _, _) in shapes.iter() {
+    for (entity, shape, _, drawn, _, _, _) in shapes.iter() {
         if shape.is_none() { continue; }
         if let Some(drawn) = drawn {
             ordinary_live.insert(entity);
@@ -1523,7 +1570,7 @@ fn full_pass(
     }
     variants.ordinary_seen.retain(|e, _| ordinary_live.contains(e));
     let ready = variants.readiness.as_ref().map(BlendReadiness::snapshot);
-    for (entity, shape, tracked, drawn, (fading, overridden), (no_shadow, see_through_mark)) in shapes.iter_mut() {
+    for (entity, shape, tracked, drawn, (fading, overridden), (no_shadow, see_through_mark), size) in shapes.iter_mut() {
         let temporary = fading || overridden;
         let recorded = tracked.map_or(0, |t| t.reasons);
         let Some(mut shape) = shape else {
@@ -1558,7 +1605,10 @@ fn full_pass(
             o.census.count(t.base_type, mask);
             log_shape(variants, t, mask);
         }
-        let allowed = mask == 0;
+        // A shape not measured yet blends: its size arrives before its first clone is ready.
+        let low = mask == 0 && c.shape == ContactShape::Edge && size.is_some_and(|s| s.small_and_low(c.band));
+        o.census.low += usize::from(low);
+        let allowed = mask == 0 && !low;
         o.census.eligible += usize::from(allowed);
         let (Some(surface), Some(source), true) = (cache.published.as_ref(), source, allowed) else {
             if shape.enabled.is_some() {
@@ -1636,7 +1686,7 @@ fn full_pass(
             o.edits += 1;
         }
     }
-    let sources: HashSet<_> = shapes.iter().filter_map(|(_, s, _, _, _, _)| s.map(|s| s.original.id())).collect();
+    let sources: HashSet<_> = shapes.iter().filter_map(|(_, s, _, _, _, _, _)| s.map(|s| s.original.id())).collect();
     let before = variants.all_clones().count();
     for clean in [false, true] { variants.clones(clean).retain(|id, _| sources.contains(id)); }
     let evicted = before - variants.all_clones().count();
@@ -1644,7 +1694,7 @@ fn full_pass(
         variants.id_rev = variants.id_rev.wrapping_add(1);
     }
     o.evicted += evicted;
-    let live: HashSet<_> = shapes.iter().filter_map(|(_, s, _, _, _, _)| s.and_then(|s| s.enabled.as_ref().map(Handle::id))).chain(variants.all_clones().map(|(h, _)| h.id())).collect();
+    let live: HashSet<_> = shapes.iter().filter_map(|(_, s, _, _, _, _, _)| s.and_then(|s| s.enabled.as_ref().map(Handle::id))).chain(variants.all_clones().map(|(h, _)| h.id())).collect();
     let before = variants.publications.len();
     variants.publications.retain(|id, _| live.contains(id));
     let dropped = before - variants.publications.len();
@@ -1937,6 +1987,92 @@ mod tests {
         for model in ["architecture\\town\\house01.nif", "architecture\\sidewalk\\straight.nif", "scol\\scolparkinglot.nif", "platform.nif", "crossroads\\bench.nif", "nv\\landscape\\bench.nif", ""] {
             assert!(kept_clean(model), "{model}");
         }
+    }
+
+    /// A box of these sizes in the game's directions (z up), turned about the vertical and tilted.
+    fn sized(size: [f32; 3], turn: f32, tilt: f32) -> ShapeSize {
+        let game = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        let place = Transform::from_rotation(game * Quat::from_rotation_z(turn) * Quat::from_rotation_y(tilt)).with_translation(Vec3::new(-900.0, 40.0, 7000.0));
+        ShapeSize::of(&Aabb::from_min_max(Vec3::ZERO, Vec3::from(size)), &GlobalTransform::from(place))
+    }
+
+    #[test]
+    fn small_low_shapes_are_told_from_roads_and_rocks_by_their_size() {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        for turn in [0.0, 0.7, 2.0] {
+            let board = sized([250.0, 11.0, 4.0], turn, 0.0);
+            assert!(near(board.height, 4.0) && near(board.width, 11.0), "{board:?}");
+            // Lying: a board, a log, a lump of asphalt, a bottle. A post stands as high as it is long.
+            for size in [[250.0, 11.0, 4.0], [190.0, 28.0, 16.0], [110.0, 80.0, 22.0], [7.0, 4.0, 4.0]] {
+                assert!(sized(size, turn, 0.0).small_and_low(8.0), "{size:?}");
+            }
+            // A pavement without thickness, a road's bend, a road's end, a stone.
+            for size in [[256.0, 256.0, 0.0], [2071.0, 632.0, 16.0], [499.0, 116.0, 19.0], [90.0, 80.0, 40.0], [11.0, 4.0, 120.0]] {
+                assert!(!sized(size, turn, 0.0).small_and_low(8.0), "{size:?}");
+            }
+        }
+        // A board that leans is as high as its upper end.
+        assert!(!sized([250.0, 11.0, 4.0], 0.0, 0.3).small_and_low(8.0));
+        // The height goes with the band.
+        let log = sized([190.0, 28.0, 16.0], 0.0, 0.0);
+        assert!(!log.small_and_low(4.0) && log.small_and_low(6.0));
+        // The scale of a placed model counts.
+        let double = GlobalTransform::from(Transform::from_scale(Vec3::splat(2.0)));
+        assert_eq!(ShapeSize::of(&Aabb::from_min_max(Vec3::ZERO, Vec3::new(50.0, 10.0, 30.0)), &double), ShapeSize { height: 20.0, width: 60.0 });
+    }
+
+    #[test]
+    fn the_torn_edge_leaves_small_low_shapes_as_they_are() {
+        fn edge(mut conversion: Conversion) {
+            apply_configured_variants(&mut conversion, Some(parse("surface:edge").unwrap()));
+        }
+        let mut app = App::new();
+        source_events(&mut app);
+        app.init_resource::<Assets<NifBlendMaterial>>().init_resource::<Assets<Image>>().init_resource::<Variants>().init_resource::<SurfaceCache>()
+            .add_systems(PostUpdate, conversion_order(edge));
+        let source = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial { base: default(), extension: default() });
+        let (low, high) = (ShapeSize { height: 6.0, width: 20.0 }, ShapeSize { height: 60.0, width: 90.0 });
+        let mut spawn = |i: usize| app.world_mut().spawn((tracked(i, 0), BlendShape::new(source.clone()), MeshMaterial3d(source.clone()))).id();
+        let [board, rock, late] = [0, 1, 2].map(&mut spawn);
+        app.world_mut().entity_mut(board).insert(low);
+        app.world_mut().entity_mut(rock).insert(high);
+        publish(&mut app);
+        let blends = |app: &App| [board, rock, late].map(|e| app.world().get::<MeshMaterial3d<NifBlendMaterial>>(e).is_some());
+        app.update();
+        assert_eq!(blends(&app), [false, true, true], "one source for all; a shape without a size blends");
+        assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(board).unwrap().0, source);
+        // The size arrives: the pass runs again and the shape goes back to its own look.
+        app.world_mut().entity_mut(late).insert(low);
+        app.update();
+        assert_eq!(blends(&app), [false, true, false]);
+        assert_eq!(app.world().get::<MeshMaterial3d<NifMaterial>>(late).unwrap().0, source);
+        let last = app.world().resource::<Variants>().last.as_ref().unwrap().census.clone();
+        assert_eq!((last.eligible, last.low, last.excluded), (1, 2, 0));
+        assert!(last.fields().ends_with(" scol-shapes=0 low-shapes=2"));
+        // The other shapes of the blend do not ask for a size.
+        let mut app = conversion_app();
+        let source = app.world_mut().resource_mut::<Assets<NifMaterial>>().add(NifMaterial { base: default(), extension: default() });
+        let board = app.world_mut().spawn((tracked(0, 0), BlendShape::new(source.clone()), MeshMaterial3d(source), low)).id();
+        publish(&mut app);
+        app.update();
+        assert!(app.world().get::<MeshMaterial3d<NifBlendMaterial>>(board).is_some());
+    }
+
+    #[test]
+    fn shapes_are_measured_once_when_their_bounds_are_known() {
+        let mut app = App::new();
+        app.add_systems(Update, measure_shapes);
+        let place = GlobalTransform::from(Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)));
+        let bounds = Aabb::from_min_max(Vec3::ZERO, Vec3::new(40.0, 20.0, 6.0));
+        let shape = app.world_mut().spawn((BlendShape::new(default()), place)).id();
+        let other = app.world_mut().spawn((bounds, place)).id();
+        app.update();
+        assert!(app.world().get::<ShapeSize>(shape).is_none(), "no bounds yet");
+        app.world_mut().entity_mut(shape).insert(bounds);
+        app.update();
+        let size = *app.world().get::<ShapeSize>(shape).unwrap();
+        assert!((size.height - 6.0).abs() < 0.01 && (size.width - 20.0).abs() < 0.01, "{size:?}");
+        assert!(app.world().get::<ShapeSize>(other).is_none(), "only what the blend may draw");
     }
 
     #[test]
