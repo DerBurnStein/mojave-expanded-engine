@@ -1003,8 +1003,8 @@ the component only where something asks for a volume, which a developer aid alon
 
 - `src/render/pbr_functions.wesl`: `main_pass_post_lighting_processing` gives `apply_fog` the fog of
   `nvf_fog_at`: `view_bindings::fog` as it is, but with `NVF_LIGHTS_PHYSICAL` and `NVF_RTGI_VOLUME`
-  its colour goes through nvforever's `nvf_rtgi_fog` (a room's fog in the room's light, off unless
-  asked for).
+  its colour goes through nvforever's `nvf_rtgi_fog` (`rtgi_fog.wesl`, a room's fog in the room's
+  light, off unless asked for).
 
 Bevy inserts no such component; without it the layouts and shader defs are upstream's, and the
 pipeline keys are the same keys numbered differently. A meshlet view must not get it.

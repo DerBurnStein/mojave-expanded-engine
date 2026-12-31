@@ -35,7 +35,8 @@ import bevy_render::maths::{E, powsafe};
 // NVForever RTGI volume (nvforever rtgi_volume.rs).
 @if(NVF_LIGHTS_DISPLAY && NVF_RTGI_VOLUME) import nvforever::rtgi_volume::{nvf_rtgi_light, nvf_rtgi_view};
 @if(NVF_LIGHTS_DISPLAY && NVF_RTGI_VOLUME && NVF_RT_CONTACT_AO) import nvforever::rt_shadows::{nvf_contact_albedo, nvf_contact_material_ao};
-@if(NVF_LIGHTS_PHYSICAL && NVF_RTGI_VOLUME) import nvforever::rtgi_volume::{nvf_rtgi_physical, nvf_rtgi_view, nvf_rtgi_fog};
+@if(NVF_LIGHTS_PHYSICAL && NVF_RTGI_VOLUME) import nvforever::rtgi_volume::{nvf_rtgi_physical, nvf_rtgi_view};
+@if(NVF_LIGHTS_PHYSICAL && NVF_RTGI_VOLUME) import nvforever::rtgi_fog::nvf_rtgi_fog;
 // NVForever subsurface scattering (nvforever sss.rs).
 @if(NVF_LIGHTS_SSS && NVF_SKIN_SSS) import nvforever::sss::{nvf_sss_point_skin, nvf_sss_spot_skin, nvf_sss_directional_skin};
 @if(NVF_LIGHTS_SSS && NVF_FOLIAGE_SSS) import nvforever::sss::{nvf_sss_point_foliage, nvf_sss_spot_foliage, nvf_sss_directional_foliage};

@@ -1,4 +1,4 @@
-//! A room's fog lit by the light that is in the room [design]: the twin of nvforever rtgi_volume.wesl `nvf_rtgi_fog`
+//! A room's fog lit by the light that is in the room [design]: the twin of nvforever rtgi_fog.wesl `nvf_rtgi_fog`
 //! (docs/design/rtgi-volume.md "The room's fog").
 //!
 //! A cell stores its fog as one colour, which is blended in by the distance alone: it is as bright in an unlit corner
@@ -8,7 +8,7 @@
 use crate::vec3::{luminance, V3};
 use crate::volume::{Reader, THIN};
 
-/// How many places of a line of sight are read, evenly apart (rtgi_volume.wesl `nvf_rtgi_fog`).
+/// How many places of a line of sight are read, evenly apart (rtgi_fog.wesl `nvf_rtgi_fog`).
 pub const FOG_PLACES: usize = 6;
 
 /// What the uniform gives the fog.
