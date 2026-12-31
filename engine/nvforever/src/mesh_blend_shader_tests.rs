@@ -223,12 +223,15 @@ fn composed_production_blend_module_validates_with_key_on_and_off() {
     }
     // The skin, eye and hair variants (part 6 of #3828's split, their own shader defs, never
     // with the blend) take their own derivatives, and the landscape footprint (anti-tiling) takes
-    // the same two on its own line; every other variant takes them once.
+    // the same two on its own line; every other variant takes them once. So does the shared fine
+    // picture's (nvf-assets surface_detail.rs): its own line is only for shapes without the blend,
+    // with it the footprint is made of the blend's two (`fine_picture_with_the_blend_*` below
+    // counts them in the composed shaders).
     let shared = |needle: &str| {
         material
             .lines()
             .filter(|l| l.contains(needle))
-            .filter(|l| !["NVF_SKIN_SSS", "NVF_EYE", "NVF_HAIR", "NVF_OUTFIT", "TERRAIN_ANTI_TILING"].iter().any(|d| l.trim_start().starts_with("@if(") && l.split(')').next().is_some_and(|gate| gate.contains(d))))
+            .filter(|l| !["NVF_SKIN_SSS", "NVF_EYE", "NVF_HAIR", "NVF_OUTFIT", "TERRAIN_ANTI_TILING", "NVF_SURFACE_DETAIL && !MESH_TERRAIN_BLEND"].iter().any(|d| l.trim_start().starts_with("@if(") && l.split(')').next().is_some_and(|gate| gate.contains(d))))
             .count()
     };
     assert_eq!(shared("dpdx(camera_p)"), 1, "the position's derivatives are taken once");
@@ -545,6 +548,29 @@ fn complete_nif_forward_and_prepass_compose_with_both_interfaces() {
         assert!(!compose(&modules, "embedded://nvf_assets/nif_material.wesl", &defs).contains("contact_levels"));
         defs.push(nvf_assets::nif_contact::CONTACT_EDGE_DEF.into());
         assert!(compose(&modules, "embedded://nvf_assets/nif_material.wesl", &defs).contains("contact_levels"), "bindless={bindless} {layout:?}");
+    }}
+}
+
+/// [design] The shared fine picture (nvf-assets surface_detail.rs) together with the blend: each
+/// screen derivative of the position is taken once in the composed shader, with either of the two
+/// alone and with both, and both draw. Naga validates each.
+#[test]
+fn fine_picture_with_the_blend_takes_the_positions_derivatives_once() {
+    use nvf_assets::nif_surface_blend::HeightLayout;
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut modules = vendored_modules();
+    let root = manifest.join("../nvf-assets/src");
+    sources(&root, "nvf_assets", &root, &mut modules);
+    modules.push(("embedded://nvforever/terrain_weights.wesl".into(), include_str!("terrain_weights.wesl").into()));
+    for bindless in [false, true] { for (blend, fine) in [(true, false), (false, true), (true, true)] {
+        let mut defs = nif_defs(bindless, blend, false, false, HeightLayout::STORED);
+        if fine { defs.push(nvf_assets::surface_detail::SURFACE_DETAIL_DEF.into()); }
+        let source = compose(&modules, "embedded://nvf_assets/nif_material.wesl", &defs);
+        for derivative in ["dpdx(camera_p)", "dpdy(camera_p)"] {
+            assert_eq!(source.matches(derivative).count(), 1, "bindless={bindless} blend={blend} fine={fine}: {derivative}");
+        }
+        assert_eq!(source.contains("detail_pictures"), fine, "bindless={bindless} blend={blend}: the fine picture is read");
+        assert_eq!(source.contains("mesh_terrain_lookup"), blend, "bindless={bindless} fine={fine}: the blend is there");
     }}
 }
 
