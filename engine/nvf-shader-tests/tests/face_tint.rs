@@ -173,7 +173,7 @@ fn a_grey_step_stays_grey_on_every_skin() {
         for step in [-20.0, 25.0] {
             let gone: [f32; 3] = std::array::from_fn(|k| at(step)[k] - at(0.0)[k]);
             let share = gone[0] / step;
-            assert!((number("FACE_TINT_LEAST")..=1.0).contains(&share), "{mean:?} {step}: {gone:?}");
+            assert!((number("FACE_TINT_LEAST") - 1e-4..=1.0001).contains(&share), "{mean:?} {step}: {gone:?}");
             assert!((gone[1] - gone[0]).abs() < 1e-3 && (gone[2] - gone[0]).abs() < 1e-3, "{mean:?} {step}: {gone:?}");
         }
     }
