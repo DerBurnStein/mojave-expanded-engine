@@ -59,8 +59,14 @@ pub fn reach() -> Option<f32> {
 }
 
 fn parse(value: Option<&str>) -> Option<f32> {
+    parse_reach(value, REACH)
+}
+
+/// A switch that is a distance: `1` for `plain`, or a number of game units over 1; `None` for
+/// anything else.
+pub fn parse_reach(value: Option<&str>, plain: f32) -> Option<f32> {
     match value?.trim().parse::<f32>().ok()? {
-        1.0 => Some(REACH),
+        1.0 => Some(plain),
         d if d > 1.0 && d.is_finite() => Some(d),
         _ => None,
     }
@@ -146,7 +152,7 @@ pub fn view_zoom<'a>(cameras: impl Iterator<Item = (&'a Camera, &'a Projection)>
 }
 
 /// Whether a person at `distance` is far, `before` telling whether it was.
-fn is_far(before: bool, distance: f32, reach: f32) -> bool {
+pub fn is_far(before: bool, distance: f32, reach: f32) -> bool {
     distance > if before { reach * HOLD } else { reach }
 }
 

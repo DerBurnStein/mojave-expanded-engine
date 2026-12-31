@@ -171,6 +171,7 @@ mod emittance;
 mod fade;
 mod face_morphs;
 mod facegen;
+mod far_hair;
 mod flashlight;
 mod flashlight_ini;
 mod eye_adapt;
@@ -2157,6 +2158,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins(draw_distance::DrawDistancePlugin(draw_distance::DrawDistances::new(&args)))
     // What of a person is left out far away (off unless NVF_ACTOR_FAR_DETAIL is set).
     .add_plugins(nvf_assets::far_detail::FarDetailPlugin::<fly::WorldCamera>::default())
+    // Hair with a coarser model beside it (off unless NVF_FAR_HAIR is set).
+    .add_plugins(far_hair::FarHairPlugin)
     // Shapes far away drawn from coarser meshes (off unless NVF_MESH_LEVELS is set).
     .add_plugins(mesh_lod::MeshLodPlugin)
     // Small objects far away cast no sun shadows (shadow_thin.rs).

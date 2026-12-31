@@ -425,6 +425,7 @@ fn follow_inventory(
             commands.entity(*e).insert(RefVisual(rig.reference));
         }
         nvf_assets::far_detail::mark(&mut commands, nvf_assets::far_detail::reach(), &spawned, &uses, |i| nvf_assets::far_detail::far_part(&put_on.parts[part_index[i]].role));
+        crate::far_hair::mark(&mut commands, &world, &mut ctx, &put_on, &part_index, &uses, &spawned);
         crate::codemod_visual::worn_model_extras(&mut commands, &spawned, rig.reference, &uses, |i| {
             let part = &put_on.parts[part_index[i]];
             world.actors.armors.contains_key(&part.form).then_some(part.form)
