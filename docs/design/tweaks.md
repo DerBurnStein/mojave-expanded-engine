@@ -96,7 +96,7 @@ option.
 | Row | INI key | Where |
 |---|---|---|
 | No Sneak Label | `bRemoveSneakLabel` | `hud::gather` and the tile HUD (`tiles`) |
-| Skip Kill Camera | `bVatsExitKey` | `kill_cam::update`: a right click (Tab is the Pip-Boy here) |
+| Skip Kill Camera | `bVatsExitKey` | `kill_cam::update`: a right click (Tab, the Pip-Boy's key, ends it without the tweak: vats-mode.md §19.2) |
 | Number Keys on Terminals | `bNumberedComputerHotkeys` | `terminal::keys`: 1-9, 0 the tenth, outside the hacking page |
 | Unassign Hotkeys | `bDeselectHotkeys` | `Hotkeys::clear_if_holding` from `hotkey_panel::assign_row` |
 | Music While Talking (slider) | `bScaleMusicVolumeDuringDialogue` | `music::play`, in `PlayState::Dialogue` |

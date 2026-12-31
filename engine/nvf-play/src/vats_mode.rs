@@ -2013,8 +2013,9 @@ fn read_keys(
     // returns. Used up, so its release opens no Pip-Boy and its hold switches no
     // flashlight (`crate::flashlight`) [design, #2311: B, a controller's back button, left
     // the mode and opened the Pip-Boy on its release; Tab the same]. While a kill camera
-    // plays, Menu Mode and Wait pass through so opening a menu ends both VATS and the
-    // camera together, and Quick Save / Load do not cut VATS off mid-camera.
+    // plays, Wait passes through so opening its menu ends both VATS and the camera
+    // together, Quick Save / Load do not cut VATS off mid-camera, and Menu Mode ends the
+    // camera alone and opens nothing (`crate::kill_cam_skip`, which holds it back here).
     // Classic VATS playback is a committed sequence: non-menu action keys never cancel
     // it, while Menu Mode, Wait, and Quick Load pass through so opening a menu or loading
     // ends VATS via `!playing` in `update`, and Quick Save ends playback unless a kill

@@ -1281,11 +1281,21 @@ outside-VATS kill camera that actually plays (skipped kills do not consume the c
 
 While one plays (#1034, #1036) [design] the HUD, the crosshair and the corner and quest
 notices are hidden (the notices wait, as under a message box), and the gameplay controls
-are held: every key and button but Menu Mode, Wait, Quick Save and Quick Load (a menu or
+are held: every key and button but Wait, Quick Save and Quick Load (a menu or
 the pause menu ends the camera, §19.4), the mouse and stick look, the weapon wheel, and
 the frame's moving, jumping, trigger, aim, reload and ammo swap requests, including the
 test aids that stand in for the keys. A fire button held as it starts needs a fresh
 press after it.
+
+A press of Menu Mode (B on a controller, Tab on the keyboard) ends a kill's camera at once
+[design: as in the original]: the view, the clock, the field of view and the player's
+control are back as at its own end. The press is used up (`nvf_play::kill_cam_skip`): it
+opens no Pip-Boy, raises no glance and switches no light, neither when it goes down nor
+while it is held nor when it is let go; the next press opens the Pip-Boy as always. So does
+the button of the Pip-Boy glance when that sits on B, and a hold, a double tap or a combo
+bound to Menu Mode: the button's press is enough. A press up to 0.1 s before the camera
+starts counts too. While an attack's camera of the classic style plays, or its last view
+lingers, the press is used up as well, but that camera and the shots ordered go on.
 
 ### 19.3 Choosing the path [hypothesis]
 

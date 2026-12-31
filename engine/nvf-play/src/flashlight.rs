@@ -142,6 +142,11 @@ impl MenuKeyHold {
         }
     }
 
+    /// Seconds the press being held has been down, while its outcome is open.
+    pub fn waiting(&self) -> Option<f32> {
+        self.held
+    }
+
     /// Use up the press being held: its release opens nothing and its hold toggles
     /// nothing, until the next press. For a system that acted on the press itself (a
     /// mode the press ended); run after [`PlaySet::Input`], where the press is recorded.

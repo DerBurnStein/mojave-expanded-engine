@@ -53,6 +53,8 @@ pub struct KillCamState {
     pub active: bool,
     pub kill_playing: bool,
     pub attack_playing: bool,
+    /// Between two attacks' cameras: the last one's view still holds the camera.
+    pub lingering: bool,
     pub handled: u64,
     pub last_attack_path: Option<(u64, FormId)>,
     pub no_tracer: bool,
@@ -66,6 +68,11 @@ impl KillCamState {
     /// A kill or attack camera has the view.
     pub fn active(&self) -> bool {
         self.active
+    }
+
+    /// A camera has the view, or the last attack's still holds it.
+    pub fn has_view(&self) -> bool {
+        self.active || self.lingering
     }
 
     /// The newest attack-camera request seen: `vats_mode` waits until its own is.

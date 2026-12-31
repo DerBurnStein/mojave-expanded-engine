@@ -2058,6 +2058,8 @@ pub struct ControlInput<'w, 's> {
     pub blocked: Option<Res<'w, crate::script_input::ScriptBlocked>>,
     /// A playing kill camera holds the gameplay controls (`nvf_play_photo::kill_cam`).
     pub kill_cam: Option<Res<'w, crate::camera_hooks::KillCamState>>,
+    /// The buttons a press during a kill camera used up ([`crate::kill_cam_skip`]).
+    pub skip: Option<Res<'w, crate::kill_cam_skip::KillCamSkip>>,
     /// The Pip-Boy glance's hold on the controls ([`ControlHold`]).
     pub hold: Option<Res<'w, ControlHold>>,
     /// A text field has the keyboard ([`KeyboardCapture`]).
@@ -2433,8 +2435,9 @@ impl ControlInput<'_, '_> {
         self.capture.as_ref().is_some_and(|c| c.0) || self.platform_capture.as_ref().is_some_and(|p| !p.allows_actions())
     }
 
-    /// A playing kill camera holds `c`: every control but those that open a menu or
-    /// save, so the game can still be paused or left (`nvf_play_photo::kill_cam`, module notes).
+    /// A playing kill camera holds `c`: every control but Wait and those that save or load
+    /// (`nvf_play_photo::kill_cam`, module notes). The pause menu's keys are not among the
+    /// controls. Menu Mode's press ends the camera and is used up (`crate::kill_cam_skip`).
     pub fn held(&self, c: Control) -> bool {
         self.held_by_game(c) || self.ask.1.as_ref().is_some_and(|m| m.is_consumed(c))
     }
@@ -2447,9 +2450,11 @@ impl ControlInput<'_, '_> {
 
     fn held_by_game(&self, c: Control) -> bool {
         (self.kill_cam.as_ref().is_some_and(|k| k.active())
-            && !matches!(c, Control::MenuMode | Control::Rest | Control::QuickSave | Control::QuickLoad)
+            && !matches!(c, Control::Rest | Control::QuickSave | Control::QuickLoad)
             // The player's tweak leaves walking and running (docs/design/tweaks.md).
             && !(crate::camera_hooks::move_during() && matches!(c, Control::Forward | Control::Back | Control::SlideLeft | Control::SlideRight | Control::Run | Control::AlwaysRun | Control::AutoMove)))
+            // A press that ended a kill camera, until it is let go.
+            || self.skip.as_ref().is_some_and(|s| s.holds(&self.bindings, c))
             // The glance's own buttons on a controller ([`ControlHold`]).
             || self.hold.as_ref().is_some_and(|h| h.holds(c, self.controller()))
             || self.hold.as_ref().is_some_and(|h| h.pad_back && self.controller() && on_button(self.bindings.pad_binding(c), GamepadButton::East))

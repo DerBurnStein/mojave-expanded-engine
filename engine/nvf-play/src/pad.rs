@@ -1806,6 +1806,8 @@ impl Plugin for PadPlugin {
             // the binding kinds are: after the switching filter, before every reader.
             .init_resource::<crate::bindings::KeyTaps>()
             .add_systems(PreUpdate, crate::bindings::step_key_taps.after(InputSystems).after(device::automatic))
+            // The Pip-Boy's key while a kill camera plays, before every reader.
+            .add_plugins(crate::kill_cam_skip::add)
             // The pointer sleeps with the controller (#2310): before UI focus and picking read it.
             .add_systems(PreUpdate, pointer::follow.after(InputSystems).after(device::automatic).before(bevy::ui::UiSystems::Focus).before(bevy::picking::PickingSystems::ProcessInput))
             .add_systems(Update, (log_pads, load_pad_glyphs.before(crate::PlaySet::Ui)));

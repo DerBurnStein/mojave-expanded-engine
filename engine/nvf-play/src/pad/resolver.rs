@@ -194,6 +194,20 @@ impl PadResolver {
         self.virt.get(&c).copied()
     }
 
+    /// Use `b` up until it comes up, with whatever its press was still waiting for: no hold,
+    /// tap or second tap follows from it. The seconds since that press when it was still
+    /// undecided (inside a combo's or a double tap's window, or before the hold time).
+    pub fn use_up(&mut self, b: GamepadButton) -> Option<f32> {
+        let st = self.buttons.get_mut(&b)?;
+        let waiting = match st.phase {
+            Phase::Idle | Phase::Swallowed => return None,
+            Phase::Pending(t, _) | Phase::Down(t) | Phase::WaitSecond(t) => Some(t),
+            _ => None,
+        };
+        *st = ButtonState { phase: Phase::Swallowed, modifier_used: false };
+        waiting
+    }
+
     /// Forget every pending hold, tap and window (a device change, a menu) [design, #2200:
     /// a switch cannot split a press from its release]. The controls held come up.
     pub fn clear(&mut self) {

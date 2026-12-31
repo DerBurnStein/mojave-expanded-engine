@@ -666,6 +666,7 @@ impl KillCam {
         state.active = self.active();
         state.kill_playing = self.kill_playing();
         state.attack_playing = self.attack_playing();
+        state.lingering = self.linger.is_some();
         state.handled = self.handled();
         state.last_attack_path = self.last_attack_path();
         state.no_tracer = self.no_tracer();
@@ -818,12 +819,12 @@ fn update(
     mut models: ModelCtx,
     setting: Option<Res<KillCamSetting>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
-    (tweaks, place): (Option<Res<nvf_play::tweaks::TweakSettings>>, nvf_play::script::ScriptPlace),
+    (tweaks, place, mut key): (Option<Res<nvf_play::tweaks::TweakSettings>>, nvf_play::script::ScriptPlace, Option<ResMut<nvf_play::kill_cam_skip::KillCamSkip>>),
 ) {
     (|| {
     let setting = setting.map_or_else(KillCamSetting::default, |s| *s);
-    // The player's tweak: a right click ends the camera [design: docs/design/tweaks.md;
-    // the plugin also uses Tab, which opens the Pip-Boy here].
+    // The player's tweak: a right click ends the camera [design: docs/design/tweaks.md].
+    // The Pip-Boy's key ends a kill's camera without it (`nvf_play::kill_cam_skip`).
     let skip_key = tweaks.as_ref().is_some_and(|t| t.kill_cam_exit_key) && mouse.is_some_and(|m| m.just_pressed(MouseButton::Right));
     let cam = &mut *cam;
     let itr_before = itr_playing_target(cam);
@@ -1177,7 +1178,7 @@ fn update(
         Some("the player died")
     } else if !playing {
         Some("a menu opened")
-    } else if skip_key {
+    } else if skip_key || (show.kind == Kind::Kill && key.as_mut().is_some_and(|k| k.take())) {
         Some("the player skipped it")
     } else if matches!(show.kind, Kind::Attack(_)) && vats.phase != Phase::Firing {
         Some("the attacks stopped")
@@ -2139,6 +2140,72 @@ mod tests {
         assert!(cam.kill_playing(), "same-frame kill must trigger the kill camera with dismemberment resolved");
         assert_eq!(cam.show.as_ref().map(|s| s.target), Some(TARGET), "already-dead target must not trigger");
         assert_eq!((cam.shown, cam.skipped), (1, 0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// [`nvf_play::kill_cam_skip`]'s request, in the kill camera's own systems: after V.A.T.S.
+    /// and outside it, asked for in its first frame and later.
+    #[test]
+    fn a_skip_ends_a_kill_s_camera_at_once_and_the_kill_stands() {
+        use fnv_game::camera_paths::CameraPathDef;
+        use nvf_play::{combat::PLAYER_KILLS, kill_cam_skip::KillCamSkip};
+
+        const SHOT: FormId = FormId(0x800);
+        const PATH: FormId = FormId(0x700);
+        const WEAPON: FormId = FormId(0x600);
+        const TARGET: FormId = FormId(0x500);
+
+        for (in_vats, first_frame) in [(true, false), (true, true), (false, false), (false, true)] {
+            let what = format!("in V.A.T.S. {in_vats}, first frame {first_frame}");
+            let script = ScriptState::over_plugins_with(&[], |data| {
+                data.camera_shots.insert(SHOT, def(ShotActor::Target, ShotActor::Target, 0.0));
+                data.camera_paths.insert(PATH, CameraPathDef { parent: None, previous: None, zoom: 0, shots: vec![SHOT], conditions: Vec::new() });
+            });
+            let mut vats = VatsMode::default();
+            if in_vats {
+                vats.push_test_watched_mark(WEAPON, TARGET, [200.0, 0.0, 60.0], true, true);
+            }
+            let (mut app, dir) = kill_cam_test_app(script, vats);
+            app.init_resource::<KillCamSkip>()
+                .insert_resource(nvf_play::tweaks::TweakSettings { kill_cam_outside_vats: true, ..Default::default() });
+            app.world_mut().resource_mut::<PhysState>().world.set_actor_volume(TARGET.0, fnv_phys::HitVolume { feet: [0.0, 200.0, 0.0], radius: 20.0, height: 120.0, dead: true });
+            app.update();
+            app.world_mut().resource_mut::<ScriptState>().rt.as_mut().unwrap().game.extra.entry(TARGET).or_default().dead = true;
+            if !in_vats {
+                PLAYER_KILLS.lock().unwrap().push((TARGET, WEAPON, Some(25)));
+            }
+            if !first_frame {
+                app.update();
+                app.update();
+                assert!(app.world().resource::<KillCam>().kill_playing(), "{what}: it plays");
+            }
+            app.world_mut().resource_mut::<KillCamSkip>().ask();
+            app.update();
+            let cam = app.world().resource::<KillCam>();
+            assert!(!cam.active() && cam.linger.is_none(), "{what}: over at once");
+            assert_eq!((cam.shown, cam.time_scale(), cam.player_scale()), (1, None, None), "{what}: it was shown, and the clocks are the world's");
+            let state = app.world().resource::<nvf_play::camera_hooks::KillCamState>();
+            assert!(!state.has_view() && state.applied_fov.is_none(), "{what}: the view is the player's");
+            assert!(!app.world().resource::<PlayerControl>().cinematic, "{what}: and the body");
+            assert!(!app.world_mut().resource_mut::<KillCamSkip>().take(), "{what}: taken");
+            for _ in 0..5 {
+                app.update();
+            }
+            assert!(!app.world().resource::<KillCam>().active(), "{what}: it does not come back");
+            assert!(app.world().resource::<ScriptState>().rt.as_ref().unwrap().game.is_dead(TARGET), "{what}: the kill stands");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_skip_leaves_an_attack_s_camera_alone() {
+        let script = ScriptState::over_no_plugins();
+        let (mut app, dir) = kill_cam_test_app(script, VatsMode::for_test_classic_firing_with_gun());
+        app.init_resource::<nvf_play::kill_cam_skip::KillCamSkip>();
+        app.world_mut().resource_mut::<KillCam>().set_test_attack();
+        app.world_mut().resource_mut::<nvf_play::kill_cam_skip::KillCamSkip>().ask();
+        app.update();
+        assert!(app.world_mut().resource_mut::<nvf_play::kill_cam_skip::KillCamSkip>().take(), "the attack's camera did not take it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

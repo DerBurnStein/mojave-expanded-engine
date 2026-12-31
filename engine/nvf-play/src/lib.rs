@@ -111,6 +111,7 @@ pub mod flashlight;
 pub mod free_cam;
 pub mod script_camera;
 pub mod camera_hooks;
+pub mod kill_cam_skip;
 pub mod live_tool;
 pub mod shake;
 pub mod sprint;

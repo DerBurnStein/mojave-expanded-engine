@@ -385,7 +385,8 @@ pub(super) fn frame(
             if o.rounds > 1 { format!(", {} rounds", o.rounds) } else { String::new() },
         );
     }
-    let pad_back = playing && input.pads.iter().any(|g| g.just_pressed(GamepadButton::East));
+    // (A press that ends a kill camera is not B here: `crate::kill_cam_skip`.)
+    let pad_back = playing && !input.skip.as_ref().is_some_and(|s| s.used_up(GamepadButton::East)) && input.pads.iter().any(|g| g.just_pressed(GamepadButton::East));
     let same_weapon_out = control.weapon_out && v.weapon.as_ref().map(|w| w.id) == combat.player_weapon();
     let why = if ask {
         Some("V pressed again")
