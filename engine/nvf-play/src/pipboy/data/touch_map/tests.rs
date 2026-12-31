@@ -247,7 +247,8 @@ fn actual_shared_view_transform_holds_both_map_bounds_rejects_invalid_inputs_and
             else {assert!((Vec2::from(before.to_uv(from))-Vec2::from(after.to_uv(to))).length()<1e-5);}
             for ratio in [0.00001,100000.] {
                 let (centre,zoom)=before.touch_transform(mag,from,Vec2::splat(1e9),ratio).unwrap();
-                assert!((1.0..=4.0).contains(&zoom));
+                let least=if before.local.is_some() {0.2}else{500./2048.};
+                assert!((zoom-if ratio<1. {least}else{4.}).abs()<1e-5,"the wheel's and the stick's limits: {zoom}");
                 if let Some(p)=before.local {assert!((p.origin[0]..=p.origin[0]+p.extent.x).contains(&centre[0]));assert!((p.origin[1]-p.extent.y..=p.origin[1]).contains(&centre[1]));}
                 else {assert!(centre.into_iter().all(|v|(0.0..=1.0).contains(&v)));}
             }

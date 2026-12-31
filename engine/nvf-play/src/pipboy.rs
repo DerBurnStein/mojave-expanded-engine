@@ -678,6 +678,8 @@ pub struct PipBoyAid {
     /// A drag of the map shown (canvas units), as the left button held and moved would
     /// (`drag=`), taken by the DATA page.
     pub drag: Vec2,
+    /// Wheel steps over the map shown (`zoom=`), out below 0, taken by the DATA page.
+    pub zoom: f32,
     /// A note of the Notes list to select and use (`note=`), taken by the DATA page.
     pub note: Option<u32>,
     /// The maps' Place Marker (`placemarker`), as X or a click on its hint, taken by the

@@ -16,6 +16,7 @@
 //! - `rclick=<x>:<y>`: as `click=`, with the right button (on an ITEMS row: drop);
 //! - `drag=<dx>:<dy>`: drag the map shown by that much (canvas units), as the left button
 //!   held on it and moved would;
+//! - `zoom=<steps>`: turn the wheel over the map shown by that many steps, out below 0;
 //! - `repair=<open|down|up|use|cancel>`: R on the ITEMS page's selected item, and the
 //!   repair list's keys (`super::repair`);
 //! - `mod=<open|down|up|use|cancel>`: X on the ITEMS page's selected weapon, and the mod
@@ -56,6 +57,7 @@ enum Step {
     /// A click on the target; true with the right button.
     Click(AidTarget, bool),
     Drag(Vec2),
+    Zoom(f32),
     Travel(u32),
     /// Travel to the first other co-op player's head (`travel=mate`).
     TravelMate,
@@ -99,6 +101,7 @@ fn step(s: &str) -> Option<Step> {
             ("point", "off") => Step::Point(None),
             ("point", p) => Step::Point(Some(page(p).map(AidTarget::Button).or_else(|| canvas(p).map(AidTarget::Canvas))?)),
             ("drag", p) => Step::Drag(canvas(p)?),
+            ("zoom", n) => Step::Zoom(n.trim().parse().ok().filter(|n: &f32| n.is_finite())?),
             ("travel", "mate") => Step::TravelMate,
             ("travel", m) => Step::Travel(u32::from_str_radix(m.trim().trim_start_matches("0x"), 16).ok()?),
             ("note", m) => Step::Note(u32::from_str_radix(m.trim().trim_start_matches("0x"), 16).ok()?),
@@ -223,6 +226,9 @@ fn run(
             Step::Drag(d) => {
                 aid.drag += d;
             }
+            Step::Zoom(n) => {
+                aid.zoom += n;
+            }
             Step::Travel(m) => {
                 ask.write(FastTravelAsk(m));
             }
@@ -263,7 +269,7 @@ mod tests {
 
     #[test]
     fn steps_are_read_in_time_order() {
-        let s = parse("9:close, 3:open,4:page=stats, 5:tab=2, 6:key=down, 7:tab=9, x:open, 8:click=data, 8.5:click=100:650, 8.6:rclick=260:150, 8.7:point=off, 8.8:point=1:2, 8.85:point=items, 8.9:drag=-40:25, 8.95:travel=0x000CDF51, 8.96:note=001618BF, 8.97:repair=use, 8.98:mod=open, 8.99:hotkey=3, 8.995:hotkey=off, 8.996:hotkey=9, 8.9965:placemarker, 8.997:frame=screen, 8.998:frame=device, 8.999:frame=up, 9.1:glitch=hold, 9.2:glitch=off, 9.3:glitch=wobble");
+        let s = parse("9:close, 3:open,4:page=stats, 5:tab=2, 6:key=down, 7:tab=9, x:open, 8:click=data, 8.5:click=100:650, 8.6:rclick=260:150, 8.7:point=off, 8.8:point=1:2, 8.85:point=items, 8.9:drag=-40:25, 8.92:zoom=-7.5, 8.93:zoom=far, 8.95:travel=0x000CDF51, 8.96:note=001618BF, 8.97:repair=use, 8.98:mod=open, 8.99:hotkey=3, 8.995:hotkey=off, 8.996:hotkey=9, 8.9965:placemarker, 8.997:frame=screen, 8.998:frame=device, 8.999:frame=up, 9.1:glitch=hold, 9.2:glitch=off, 9.3:glitch=wobble");
         assert_eq!(
             s,
             vec![
@@ -278,6 +284,7 @@ mod tests {
                 (8.8, Step::Point(Some(AidTarget::Canvas(Vec2::new(1.0, 2.0))))),
                 (8.85, Step::Point(Some(AidTarget::Button(Page::Items)))),
                 (8.9, Step::Drag(Vec2::new(-40.0, 25.0))),
+                (8.92, Step::Zoom(-7.5)),
                 (8.95, Step::Travel(0x000C_DF51)),
                 (8.96, Step::Note(0x0016_18BF)),
                 (8.97, Step::Repair(super::super::repair::RepairInput::Use)),

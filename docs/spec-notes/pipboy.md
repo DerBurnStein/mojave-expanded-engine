@@ -1935,6 +1935,15 @@ with `page=data` and `tab=5` in a negotiated session.
   map is 8 units to a canvas unit (outdoors 28) [design]. What the physics world has not
   loaded stays empty. Not built: which doors and markers the original shows (its
   screenshot shows only the gas station's door), fog of the unexplored.
+- **Zoomed out further** (`NVF_MAPS_FAR=1`, read once, off by default; wheel, stick and
+  touch have the same limits) [design; asked for by a player on a map five times as large]:
+  the World Map until all of its picture is in the window, a picture smaller than the window
+  lying in its middle; the Local Map outdoors to 0.2, five times as wide (about 1.7 km),
+  indoors as before. Below 1 the outline covers twice, below 0.5 five times as much with
+  samples as much further apart, so with no more rays; the landscape is read as stored, the
+  step drawn as an edge grows with the root of it (429 at five times), and the finer picture
+  is kept for zooming back. The doors of all squares in the window are shown down to 0.5,
+  none below. Test aid: `zoom=<wheel steps>`.
 - **Dragging** (both maps): the left button held down on the map and the pointer moved
   pans it [design]; the pointer's own moves are followed, not Bevy's drag events, which
   ended at once because the map's nodes are drawn again as the highlight box follows the

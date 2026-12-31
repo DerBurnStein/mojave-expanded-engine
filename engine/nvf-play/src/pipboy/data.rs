@@ -237,9 +237,13 @@ const LOCAL_SCALE: f32 = 28.0;
 /// The local map reads the doors of the cells this many across and down from the one at
 /// its middle (enough for the window at a magnification of 1).
 const LOCAL_CELLS: (i32, i32) = (3, 2);
+/// Zoomed out further than this the local map shows no doors, only markers: theirs would cover
+/// a town [design].
+const DOORS_FROM: f32 = 0.5;
 /// How strong the Local Map Shows Reset Areas tweak's red is [design].
 const RESET_CELL_ALPHA: f32 = 0.18;
-/// Each wheel step zooms a map by this factor, between 1 and 4 times [design].
+/// Each wheel step zooms a map by this factor, between 1 and 4 times, out further with
+/// `view::FAR_ENV` ([`zoom_range`]) [design].
 const ZOOM_STEP: f32 = 1.25;
 const ZOOM: (f32, f32) = (1.0, 4.0);
 /// The controller's left stick moves the map cursor this fast at a full push, canvas
@@ -393,7 +397,7 @@ impl ButtonKind {
 /// A place name's cell: worldspace, interior, grid square.
 type PlaceKey = (u32, Option<u32>, (i32, i32));
 /// The local map's doors: interior, or the grid square at its middle.
-type DoorKey = (Option<u32>, (i32, i32));
+type DoorKey = (Option<u32>, (i32, i32), i32);
 /// What the right pane shows: the tab, whether Misc shows the challenges, and the quest
 /// or note (a challenge by its row).
 type PaneKey = (usize, bool, u32);
@@ -559,6 +563,12 @@ pub struct DataState {
     /// is made after a pan took the map off it (#3326: outdoors a grid takes several frames, and
     /// the map blinked empty each time a drag passed a quarter of it).
     outline_last: Option<Outline>,
+    /// The outlines of the same place at the other zooms ([`outline::reach_at`]), by their
+    /// reach, so that zooming back does not make them again.
+    outline_kept: std::collections::BTreeMap<u32, Outline>,
+    /// As `outline_land`, for the wider outlines: as stored, for samples further apart than the
+    /// stored heights; at most [`FAR_LANDS`] squares outside the current outline.
+    outline_far_land: HashMap<(i32, i32), Option<fnv_world::land_surface::Surface>>,
     /// The landscape surfaces of the cells the outline read (by grid square; `None` for a
     /// square without land), smoothed or stored as the run draws and collides them
     /// (`crate::smooth_terrain`, #2149), kept while in the current outline's bounds.
@@ -1941,7 +1951,7 @@ fn opened(st: &mut DataState, game: &Game) {
     st.pointer_held = None;
     st.boxed = false;
     st.text_first = 0.0;
-    st.magnify = [st.magnify[0].max(ZOOM.0), st.magnify[1].max(ZOOM.0)];
+    st.magnify = st.magnify.map(|m| if m > 0.0 { m } else { ZOOM.0 });
     let l = lists(st, game);
     if let Some(i) = st.active_quest.and_then(|a| l.quests.iter().position(|q| q.form == a)) {
         st.sel[QUESTS] = i;
@@ -2240,16 +2250,25 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
             MouseScrollUnit::Pixel => w.y / 20.0,
         };
     }
+    if tab == LOCAL || tab == WORLD {
+        notches += std::mem::take(&mut input.aid.zoom);
+    }
     if notches != 0.0 {
         match tab {
             LOCAL | WORLD => {
-                let before = st.magnify[tab].max(ZOOM.0);
-                st.magnify[tab] = (before * ZOOM_STEP.powf(notches)).clamp(ZOOM.0, ZOOM.1);
+                let range = zoom_range(st, tab, game);
+                let before = st.mag(tab, range);
+                st.magnify[tab] = (before * ZOOM_STEP.powf(notches)).clamp(range.0, range.1);
                 // The player's tweak keeps the place under the pointer there: the map is
                 // moved as a drag would by the pointer's offset from the middle times the
                 // growth [design: docs/design/tweaks.md].
                 let at_pointer = game.script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.map_zoom_at_pointer);
                 if let Some(p) = in_window(map_window(st, tab), pointer).filter(|_| at_pointer) {
+                    // From the point that lay in the middle, which a small picture's need not be.
+                    if let (WORLD, Some(m)) = (tab, map_of(st, game)) {
+                        let v = MapView::world(map_window(st, tab), st.centre[tab].unwrap_or([0.5, 0.5]), Vec2::from(m.usable), before);
+                        st.centre[tab] = st.centre[tab].map(|_| v.to_uv(v.mid()));
+                    }
                     st.drag -= (p - MAP_MID) * (st.magnify[tab] / before - 1.0);
                 }
             }
@@ -2279,7 +2298,8 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
             scroll_map(st, tab, game, overflow);
         }
         if zooms != 0.0 {
-            st.magnify[tab] = stick_zoom(st.magnify[tab], zooms, dt);
+            let range = zoom_range(st, tab, game);
+            st.magnify[tab] = stick_zoom(st.mag(tab, range), zooms, dt, range);
         }
     }
     // On Quests and Misc the right stick's up and down scrolls the right pane smoothly
@@ -2376,12 +2396,14 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
         info!("pipboy data: map dragged by ({:.0}, {:.0}), centre was {:?}", aid_drag.x, aid_drag.y, st.centre.get(tab).copied().flatten());
     }
     if drag != Vec2::ZERO && (tab == LOCAL || tab == WORLD) {
-        let mag = st.magnify[tab].max(ZOOM.0);
+        let range = zoom_range(st, tab, game);
+        let mag = st.mag(tab, range);
         let size = map_of(st, game).map_or(Vec2::splat(2048.0), |m| Vec2::from(m.usable)) * mag;
+        let mid = map_window(st, tab).size() / 2.0;
         if let Some(c) = st.centre[tab].as_mut() {
             if tab == WORLD {
-                c[0] = (c[0] - drag.x / size.x).clamp(0.0, 1.0);
-                c[1] = (c[1] - drag.y / size.y).clamp(0.0, 1.0);
+                c[0] = model::moved(c[0], c[0] - drag.x / size.x, size.x, mid.x);
+                c[1] = model::moved(c[1], c[1] - drag.y / size.y, size.y, mid.y);
             } else {
                 let scale = local_scale(game.location.as_ref().is_some_and(|l| l.interior.is_some()));
                 c[0] -= drag.x * scale / mag;
@@ -3304,9 +3326,19 @@ fn map_sticks(left: Vec2, right: Vec2) -> (Vec2, f32) {
 }
 
 /// Zoom `mag` by the right stick's up and down `y` (up positive, in; down out) for `dt`
-/// seconds, smoothly while held, between [`ZOOM`].
-fn stick_zoom(mag: f32, y: f32, dt: f32) -> f32 {
-    (mag * ZOOM_STEP.powf(y * ZOOM_STICK_STEPS * dt)).clamp(ZOOM.0, ZOOM.1)
+/// seconds, smoothly while held, within `range` ([`zoom_range`]).
+fn stick_zoom(mag: f32, y: f32, dt: f32, range: (f32, f32)) -> f32 {
+    (mag * ZOOM_STEP.powf(y * ZOOM_STICK_STEPS * dt)).clamp(range.0, range.1)
+}
+
+/// Between which magnifications the map on `tab` zooms here, by the wheel and the stick;
+/// touch has the same ([`MapView::zoom`]).
+fn zoom_range(st: &mut DataState, tab: usize, game: &Game) -> (f32, f32) {
+    if tab == WORLD {
+        let window = map_window(st, WORLD).size();
+        return map_of(st, game).map_or(ZOOM, |m| view::world_zoom(window, Vec2::from(m.usable)));
+    }
+    view::local_zoom(game.location.as_ref().is_some_and(|l| l.interior.is_some()))
 }
 
 /// Pan the map's centre by `d` window units: the cursor pushed past an edge moves the
@@ -3315,7 +3347,9 @@ fn scroll_map(st: &mut DataState, tab: usize, game: &Game, d: Vec2) {
     if d == Vec2::ZERO {
         return;
     }
-    let mag = st.magnify[tab].max(ZOOM.0);
+    let range = zoom_range(st, tab, game);
+    let mag = st.mag(tab, range);
+    let mid = map_window(st, tab).size() / 2.0;
     let world_size = if tab == WORLD {
         map_of(st, game).map_or(Vec2::splat(2048.0), |m| Vec2::from(m.usable)) * mag
     } else {
@@ -3328,8 +3362,8 @@ fn scroll_map(st: &mut DataState, tab: usize, game: &Game, d: Vec2) {
     };
     let Some(c) = st.centre[tab].as_mut() else { return };
     if tab == WORLD {
-        c[0] = (c[0] + d.x / world_size.x).clamp(0.0, 1.0);
-        c[1] = (c[1] + d.y / world_size.y).clamp(0.0, 1.0);
+        c[0] = model::moved(c[0], c[0] + d.x / world_size.x, world_size.x, mid.x);
+        c[1] = model::moved(c[1], c[1] + d.y / world_size.y, world_size.y, mid.y);
     } else {
         c[0] += d.x * scale / mag;
         c[1] -= d.y * scale / mag;
@@ -3566,7 +3600,7 @@ fn map_companions(game: &Game, player: Option<(u32, [f32; 3])>, show_down: bool)
 fn world_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>, aiming: bool) -> MapShown {
     let Some(world) = game.location.as_ref().map(|l| l.world) else { return blank_map(st, WORLD) };
     let Some(m) = map_of(st, game) else { return blank_map(st, WORLD) };
-    let mag = st.magnify[WORLD].max(ZOOM.0);
+    let mag = st.mag(WORLD, view::world_zoom(map_window(st, WORLD).size(), Vec2::from(m.usable)));
     let player = player_at(st, game, world);
     let shown_at = st.show_request.filter(|&q| targets_ready(st, game, q)).and_then(|q| {
         st.show_request = None;
@@ -3900,6 +3934,9 @@ fn local_scale(interior: bool) -> f32 {
 /// How long the Local Map's outline may cast rays each frame, and how many at a time.
 const OUTLINE_BUDGET: std::time::Duration = std::time::Duration::from_millis(6);
 const OUTLINE_BATCH: usize = 256;
+/// How many squares' landscape the wider outlines keep (4 KB each) before those outside the
+/// current one go; the widest covers about 1100 [design].
+const FAR_LANDS: usize = 2000;
 
 /// Per-frame raycast budget for Local Map outline generation [design].
 /// Leaves vanilla (`res_scale == 1`) and warm refreshes (`!cold`) at [`OUTLINE_BUDGET`] (6 ms),
@@ -3929,8 +3966,29 @@ impl DataState {
             self.cursor[LOCAL] = None;
             self.outline = None;
             self.outline_last = None;
+            self.outline_kept.clear();
             self.outline_land.clear();
+            self.outline_far_land.clear();
         }
+    }
+
+    /// The magnification of the map on `tab`, which zooms within `range` ([`zoom_range`]): 1
+    /// until it was zoomed.
+    fn mag(&self, tab: usize, range: (f32, f32)) -> f32 {
+        let m = self.magnify[tab];
+        if m > 0.0 { m.clamp(range.0, range.1) } else { ZOOM.0 }
+    }
+
+    /// Work on the outline `reach` wide from here on, the one of another reach put aside: a
+    /// finished picture of it before one that is only begun.
+    fn turn_to_reach(&mut self, reach: u32) {
+        if self.outline.as_ref().is_none_or(|o| o.reach == reach) {
+            return;
+        }
+        let (now, last) = (self.outline.take(), self.outline_last.take());
+        let kept = if now.as_ref().is_some_and(|o| o.image.is_none()) { last.or(now) } else { now };
+        self.outline_kept.extend(kept.map(|o| (o.reach, o)));
+        self.outline = self.outline_kept.remove(&reach);
     }
 }
 
@@ -3955,8 +4013,10 @@ fn resolve_outline_res_scale(st: &mut DataState, data: Option<&GameData>) -> u32
 fn prepare_outline_frame(st: &mut DataState, interior: Option<u32>, world: u32, feet: [f32; 3], scale: f32, viewport: Rect, res_scale: u32) -> (Outline, bool) {
     let centre = st.centre[LOCAL].unwrap_or([feet[0], feet[1]]);
     let window = outline_window(viewport, interior);
-    let frame = Outline::sized_scaled(interior, world, centre, feet[2], window, scale, res_scale);
-    let mag = st.magnify[LOCAL].max(ZOOM.0);
+    let mag = st.mag(LOCAL, view::local_zoom(interior.is_some()));
+    let reach = outline::reach_at(mag);
+    st.turn_to_reach(reach);
+    let frame = Outline::reaching(interior, world, centre, feet[2], window, scale, res_scale, reach);
     let half_vis = viewport.size() * (scale / mag) * 0.5;
     let (vis_w, vis_e, vis_s, vis_n) = (centre[0] - half_vis.x, centre[0] + half_vis.x, centre[1] - half_vis.y, centre[1] + half_vis.y);
 
@@ -3967,15 +4027,20 @@ fn prepare_outline_frame(st: &mut DataState, interior: Option<u32>, world: u32, 
         cur.key != frame.key || cur.origin != frame.origin || cur.size != frame.size || cur.step != frame.step
     });
     if replace {
-        let mut next = Outline::new_scaled(interior, world, centre, feet[2], window, scale, res_scale);
+        let mut next = Outline::reaching(interior, world, centre, feet[2], window, scale, res_scale, reach).with_room();
         let east = next.origin[0] + next.size[0] as f32 * next.step;
         let south = next.origin[1] - next.size[1] as f32 * next.step;
         let west = next.origin[0];
         let north = next.origin[1];
-        st.outline_land.retain(|&(x, y), _| {
+        let near = |&(x, y): &(i32, i32)| {
             let at = |g: i32| g as f32 * model::CELL;
             at(x) <= east && at(x) + model::CELL > west && at(y) <= north && at(y) + model::CELL > south
-        });
+        };
+        if reach == 1 {
+            st.outline_land.retain(|k, _| near(k));
+        } else if st.outline_far_land.len() > FAR_LANDS {
+            st.outline_far_land.retain(|k, _| near(k));
+        }
         let old = st.outline.take();
         // Reuse overlapping already-cast heights from the previous active grid and the displayed
         // finished grid so panning only raycasts the newly exposed strip.
@@ -4008,7 +4073,8 @@ fn advance_outline(st: &mut DataState, game: &mut Game, images: &mut Assets<Imag
     let viewport = map_window(st, LOCAL);
     let (_, high_priority) = prepare_outline_frame(st, interior, world, feet, scale, viewport, res_scale);
     let Some(o) = st.outline.as_mut().filter(|o| !o.done()) else { return };
-    cast_outline(o, &mut st.outline_land, game, outline_budget(res_scale, high_priority));
+    let lands = if o.reach == 1 { &mut st.outline_land } else { &mut st.outline_far_land };
+    cast_outline(o, lands, game, outline_budget(res_scale, high_priority));
     if o.done() {
         o.image = Some(images.add(o.picture()));
         st.outline_last = None;
@@ -4076,6 +4142,11 @@ fn cast_outline(o: &mut Outline, lands: &mut HashMap<(i32, i32), Option<fnv_worl
     let world = o.key.1;
     let data = game.world.as_ref().filter(|_| !o.interior).map(|w| (w.lo, w.schema, w.index));
     let grid = data.and_then(|(_, _, index)| index.worldspaces.get(&world)).map(|ws| &ws.grid);
+    // Samples further apart than the stored heights gain nothing from smoothing, which reads
+    // eight squares more for each; and few at a time, as each may be the first in its square.
+    let far = o.reach > 1;
+    let spec = if far { fnv_world::land_surface::SurfaceSpec::Stored } else { crate::smooth_terrain::spec() };
+    let batch = if far { OUTLINE_BATCH / 2 } else { OUTLINE_BATCH };
     let mut ground = |x: f32, y: f32| -> Option<f32> {
         let ((lo, schema, index), grid) = (data?, grid?);
         let g = ((x / model::CELL).floor() as i32, (y / model::CELL).floor() as i32);
@@ -4083,7 +4154,7 @@ fn cast_outline(o: &mut Outline, lands: &mut HashMap<(i32, i32), Option<fnv_worl
         // the rays leave the loaded cells.
         let surface = lands.entry(g).or_insert_with(|| {
             let ids = fnv_world::land_surface::land_ids(g, |n| grid.get(&n).and_then(|c| index.cells.get(c)).and_then(|c| c.land));
-            fnv_world::land_surface::load_surface(lo, schema, &ids, crate::smooth_terrain::spec())
+            fnv_world::land_surface::load_surface(lo, schema, &ids, spec)
         });
         surface.as_ref()?.height_at(x - g.0 as f32 * model::CELL, y - g.1 as f32 * model::CELL)
     };
@@ -4093,7 +4164,7 @@ fn cast_outline(o: &mut Outline, lands: &mut HashMap<(i32, i32), Option<fnv_worl
     let filter = outline_filter(player_key);
     let started = std::time::Instant::now();
     while !o.done() && started.elapsed() < budget {
-        advance_outline_batch(o, OUTLINE_BATCH, &q, &filter, &mut ground);
+        advance_outline_batch(o, batch, &q, &filter, &mut ground);
     }
 }
 
@@ -4104,9 +4175,12 @@ fn same_place(a: &outline::OutlineKey, b: &outline::OutlineKey) -> bool {
 }
 
 /// The outline the Local Map shows: the one being made once its picture is, until then the last
-/// one finished of the same place ([`DataState::outline_last`]).
+/// one finished of the same place ([`DataState::outline_last`]), or one of another zoom, the
+/// widest first.
 fn shown_outline(st: &DataState) -> Option<&Outline> {
-    st.outline.as_ref().filter(|o| o.image.is_some()).or_else(|| st.outline_last.as_ref().filter(|l| st.outline.as_ref().is_none_or(|o| same_place(&l.key, &o.key))))
+    let of_here = |l: &&Outline| l.image.is_some() && st.outline.as_ref().is_none_or(|o| same_place(&l.key, &o.key));
+    let earlier = || st.outline_last.iter().chain(st.outline_kept.values().rev()).find(of_here);
+    st.outline.as_ref().filter(|o| o.image.is_some()).or_else(earlier)
 }
 
 /// The local map: the player's surroundings at [`local_scale`], the outline of the place,
@@ -4115,7 +4189,7 @@ fn shown_outline(st: &DataState) -> Option<&Outline> {
 fn local_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>) -> MapShown {
     let (Some(loc), Some(player)) = (game.location.as_ref(), game.player.as_ref()) else { return blank_map(st, LOCAL) };
     let (feet, heading) = (player.feet, player.heading);
-    let mag = st.magnify[LOCAL].max(ZOOM.0);
+    let mag = st.mag(LOCAL, view::local_zoom(loc.interior.is_some()));
     let centre = *st.centre[LOCAL].get_or_insert([feet[0], feet[1]]);
     let scale = local_scale(loc.interior.is_some());
     // The frame the picture covers: the shown outline's grid (made before this, `advance_outline`;
@@ -4123,8 +4197,8 @@ fn local_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>) -> MapShown
     let viewport = map_window(st, LOCAL);
     let res_scale = st.outline_res_scale.unwrap_or(1);
     let frame = match shown_outline(st).or(st.outline.as_ref()) {
-        Some(o) => (o.origin, Vec2::new(o.size[0] as f32, o.size[1] as f32) * o.step),
-        None => Outline::frame_for_scaled(loc.interior, loc.world, centre, feet[2], outline_window(viewport, loc.interior), scale, res_scale),
+        Some(o) => o.frame(),
+        None => Outline::reaching(loc.interior, loc.world, centre, feet[2], outline_window(viewport, loc.interior), scale, res_scale, outline::reach_at(mag)).frame(),
     };
     // The one viewport both drawings paint from and the pointer is read in.
     let view = MapView::local(viewport, view::LocalProjection { centre, mag, scale, origin: frame.0, extent: frame.1 });
@@ -4139,15 +4213,20 @@ fn local_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>) -> MapShown
     let extent = view.extent();
     let inside = |p: Vec2| p.x >= -MARKER && p.y >= -MARKER && p.x <= extent.x + MARKER && p.y <= extent.y + MARKER;
     let grid = ((centre[0] / model::CELL).floor() as i32, (centre[1] / model::CELL).floor() as i32);
-    let key = (loc.interior, if loc.interior.is_some() { (0, 0) } else { grid });
-    if let Entry::Vacant(e) = st.doors.entry(key) {
+    // The squares the window shows round the one at its middle grow with it; the doors in them
+    // are read down to `DOORS_FROM`.
+    let wider = (1.0 / mag).ceil().max(1.0) as i32;
+    let cells = (LOCAL_CELLS.0 * wider, LOCAL_CELLS.1 * wider);
+    let with_doors = mag >= DOORS_FROM;
+    let key = if loc.interior.is_some() { (loc.interior, (0, 0), 1) } else { (None, grid, wider) };
+    if let (true, Entry::Vacant(e)) = (with_doors, st.doors.entry(key)) {
         let doors = match (game.world.as_ref(), game.sim.as_ref()) {
             (Some(w), Some(sim)) => {
                 let cells: Vec<u32> = match loc.interior {
                     Some(c) => vec![c],
                     None => {
                         let g = w.index.worldspaces.get(&loc.world).map(|ws| &ws.grid);
-                        (-LOCAL_CELLS.0..=LOCAL_CELLS.0).flat_map(|dx| (-LOCAL_CELLS.1..=LOCAL_CELLS.1).map(move |dy| (grid.0 + dx, grid.1 + dy))).filter_map(|k| g.and_then(|g| g.get(&k)).copied()).collect()
+                        (-cells.0..=cells.0).flat_map(|dx| (-cells.1..=cells.1).map(move |dy| (grid.0 + dx, grid.1 + dy))).filter_map(|k| g.and_then(|g| g.get(&k)).copied()).collect()
                     }
                 };
                 read::doors(w.lo, w.schema, w.index, sim.refs, &cells)
@@ -4163,8 +4242,8 @@ fn local_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>) -> MapShown
     let reset_cells: Vec<Rect> = match (rt.filter(|rt| rt.game.tweaks.local_map_reset_cells), loc.interior, game.world.as_ref()) {
         (Some(rt), None, Some(w)) => {
             let g = w.index.worldspaces.get(&loc.world).map(|ws| &ws.grid);
-            (-LOCAL_CELLS.0 - 1..=LOCAL_CELLS.0 + 1)
-                .flat_map(|dx| (-LOCAL_CELLS.1 - 1..=LOCAL_CELLS.1 + 1).map(move |dy| (grid.0 + dx, grid.1 + dy)))
+            (-cells.0 - 1..=cells.0 + 1)
+                .flat_map(|dx| (-cells.1 - 1..=cells.1 + 1).map(move |dy| (grid.0 + dx, grid.1 + dy)))
                 .filter(|k| g.and_then(|g| g.get(k)).is_some_and(|&c| rt.game.cell_expired(FormId(c)) == Some(true)))
                 .map(|(x, y)| {
                     let (x0, y0) = (x as f32 * model::CELL, y as f32 * model::CELL);
@@ -4183,7 +4262,7 @@ fn local_map(st: &mut DataState, game: &Game, pointer: Option<Vec2>) -> MapShown
     // The player's tweak tells doors leading outside from those leading in [design:
     // docs/design/tweaks.md].
     let door_kinds = game.script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.map_door_kinds);
-    for d in st.doors.get(&key).into_iter().flatten().filter(|d| enabled(d.form)) {
+    for d in st.doors.get(&key).filter(|_| with_doors).into_iter().flatten().filter(|d| enabled(d.form)) {
         let at = on_map(d.pos[0], d.pos[1]);
         let uv = Some(view.local_uv(d.pos[0], d.pos[1]));
         if inside(at) {
@@ -6265,7 +6344,7 @@ mod tests {
             // The early preparation's (`MapMenu` on): the tile page's rows gathered too.
             let mut st = DataState { tile_rows: true, ..DataState::default() };
             // The doors' cells: the interior, or the grid square at the map's middle (10, 20).
-            let key = (interior, (0, 0));
+            let key = (interior, (0, 0), 1);
             st.doors.insert(key, vec![door(7, 100.0, 50.0), door(8, -300.0, -200.0), door(9, 100_000.0, 20.0)]);
             st.markers = Some(Vec::new());
             let mut world = World::new();
@@ -7567,11 +7646,12 @@ mod tests {
 
     #[test]
     fn the_right_stick_zooms_in_up_and_out_down() {
-        assert!(stick_zoom(1.0, 1.0, 1.0) > 1.0);
-        assert!(stick_zoom(4.0, -1.0, 1.0) < 4.0);
-        assert_eq!(stick_zoom(1.0, 0.0, 1.0), 1.0);
-        assert_eq!(stick_zoom(4.0, 1.0, 100.0), ZOOM.1);
-        assert_eq!(stick_zoom(1.0, -1.0, 100.0), ZOOM.0);
+        assert!(stick_zoom(1.0, 1.0, 1.0, ZOOM) > 1.0);
+        assert!(stick_zoom(4.0, -1.0, 1.0, ZOOM) < 4.0);
+        assert_eq!(stick_zoom(1.0, 0.0, 1.0, ZOOM), 1.0);
+        assert_eq!(stick_zoom(4.0, 1.0, 100.0, ZOOM), ZOOM.1);
+        assert_eq!(stick_zoom(1.0, -1.0, 100.0, ZOOM), ZOOM.0);
+        assert_eq!(stick_zoom(1.0, -1.0, 100.0, view::local_zoom(false)), view::FAR_LOCAL);
     }
 
     /// The keys move the question box's choice although the pointer rests on an answer:
@@ -8734,6 +8814,97 @@ mod tests {
         assert_eq!(outline_budget(2, false), OUTLINE_BUDGET);
         assert_eq!(outline_budget(2, true), OUTLINE_BUDGET * 4);
         assert_eq!(outline_budget(4, true), OUTLINE_BUDGET * 6);
+    }
+
+    /// Zoomed out the outline covers the wider window with about as many samples, wherever the
+    /// middle lies between two anchors; at 1 and indoors it is the one it always was.
+    #[test]
+    fn a_wider_outline_covers_the_window_with_no_more_samples() {
+        let viewport = hand_built_window();
+        let window = outline_window(viewport, None);
+        let near = Outline::sized(None, 1, [0.0; 2], 0.0, window, LOCAL_SCALE);
+        for mag in [4.0_f32, 1.0, 0.99, 0.7, 0.5, 0.49, 0.3, 0.2] {
+            let reach = outline::reach_at(mag);
+            for i in 0..40 {
+                let centre = [i as f32 * 1777.0 - 30_000.0, 9_000.0 - i as f32 * 2311.0];
+                let o = Outline::reaching(None, 1, centre, 0.0, window, LOCAL_SCALE, 1, reach);
+                let half = viewport.size() * LOCAL_SCALE / mag / 2.0;
+                assert!(o.covers_rect(centre[0] - half.x, centre[0] + half.x, centre[1] - half.y, centre[1] + half.y), "{mag} at {centre:?}");
+                assert!(o.size[0] * o.size[1] <= near.size[0] * near.size[1] + near.size[0], "{mag}: {:?}, {:?} at 1", o.size, near.size);
+                assert_eq!(o.step, outline::EXTERIOR_STEP * reach as f32);
+            }
+        }
+        assert_eq!(outline::reach_at(1.0), 1);
+    }
+
+    /// Zooming out and back shows the finer picture again as it was, without a new ray; until
+    /// the wider one is made, the finer one stands.
+    #[test]
+    fn zooming_out_and_back_keeps_the_finer_outline() {
+        let viewport = hand_built_window();
+        let mut st = DataState::default();
+        let at = |st: &mut DataState, mag: f32| {
+            st.magnify[LOCAL] = mag;
+            prepare_outline_frame(st, None, 1, [0.0; 3], LOCAL_SCALE, viewport, 1);
+        };
+        let finish = |st: &mut DataState| {
+            let o = st.outline.as_mut().unwrap();
+            while !o.done() {
+                o.advance(100_000, |_, _| Some(0.0));
+            }
+            o.image = Some(Handle::default());
+            st.outline_last = None;
+        };
+        at(&mut st, 1.0);
+        finish(&mut st);
+        at(&mut st, 0.3);
+        assert!(st.outline.as_ref().is_some_and(|o| o.reach == 5 && o.heights.is_empty()));
+        assert_eq!(shown_outline(&st).map(|o| o.reach), Some(1), "the finer one until the wider is made");
+        finish(&mut st);
+        assert_eq!(shown_outline(&st).map(|o| o.reach), Some(5));
+        at(&mut st, 0.8);
+        assert_eq!(shown_outline(&st).map(|o| o.reach), Some(5), "the widest covers the window");
+        at(&mut st, 2.0);
+        let o = st.outline.as_ref().unwrap();
+        assert!(o.reach == 1 && o.done() && o.image.is_some());
+        at(&mut st, 0.2);
+        assert!(st.outline.as_ref().is_some_and(|o| o.reach == 5 && o.done()));
+        // One begun and left is taken up again.
+        at(&mut st, 0.6);
+        st.outline.as_mut().unwrap().advance(500, |_, _| Some(0.0));
+        at(&mut st, 1.0);
+        at(&mut st, 0.6);
+        assert_eq!(st.outline.as_ref().unwrap().heights.len(), 500);
+        // On another floor none of them is shown.
+        prepare_outline_frame(&mut st, None, 1, [0.0, 0.0, 900.0], LOCAL_SCALE, viewport, 1);
+        assert!(shown_outline(&st).is_none());
+        st.follow_local_space(&Location { world: 1, interior: None });
+        st.follow_local_space(&Location { world: 2, interior: None });
+        assert!(st.outline.is_none() && st.outline_kept.is_empty());
+    }
+
+    /// Down to half of the first zoom the Local Map shows the doors of all it covers, further
+    /// out none; and every zoom goes by one pair of limits.
+    #[test]
+    fn a_local_map_zoomed_far_out_leaves_its_doors_away() {
+        use bevy::ecs::system::SystemState;
+        let door = |form| read::Door { form, pos: [100.0, 50.0, 0.0], name: format!("Door {form}"), outside: true };
+        let mut st = DataState { tile_rows: true, markers: Some(Vec::new()), ..DataState::default() };
+        st.doors.insert((None, (0, 0), 1), vec![door(7)]);
+        st.doors.insert((None, (0, 0), 2), vec![door(7), door(8)]);
+        let mut world = World::new();
+        world.insert_resource(Location { world: 1, interior: None });
+        world.insert_resource(Player { heading: 0.0, pitch: 0.0, eye_height: 0.0, feet: [10.0, 20.0, 0.0], body_eye: None, body_view: None, placed: None });
+        let mut state = SystemState::<Game>::new(&mut world);
+        let game = state.get_mut(&mut world).unwrap();
+        for (mag, doors) in [(1.0, 1), (0.8, 2), (0.5, 2), (0.45, 0), (0.05, 0)] {
+            st.magnify[LOCAL] = mag;
+            let shown = local_map(&mut st, &game, None);
+            let parts = shown.world.as_ref().unwrap();
+            assert_eq!((shown.marks.len(), parts.rows.as_ref().unwrap().len()), (doors, doors), "at {mag}");
+            assert_eq!(parts.mag, f32::max(mag, view::FAR_LOCAL));
+            assert_eq!(parts.view.zoom(parts.mag), zoom_range(&mut st, LOCAL, &game), "touch and the wheel");
+        }
     }
 
     #[test]

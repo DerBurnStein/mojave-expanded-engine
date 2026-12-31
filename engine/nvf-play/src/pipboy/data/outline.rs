@@ -161,6 +161,17 @@ fn extent(interior: bool, window: Vec2, scale: f32) -> Vec2 {
     }
 }
 
+/// How much wider than at a magnification of 1 the outdoor outline drawn at `mag` is, its
+/// samples as much further apart: a map zoomed out takes no more rays than one that is not.
+/// Few steps, so that zooming within one draws no new picture [design].
+pub fn reach_at(mag: f32) -> u32 {
+    match mag {
+        m if m >= 1.0 => 1,
+        m if m >= 0.5 => 2,
+        _ => 5,
+    }
+}
+
 /// What a grid was made for (see [`Outline::key`]).
 pub type OutlineKey = (Option<u32>, u32, [i32; 3]);
 
@@ -175,6 +186,8 @@ pub struct Outline {
     pub origin: [f32; 2],
     pub step: f32,
     pub size: [usize; 2],
+    /// How much wider it is than at a magnification of 1 ([`reach_at`]).
+    pub reach: u32,
     pub interior: bool,
     /// The player's feet's height when the grid was begun.
     pub feet: f32,
@@ -202,8 +215,12 @@ impl Outline {
     /// As [`Outline::new`], applying a `HighResLocalMaps.ini` outline sample-density multiplier
     /// [design].
     pub fn new_scaled(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32, res_scale: u32) -> Outline {
-        let o = Outline::sized_scaled(interior, world, centre, feet, window, scale, res_scale);
-        Outline { heights: Vec::with_capacity(o.size[0] * o.size[1]), ..o }
+        Outline::sized_scaled(interior, world, centre, feet, window, scale, res_scale).with_room()
+    }
+
+    /// The same grid with room made for its samples.
+    pub(super) fn with_room(self) -> Outline {
+        Outline { heights: Vec::with_capacity(self.size[0] * self.size[1]), ..self }
     }
 
     /// A grid constructed from a pre-validated [`CheckedGrid`] descriptor, allocating the
@@ -216,6 +233,7 @@ impl Outline {
             origin: g.origin(),
             step: g.step(),
             size,
+            reach: g.reach(),
             interior: g.key().0.is_some(),
             feet: g.feet(),
             heights: Vec::with_capacity(size[0] * size[1]),
@@ -233,12 +251,19 @@ impl Outline {
     /// As [`Outline::sized`], applying a `HighResLocalMaps.ini` outline sample-density multiplier
     /// [design].
     pub(super) fn sized_scaled(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32, res_scale: u32) -> Outline {
-        let grid = OutlineGrid::legacy_scaled(interior, world, centre, feet, window, scale, res_scale);
+        Self::reaching(interior, world, centre, feet, window, scale, res_scale, 1)
+    }
+
+    /// As [`Outline::sized_scaled`], `reach` times as wide ([`reach_at`]).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn reaching(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32, res_scale: u32, reach: u32) -> Outline {
+        let grid = OutlineGrid::reaching(interior, world, centre, feet, window, scale, res_scale, reach);
         Outline {
             key: grid.key(),
             origin: grid.origin(),
             step: grid.step(),
             size: grid.size(),
+            reach,
             interior: interior.is_some(),
             feet,
             heights: Vec::new(),
@@ -257,8 +282,12 @@ impl Outline {
     /// As [`Outline::frame_for`], applying a `HighResLocalMaps.ini` outline sample-density
     /// multiplier [design].
     pub fn frame_for_scaled(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32, res_scale: u32) -> ([f32; 2], Vec2) {
-        let o = Outline::sized_scaled(interior, world, centre, feet, window, scale, res_scale);
-        (o.origin, Vec2::new(o.size[0] as f32, o.size[1] as f32) * o.step)
+        Outline::sized_scaled(interior, world, centre, feet, window, scale, res_scale).frame()
+    }
+
+    /// The grid's top left and its size, game units ([`Outline::frame_for`]).
+    pub fn frame(&self) -> ([f32; 2], Vec2) {
+        (self.origin, Vec2::new(self.size[0] as f32, self.size[1] as f32) * self.step)
     }
 
     /// The key a grid for these would have (to tell whether the one made still serves).
@@ -419,6 +448,9 @@ impl Outline {
             }
             self.heights.get(y as usize * w + x as usize).copied().flatten()
         };
+        // Over wider steps a hillside falls as far as a wall does between narrow ones: the
+        // edge grows with the step, but by less, so that buildings keep theirs [design].
+        let edge = EXTERIOR_EDGE_STEP * (self.reach as f32).sqrt();
         let mut out = vec![0u8; w * h];
         for y in 0..h as i64 {
             for x in 0..w as i64 {
@@ -436,7 +468,7 @@ impl Outline {
                     } else {
                         FLOOR_ALPHA
                     }
-                } else if near.iter().any(|&n| n.is_some_and(|n| z - n >= EXTERIOR_EDGE_STEP)) {
+                } else if near.iter().any(|&n| n.is_some_and(|n| z - n >= edge)) {
                     EDGE_ALPHA
                 } else {
                     // The slope lit from the north-west (up and left on the map).

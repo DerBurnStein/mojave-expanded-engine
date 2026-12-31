@@ -61,6 +61,7 @@ pub(crate) struct OutlineGrid {
     step: f32,
     size: [usize; 2],
     feet: f32,
+    reach: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -84,10 +85,17 @@ impl OutlineGrid {
     /// `1..=super::MAX_RES_SCALE`) so `HighResLocalMaps.ini` (`iResScale`) raises outline
     /// sample density while preserving the world-space extent and anchor [design].
     pub fn legacy_scaled(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32, res_scale: u32) -> Self {
-        let base_step = if interior.is_some() { INTERIOR_STEP } else { EXTERIOR_STEP };
+        Self::reaching(interior, world, centre, feet, window, scale, res_scale, 1)
+    }
+
+    /// As [`OutlineGrid::legacy_scaled`], covering `reach` times as much each way with samples
+    /// `reach` times as far apart, so with as many ([`super::reach_at`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn reaching(interior: Option<u32>, world: u32, centre: [f32; 2], feet: f32, window: Vec2, scale: f32, res_scale: u32, reach: u32) -> Self {
+        let base_step = if interior.is_some() { INTERIOR_STEP } else { EXTERIOR_STEP } * reach as f32;
         let res_scale = res_scale.clamp(1, super::MAX_RES_SCALE);
         let step = if res_scale == 1 { base_step } else { base_step / res_scale as f32 };
-        let extent = extent(interior.is_some(), window, scale);
+        let extent = extent(interior.is_some(), window, scale * reach as f32);
         let snap = extent / 4.0;
         let anchor = [(centre[0] / snap.x).round() as i32, (centre[1] / snap.y).round() as i32, (feet / FEET_SNAP).round() as i32];
         let mid = [anchor[0] as f32 * snap.x, anchor[1] as f32 * snap.y];
@@ -99,6 +107,7 @@ impl OutlineGrid {
             step,
             size,
             feet,
+            reach,
         }
     }
 
@@ -154,6 +163,7 @@ impl OutlineGrid {
     pub fn step(self) -> f32 { self.step }
     pub fn size(self) -> [usize; 2] { self.size }
     pub fn feet(self) -> f32 { self.feet }
+    pub fn reach(self) -> u32 { self.reach }
     pub fn span(self) -> Vec2 { Vec2::new(self.size[0] as f32, self.size[1] as f32) * self.step }
 }
 

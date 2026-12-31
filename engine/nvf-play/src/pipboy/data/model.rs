@@ -185,13 +185,30 @@ impl WorldMap {
 /// near edge no further in than the middle and its far edge no further out
 /// [documented: map_menu.xml `MM_WorldMap_ParentImage` x between 427.5 − width and
 /// 427.5, y between 250 − height and 250].
+///
+/// A picture no longer than its window lies in the window's middle, all of it to be seen
+/// ([`FAR_ENV`](super::view::FAR_ENV)); from a quarter longer on the file's rule holds, and between
+/// the two it goes from one to the other, so that zooming does not make it jump [design].
 pub fn pan(t: f32, size: f32, mid: f32) -> f32 {
     // A worldspace's map size comes from its record: a broken mod's negative or NaN size
     // keeps the picture at the middle (`clamp` would panic).
     if !(size.is_finite() && size > 0.0 && t.is_finite()) {
         return mid;
     }
-    (mid - t * size).clamp(mid - size, mid)
+    let (near, far, middle) = (mid, mid - size, mid - size / 2.0);
+    let held = if mid > 0.0 { ((2.5 * mid - size) / (0.5 * mid)).clamp(0.0, 1.0) } else { 0.0 };
+    if held >= 1.0 {
+        return middle;
+    }
+    (mid - t * size).max(far + (middle - far) * held).min(near + (middle - near) * held)
+}
+
+/// The point of a picture at the window's middle after a move from `from` to `to` (both 0 to 1
+/// of it, `size` and `mid` as [`pan`]'s): a move the picture does not follow, because it lies
+/// as far that way as it may, is not kept.
+pub fn moved(from: f32, to: f32, size: f32, mid: f32) -> f32 {
+    let to = to.clamp(0.0, 1.0);
+    if pan(to, size, mid) == pan(from, size, mid) { from.clamp(0.0, 1.0) } else { to }
 }
 
 /// Map marker types (REFR `TNAM` of a map marker) [documented: xEdit wbDefinitionsFNV.pas,
@@ -335,6 +352,22 @@ mod tests {
         assert_eq!(pan(0.5, 2048.0, 427.5), 427.5 - 1024.0);
         assert_eq!(pan(-0.2, 2048.0, 427.5), 427.5);
         assert_eq!(pan(1.3, 2048.0, 427.5), 427.5 - 2048.0);
+        // Zoomed out: a picture smaller than its window, or as large, in its middle wherever
+        // its point; and on the way there it does not jump.
+        for t in [0.0, 0.3, 1.0] {
+            assert_eq!(pan(t, 500.0, 427.5), 427.5 - 250.0);
+            assert_eq!(pan(t, 855.0, 427.5), 0.0);
+            let mut last = pan(t, 1100.0, 427.5);
+            for size in (850..1100).rev() {
+                let now = pan(t, size as f32, 427.5);
+                assert!((now - last).abs() < 5.0, "{t} at {size}: {last} to {now}");
+                last = now;
+            }
+        }
+        // A drag the picture cannot follow leaves the point; otherwise as before.
+        assert_eq!(moved(0.8, 0.6, 500.0, 427.5), 0.8);
+        assert_eq!(moved(0.8, 0.6, 2048.0, 427.5), 0.6);
+        assert_eq!((moved(0.8, 1.6, 2048.0, 427.5), moved(1.0, 1.2, 2048.0, 427.5)), (1.0, 1.0));
     }
 
     #[test]

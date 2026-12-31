@@ -91,7 +91,7 @@ fn surface(st:&DataState,tab:usize)->Option<Surface<'_>> {
     let Body::Map(map)=&shown.body else {return None};
     let parts=map.world.as_ref()?;
     let view=parts.view.with_window(map_window(st,tab));
-    let mag=st.magnify[tab].max(ZOOM.0);
+    let mag=st.mag(tab,view.zoom(parts.mag));
     let space=st.spot[tab]?.space;
     if !view.window.min.is_finite() || !view.window.max.is_finite() || view.extent().min_element()<=0.0
         || !mag.is_finite() || parts.mag!=mag {return None;}

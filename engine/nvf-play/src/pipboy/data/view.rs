@@ -51,7 +51,40 @@ pub struct LocalProjection {
     pub extent: Vec2,
 }
 
+/// Set (`1`), read once: both maps zoom out further than the original's 1 (the owner's
+/// playtest of 31 December 2026: "just enough to view the entire town of Goodsprings").
+pub const FAR_ENV: &str = "NVF_MAPS_FAR";
+
+/// The Local Map's least magnification outdoors then: five times as wide as at 1, about
+/// 1.7 km across the window [design].
+pub const FAR_LOCAL: f32 = 0.2;
+
+fn far() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cfg!(test) || std::env::var(FAR_ENV).is_ok_and(|v| v == "1"));
+    *ON
+}
+
+/// Between which magnifications the Local Map zooms, by the wheel, the stick and touch.
+pub fn local_zoom(interior: bool) -> (f32, f32) {
+    (if far() && !interior { FAR_LOCAL } else { super::ZOOM.0 }, super::ZOOM.1)
+}
+
+/// The same for a World Map's picture `usable` across in a window of `window`: out until all
+/// of the picture is in the window.
+pub fn world_zoom(window: Vec2, usable: Vec2) -> (f32, f32) {
+    let all = (window / usable).min_element();
+    (if far() && all.is_finite() && all > 0.0 { all.min(super::ZOOM.0) } else { super::ZOOM.0 }, super::ZOOM.1)
+}
+
 impl MapView {
+    /// Between which magnifications this map, now at `mag`, zooms.
+    pub fn zoom(&self, mag: f32) -> (f32, f32) {
+        match self.local {
+            Some(p) => local_zoom(p.scale == super::outline::INTERIOR_SCALE),
+            None => world_zoom(self.extent(), self.size / mag),
+        }
+    }
+
     /// A window with no picture (before a map is read).
     pub fn bare(window: Rect) -> MapView {
         MapView { window, left: Vec2::ZERO, size: Vec2::ZERO, centre: [0.5, 0.5], local: None }
@@ -158,7 +191,8 @@ impl MapView {
             || !self.window.max.is_finite() || self.extent().min_element() <= 0.0 {
             return None;
         }
-        let next = (mag * ratio).clamp(super::ZOOM.0, super::ZOOM.1);
+        let (least, most) = self.zoom(mag);
+        let next = (mag * ratio).clamp(least, most);
         let centre = if let Some(p) = self.local {
             if !p.mag.is_finite() || p.mag <= 0.0 || !p.scale.is_finite() || p.scale <= 0.0 || !p.extent.is_finite()
                 || p.extent.min_element() <= 0.0 || !p.origin.iter().all(|v|v.is_finite()) { return None; }
@@ -255,6 +289,27 @@ mod tests {
         let v = MapView::world(other, [0.5, 0.5], Vec2::splat(1000.0), 1.0);
         assert_eq!(v.to_window([0.5, 0.5]), Vec2::new(200.0, 150.0));
         assert_eq!(v.to_canvas(v.mid()), Vec2::new(210.0, 170.0));
+    }
+
+    /// Both maps zoom out further: the World Map until all of it is in the window, the Local Map
+    /// outdoors to a fifth; indoors, and in, as before.
+    #[test]
+    fn the_maps_zoom_out_until_the_whole_picture_is_seen() {
+        let w = window();
+        let (least, most) = world_zoom(w.size(), Vec2::splat(2048.0));
+        assert_eq!((least, most), (500.0 / 2048.0, 4.0));
+        for centre in [[0.5, 0.5], [0.0, 1.0], [0.9, 0.2]] {
+            let v = MapView::world(w, centre, Vec2::splat(2048.0), least);
+            let p = v.picture();
+            assert!(p.min.x >= 0.0 && p.min.y >= -0.01 && p.max.x <= 855.0 && p.max.y <= 500.01, "{centre:?}: {p:?}");
+            assert!((p.center() - v.mid()).length() < 0.01, "in the middle: {p:?}");
+            assert_eq!(v.zoom(least), (least, most));
+        }
+        assert_eq!(world_zoom(w.size(), Vec2::splat(400.0)), (1.0, 4.0), "a small picture already is");
+        for bad in [Vec2::ZERO, Vec2::splat(f32::NAN), Vec2::splat(-5.0)] {
+            assert_eq!(world_zoom(w.size(), bad), (1.0, 4.0));
+        }
+        assert_eq!((local_zoom(false), local_zoom(true)), ((0.2, 4.0), (1.0, 4.0)));
     }
 
     /// [design] Another window: the same point at its middle, the picture's size kept.
