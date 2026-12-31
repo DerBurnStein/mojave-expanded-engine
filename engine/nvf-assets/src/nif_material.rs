@@ -4499,6 +4499,7 @@ mod tests {
             "let terrain_wdy = dpdy(camera_p);",
             "let skin_curv_raw = length(fwidth(skin_n_unit)) / max(length(fwidth(camera_p)), 1e-4);",
             "let eye_shift = eye_iris_shift(in.uv, dpdx(camera_p), dpdy(camera_p), dpdx(in.uv), dpdy(in.uv), select(-eye_n, eye_n, is_front), eye_v);",
+            "let eye_at = in.uv_b + eye_look_shift(in.uv_b, dpdx(camera_p), dpdy(camera_p), eye_dat_dx, eye_dat_dy, select(-eye_n, eye_n, is_front), eye_v);",
             "let hair_dp_dx = dpdx(camera_p);",
             "let hair_dp_dy = dpdy(camera_p);",
             "let detail_dp_dx = dpdx(camera_p);",
@@ -4524,7 +4525,7 @@ mod tests {
             assert_eq!(shader.matches(site).count(), 1, "{site}");
         }
         let code_uses: usize = shader.lines().filter(|l| !l.trim_start().starts_with("//")).map(|l| l.matches("camera_p").count()).sum();
-        assert_eq!(code_uses, 2 + 10 + 3, "camera_p: its two statements and the sites' uses (the iris shift's and the two footprints' two each), no other");
+        assert_eq!(code_uses, 2 + 11 + 4, "camera_p: its two statements and the sites' uses (the two iris shifts' and the two footprints' two each), no other");
         // The soft fade's facings: the surface behind at the prepass depth, the shape's own at
         // its frag coord, both camera-relative outside a ray-traced shader; inside one, the
         // absolute facings as on main.
