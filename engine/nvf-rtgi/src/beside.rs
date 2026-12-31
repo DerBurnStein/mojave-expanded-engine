@@ -20,25 +20,13 @@ pub fn kept(stock: V3, added: V3, floor: f32) -> f32 {
     }
 }
 
-/// The share of both lights on a surface, `stock` and `added` as for [`kept`], where the room keeps its own colour
-/// (rtgi_volume.wesl `nvf_rtgi_both`): the light is this much of their sum. It is as bright as [`kept`] makes it (the
-/// brighter of `stock` and of the floor with the bounce) and has the colour of the two lights together, where the floor
-/// leaves the bounce's alone. 1 where there is one of them only, never more, and never less than 1 / (2 - floor).
-pub fn both(stock: V3, added: V3, floor: f32) -> f32 {
-    let (own, more) = (luminance(stock.0), luminance(added.0));
-    if own + more > 0.0 {
-        own.max(floor * own + more) / (own + more)
-    } else {
-        1.0
-    }
-}
-
-/// The light on a surface in a room that keeps its own colour ([`both`]); `here` as in [`beside`].
-pub fn beside_in_colour(stock: V3, added: V3, floor: f32, here: f32) -> V3 {
+/// The light on a surface in a room that keeps its own colour (rtgi_volume.wesl `nvf_rtgi_physical` at 2): all of
+/// `stock`, the room's own light, and all of `added`, the lamps' bounce, each in its colour; `here` as in [`beside`].
+pub fn beside_in_colour(stock: V3, added: V3, here: f32) -> V3 {
     if here <= 0.0 || here.is_nan() {
         return stock;
     }
-    let lit = (stock + added) * both(stock, added, floor);
+    let lit = stock + added;
     V3(std::array::from_fn(|k| stock[k] * (1.0 - here) + lit[k] * here))
 }
 
@@ -165,24 +153,25 @@ mod tests {
         v * (1.0 / (v[0] + v[1] + v[2]))
     }
 
-    /// In a room that keeps its own colour every surface is as bright as "never darker" makes it, so never darker than
-    /// without the volume or than the floor with the bounce; one light alone is that light to the bit.
+    /// In a room that keeps its own colour both lights are there in full: what the bounce adds is the bounce, a neon
+    /// tube's pink as well as a warm lamp's, so no surface is darker than "never darker" makes it, nor brighter than
+    /// the two lights together. One light alone is that light to the bit.
     #[test]
-    fn in_colour_as_bright_as_never_darker() {
+    fn in_colour_both_lights_are_whole() {
         for stock in lights() {
             for added in lights() {
-                let share = both(stock, added, FLOOR);
-                assert!((1.0 / (2.0 - FLOOR) - 1e-6..=1.0).contains(&share), "{stock:?} {added:?}: {share}");
                 for here in [0.2, 0.7, 1.0] {
-                    let (plain, held) = (beside(stock, added, FLOOR, here, false), beside(stock, added, FLOOR, here, true));
-                    let light = beside_in_colour(stock, added, FLOOR, here);
-                    assert!((lum(light) - lum(held)).abs() <= 1e-5 * lum(held), "{stock:?} {added:?} {here}: {light:?}, {held:?}");
-                    assert!(lum(light) >= lum(plain).max(lum(stock)) * (1.0 - 1e-5), "{stock:?} {added:?} {here}: {light:?}, {plain:?}");
+                    let (light, held) = (beside_in_colour(stock, added, here), beside(stock, added, FLOOR, here, true));
+                    let most = lum(stock) + lum(added);
+                    assert!(lum(light) >= lum(held) * (1.0 - 1e-5), "{stock:?} {added:?} {here}: {light:?}, {held:?}");
+                    assert!(lum(light) <= most * (1.0 + 1e-5), "{stock:?} {added:?} {here}: {light:?}");
+                    let gained = light - stock - added * here;
+                    assert!(gained.max_abs() <= 1e-6 * (stock + added).max_abs(), "{stock:?} {added:?} {here}: {light:?}");
                 }
             }
-            assert_eq!(beside_in_colour(stock, V3::ZERO, FLOOR, 1.0), stock, "no bounce");
-            assert_eq!(beside_in_colour(V3::ZERO, stock, FLOOR, 1.0), stock, "no light of the room's own");
-            assert_eq!(beside_in_colour(stock, V3([1.0; 3]), FLOOR, 0.0), stock, "no point counts");
+            assert_eq!(beside_in_colour(stock, V3::ZERO, 1.0), stock, "no bounce");
+            assert_eq!(beside_in_colour(V3::ZERO, stock, 1.0), stock, "no light of the room's own");
+            assert_eq!(beside_in_colour(stock, V3([1.0; 3]), 0.0), stock, "no point counts");
         }
     }
 
@@ -193,13 +182,13 @@ mod tests {
     fn a_violet_room_stays_violet_beside_a_warm_lamp() {
         let (violet, warm) = (V3::new(0.030, 0.020, 0.050), V3::new(0.030, 0.018, 0.006));
         let off = |v: V3| (hue(v) - hue(violet)).max_abs();
-        let (plain, light) = (beside(violet, warm, FLOOR, 1.0, false), beside_in_colour(violet, warm, FLOOR, 1.0));
+        let (plain, light) = (beside(violet, warm, FLOOR, 1.0, false), beside_in_colour(violet, warm, 1.0));
         assert!(plain[2] < 0.5 * plain[0], "the fault: {plain:?}");
         assert!(light[2] > 0.9 * light[0], "{light:?}");
         let mut before = 0.0;
         for i in 1..400 {
             let added = warm * (i as f32 * 0.01);
-            let (plain, light) = (beside(violet, added, FLOOR, 1.0, false), beside_in_colour(violet, added, FLOOR, 1.0));
+            let (plain, light) = (beside(violet, added, FLOOR, 1.0, false), beside_in_colour(violet, added, 1.0));
             assert!(off(light) < off(plain), "{i}: {light:?}, {plain:?}");
             assert!((0.0..0.005).contains(&(off(light) - before)), "{i}: {} after {before}", off(light));
             before = off(light);
@@ -213,7 +202,7 @@ mod tests {
     fn the_edges_of_walls_differ_less_in_colour() {
         let (violet, warm) = (V3::new(0.030, 0.020, 0.050), V3::new(0.030, 0.018, 0.006));
         for size in [0.5, 1.0, 2.0] {
-            let (plain, light) = (beside(violet, warm * size, FLOOR, 1.0, false), beside_in_colour(violet, warm * size, FLOOR, 1.0));
+            let (plain, light) = (beside(violet, warm * size, FLOOR, 1.0, false), beside_in_colour(violet, warm * size, 1.0));
             let (was, is) = (hue(plain) - hue(violet), hue(light) - hue(violet));
             assert!((0..3).all(|k| is[k].abs() <= was[k].abs() * 2.0 / 3.0 + 1e-6), "{size}: {is:?}, {was:?}");
         }

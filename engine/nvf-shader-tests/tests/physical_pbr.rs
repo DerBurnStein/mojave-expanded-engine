@@ -117,7 +117,6 @@ fn every_world_material_compiles_with_physical_pbr() {
                             // and sampler at 48 and 49), never the display-value light.
                             assert_eq!(has_fn(&compiled, "nvf_rtgi_physical"), rtgi, "{at}: the physical bounce");
                             assert_eq!(has_fn(&compiled, "nvf_rtgi_kept"), rtgi, "{at}: what stays of the cube's light beside it");
-                            assert_eq!(has_fn(&compiled, "nvf_rtgi_both"), rtgi, "{at}: and where the room keeps its colour");
                             assert_eq!(has_fn(&compiled, "nvf_rtgi_sky_physical"), rtgi, "{at}: the exterior window's own path");
                             assert!(!has_fn(&compiled, "nvf_rtgi_light"), "{at}: not the display-value light");
                             assert_eq!(has_fn(&compiled, "nvf_rtgi_fog"), rtgi, "{at}: the fog in the room's light");

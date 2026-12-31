@@ -443,10 +443,11 @@ pub(crate) fn never_darker() -> bool {
 }
 
 /// `1` when the game starts: under Physical lighting a room keeps the colour of its own ambient light
-/// beside the bounce light, in every build [design; off unless set, a settings row is to come]. Every
-/// surface is as bright as with [`NEVER_DARKER`], whose place it takes, in the colour of both lights
-/// together (rtgi_volume.wesl `nvf_rtgi_both`), and a room's directional light, which stands for light
-/// from everywhere on one side and is not traced, is not bounced (rtgi_volume.rs `bounced`).
+/// beside the bounce light, in every build [design; off unless set, a settings row is to come]. All of
+/// that light stays and all of the lamps' bounce comes to it, each in its colour (rtgi_volume.wesl
+/// `nvf_rtgi_physical`), in the place of [`NEVER_DARKER`]; a room's directional light, which stands for
+/// light from everywhere on one side and is not traced, is not bounced (rtgi_volume.rs `bounced`); and
+/// the picture of a room takes most of its own tint whatever a visual preset asks (imagespace.rs `room_tint`).
 pub(crate) const ROOM_COLOUR: &str = "NVF_RT_ROOM_COLOUR";
 
 pub(crate) fn room_colour() -> bool {

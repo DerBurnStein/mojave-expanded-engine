@@ -272,24 +272,31 @@ stays; among the unlit ones the light is as even as the cube's. The arithmetic a
 settings row is to come). A cell with a strongly coloured ambient light, violet say, and warm lamps turns brown with
 the bounce light: the floor takes nine tenths of the violet away and the lamps' bounce comes in its place. "Never
 darker" does not help, as it holds the luminance alone, and where few points count, along the edges of walls, the
-violet that stays there shows as a seam. With the switch a surface has both lights' colour at the brightness of
-"never darker":
+violet that stays there shows as a seam. With the switch both lights are there in full, each in its colour:
 
 ```text
-both  = max(Y(stock), Y(floor stock + added)) / Y(stock + added)
-light = mix(stock, both (stock + added), here)
+light = mix(stock, stock + added, here)
 ```
 
-So nothing is darker than without the volume or than with the floor alone, a surface with one of the two lights has
-that one to the bit, and the bounce wins as far as it outweighs the room's own light. `both` is between
-1 / (2 - floor) and 1. The seam gets fainter, not gone: at a wall's edge the light still goes over to `stock`.
+So the ambient light alone has the room's colour, and a warm lamp's or a neon tube's bounce keeps its own beside it. No
+surface is darker than with "never darker", and none brighter than the two lights together; a surface with one of the
+two lights has that one to the bit. (Scaled down together to the brightness of "never darker", the two kept the room's
+colour as well, but a tube's glow lost up to half of its strength.) The seam gets fainter, not gone: at a wall's edge
+the light still goes over to `stock`.
+
+A room's picture has a colour of its own besides, the tint of its image space, towards which a part of the picture
+goes. The ambient light was chosen to be seen through it. A visual preset scales the tint with one number for the open
+country and for rooms (tonemapping-presets.md `[post] imagespace_tint`), and at a small one a strongly coloured room
+is far stronger in colour than the original's. So with the switch a room takes at least 0.85 of its tint
+(imagespace.rs `room_tint`), and a preset that asks for more keeps it.
 
 The solve of such a room leaves its directional light out as well (rtgi_volume.rs `bounced`, the entry and the live
 updates). The physical source bounces a room's directional unshadowed, as if it came through the ceiling
 (rtgi-solver.md "The physical source"), which dyes a room whose directional has another colour than its ambient.
 Surfaces keep the directional as their own light from the light loop. A room whose only light it is has no bounce
 then and keeps the cube's light; one with a bright directional gets darker than with its bounce, not darker than
-without the volume. The arithmetic and its tests are nvf-rtgi's beside.rs (`both`).
+without the volume. The arithmetic and its tests are nvf-rtgi's beside.rs
+(`beside_in_colour`).
 
 **The room's own ambient light** [design]. What stays of it in the dark is two numbers: how much of the cell's ambient
 the room's cube holds (`INDOOR_IBL_SCALE`, 0.45) and the floor. `NVF_PHYSICAL_ROOM_AMBIENT` (0..4) and

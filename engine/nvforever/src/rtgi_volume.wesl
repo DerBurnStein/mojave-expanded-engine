@@ -42,7 +42,7 @@ struct NvfRtgiVolume {
     // Under Physical lighting (`nvf_rtgi_physical`), the last field: the floor (the part of the
     // cube's diffuse light kept where the volume has support), the bounce's gain, whether no
     // surface gets darker than without the volume (`nvf_rtgi_kept`, 0 or 1; 2: and the room keeps its
-    // own colour, `nvf_rtgi_both`), whether the exterior window is read (`nvf_rtgi_sky_physical`, 0 or 1; the floor and the gain are a room's alone).
+    // own light in full), whether the exterior window is read (`nvf_rtgi_sky_physical`, 0 or 1; the floor and the gain are a room's alone).
     physical: vec4<f32>,
 }
 
@@ -252,18 +252,6 @@ fn nvf_rtgi_kept(stock: vec3<f32>, added: vec3<f32>, least: f32) -> f32 {
     return least;
 }
 
-// The share of both lights on a surface, `stock` and `added` as for `nvf_rtgi_kept`, in a room that
-// keeps its own colour [design; the twin with its tests is nvf-rtgi beside.rs `both`]: the light is
-// this much of their sum, as bright as `nvf_rtgi_kept` makes it and in the colour of the two together.
-fn nvf_rtgi_both(stock: vec3<f32>, added: vec3<f32>, least: f32) -> f32 {
-    let own = nvf_rtgi_luminance(stock);
-    let more = nvf_rtgi_luminance(added);
-    if own + more > 0.0 {
-        return max(own, least * own + more) / (own + more);
-    }
-    return 1.0;
-}
-
 // The exterior window under Physical lighting [design; the twin with its tests is nvf-rtgi
 // beside.rs `under_sky`], where `physical.w` asks for it. `stock`, the sky cube's light on the
 // surface, is the sky above and, for the share (1 - n.y) / 2 of what the surface faces, one average
@@ -308,8 +296,8 @@ fn nvf_rtgi_sky_physical(stock: vec3<f32>, albedo: vec3<f32>, occlusion: vec3<f3
 // the exterior window bound (`sky.x` 1) the cube's light exactly too, unless `physical.w` asks for
 // the window's own light (`nvf_rtgi_sky_physical`; rtgi-volume.md "Under Physical lighting").
 // With `physical.z` the floor is raised, surface by surface, to what keeps it as bright as the
-// cube alone (`nvf_rtgi_kept`); at 2 the light is as bright as that and has the colour of the
-// cube's light and the bounce together (`nvf_rtgi_both`).
+// cube alone (`nvf_rtgi_kept`); at 2 the cube's light stays in full, in its colour, and the bounce
+// comes to it in full, in the lamps' (the twin with its tests is nvf-rtgi beside.rs `beside_in_colour`).
 fn nvf_rtgi_physical(cube: vec3<f32>, albedo: vec3<f32>, occlusion: vec3<f32>, exposure: f32, p: vec3<f32>, n: vec3<f32>, to_view: vec3<f32>) -> vec3<f32> {
     let stock = cube * occlusion;
     if nvf_rtgi.sky.x > 0.5 && nvf_rtgi.physical.w > 0.5 {
@@ -330,9 +318,8 @@ fn nvf_rtgi_physical(cube: vec3<f32>, albedo: vec3<f32>, occlusion: vec3<f32>, e
     }
     if nvf_rtgi.physical.z > 1.5 {
         let added = albedo * bounce / max(exposure, 1e-6);
-        let both = nvf_rtgi_both(stock, added, nvf_rtgi.physical.x);
-        nvf_rtgi_taken.a = (1.0 - both) * here;
-        return mix(stock, both * (stock + added), here);
+        nvf_rtgi_taken.a = 0.0;
+        return mix(stock, stock + added, here);
     }
     if nvf_rtgi.physical.z > 0.5 {
         let added = albedo * bounce / max(exposure, 1e-6);
