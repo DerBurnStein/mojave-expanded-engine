@@ -247,7 +247,7 @@ fn composed_production_blend_module_validates_with_key_on_and_off() {
     // [design] Zero weight leaves every shading input as it was: the surface blend sits
     // inside the positive-weight branch, which hybrid v2 keeps.
     let branch = material.find("} else if terrain.status == LOOKUP_SUCCESS && terrain.weight > 0.0 {").expect("the positive-weight branch");
-    for input in ["pbr_input.material.base_color = vec4(mix(pbr_input.material.base_color.rgb, mesh_terrain_target_colour(terrain), w)", "pbr_input.N = mesh_terrain_blend_normal(pbr_input.N, mesh_terrain_target_normal(terrain), w)", "pbr_input.material.perceptual_roughness = mix(", "pbr_input.material.emissive = vec4(pbr_input.material.emissive.rgb * (1.0 - w)"] {
+    for input in ["pbr_input.material.base_color = vec4(mix(pbr_input.material.base_color.rgb, mesh_terrain_target_colour(terrain), w)", "pbr_input.N = mesh_terrain_blend_normal(pbr_input.N, mesh_terrain_target_normal(terrain), w)", "pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, LAND_ROUGHNESS, w)", "pbr_input.material.emissive = vec4(pbr_input.material.emissive.rgb * (1.0 - w)"] {
         assert!(material.find(input).unwrap() > branch, "{input}");
     }
     // [design] The layer detail is read only inside the lookup's positive-weight, positive-
