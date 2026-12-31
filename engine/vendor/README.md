@@ -340,6 +340,15 @@ Mirrored-camera depth prepass culling fix: `src/prepass/mod.rs`
 main pass drew inverted faces with `depth_compare: Equal`, leaving opaque
 reflected meshes culled to `ClearColor`.
 
+The depth waits for the colour's program: `src/prepass/mod.rs`
+`queue_prepass_material_meshes` leaves an opaque or masked thing in the pending queue
+while the main pass's program for it in the same view is not built
+(`colour_is_pending`). `SetItemPipeline` skips each pass on its own, so the depth of a
+thing newly in view was drawn seconds before its colour and the clear colour stood in
+its place [observed 2026-12-31, a cold cache: 3 to 10 s, a warm one 14 ms]. It comes
+whole, as soon as its colour can be drawn. Deferred materials and views without a main
+pass are as before.
+
 Motion-vector prepass work ([design, #4934]): `src/prepass/mod.rs` updates
 previous mesh transforms only while an active 3D or shadow view uses
 `MotionVectorPrepass`. It backfills on activation and visits changed transforms

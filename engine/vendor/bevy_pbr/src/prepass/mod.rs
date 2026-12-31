@@ -1418,6 +1418,19 @@ pub(crate) fn specialize_prepass_material_meshes(
         .retain(|view, _| all_views.contains(view));
 }
 
+/// NVForever patch: whether the program that draws `entity`'s colour in this view is asked for and
+/// not built yet. `colour` is the main pass's cache of the view; a view or a thing without an entry
+/// there has no colour to wait for.
+fn colour_is_pending(
+    colour: Option<&crate::SpecializedMaterialViewPipelineCache>,
+    entity: &MainEntity,
+    built: impl Fn(CachedRenderPipelineId) -> bool,
+) -> bool {
+    colour
+        .and_then(|view| view.get(entity))
+        .is_some_and(|&program| !built(program))
+}
+
 pub fn queue_prepass_material_meshes(
     render_mesh_instances: Res<RenderMeshInstances>,
     render_materials: Res<ErasedRenderAssets<PreparedMaterial>>,
@@ -1433,8 +1446,14 @@ pub fn queue_prepass_material_meshes(
     mut pending_prepass_mesh_material_queues: ResMut<PendingPrepassMeshMaterialQueues>,
     dirty_specializations: Res<DirtySpecializations>,
     mut mesh_instances_queued_this_iteration_scratch_space: Local<MainEntityHashSet>,
+    // NVForever patch: `colour_is_pending`.
+    colour_pipelines: Option<Res<crate::SpecializedMaterialPipelineCache>>,
+    pipeline_cache: Res<PipelineCache>,
 ) {
     for (extracted_view, visible_entities) in &views {
+        let view_colour_pipelines = colour_pipelines
+            .as_ref()
+            .and_then(|views| views.get(&extracted_view.retained_view_entity));
         let (
             mut opaque_phase,
             mut alpha_mask_phase,
@@ -1539,6 +1558,24 @@ pub fn queue_prepass_material_meshes(
                 OpaqueRendererMethod::Deferred => true,
                 OpaqueRendererMethod::Auto => unreachable!(),
             };
+
+            // NVForever patch: the pass that draws the colour skips a thing whose program is not
+            // built yet. With its depth drawn all the same it was a hole filled with the clear
+            // colour, seconds long on a cold cache; now it comes whole a moment later.
+            if !deferred
+                && matches!(
+                    material.properties.render_phase_type,
+                    RenderPhaseType::Opaque | RenderPhaseType::AlphaMask
+                )
+                && colour_is_pending(view_colour_pipelines, visible_entity, |program| {
+                    pipeline_cache.get_render_pipeline(program).is_some()
+                })
+            {
+                view_pending_prepass_mesh_material_queues
+                    .current_frame
+                    .insert((*render_entity, *visible_entity));
+                continue;
+            }
 
             match material.properties.render_phase_type {
                 RenderPhaseType::Opaque => {
@@ -1745,6 +1782,19 @@ mod tests {
     use bevy_app::{App, TaskPoolPlugin, Update};
     use bevy_math::Vec3;
     use bevy_transform::components::Transform;
+
+    /// NVForever patch: a thing's depth waits for the program of its colour, and only for that.
+    #[test]
+    fn the_depth_waits_for_the_program_of_the_colour() {
+        let mut world = World::new();
+        let [seen, other] = [(); 2].map(|()| MainEntity::from(world.spawn_empty().id()));
+        let mut view = crate::SpecializedMaterialViewPipelineCache::default();
+        view.insert(seen, CachedRenderPipelineId::INVALID);
+        assert!(colour_is_pending(Some(&view), &seen, |_| false));
+        assert!(!colour_is_pending(Some(&view), &seen, |_| true), "built");
+        assert!(!colour_is_pending(Some(&view), &other, |_| false), "no colour in this view");
+        assert!(!colour_is_pending(None, &seen, |_| false), "a view with depth alone");
+    }
 
     #[test]
     fn previous_global_transform_skips_without_motion_vectors_and_backfills_on_enable() {
