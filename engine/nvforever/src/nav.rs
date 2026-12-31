@@ -96,7 +96,15 @@ impl NavState {
 
     /// Exclusive mutable access to the live `NavGraph` when no transient read-only
     /// `Phase2bNavSlot` handle is held (always `Some` outside `PlaySet::Scripts`).
+    /// Path searches beside the game ([`fnv_nav::beside`]) are stopped for it.
     pub fn graph_mut(&mut self) -> Option<&mut NavGraph> {
+        fnv_nav::beside::let_go(&self.graph);
+        std::sync::Arc::get_mut(&mut self.graph)
+    }
+
+    /// [`NavState::graph_mut`] for one who comes each frame and may as well come in the next one:
+    /// `None` too while a way is searched beside the game.
+    pub fn graph_mut_when_free(&mut self) -> Option<&mut NavGraph> {
         std::sync::Arc::get_mut(&mut self.graph)
     }
 

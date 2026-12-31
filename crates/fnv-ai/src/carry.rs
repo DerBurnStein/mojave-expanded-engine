@@ -27,6 +27,7 @@ use fnv_game::companion_wheel::{BACK_UP, BACK_UP_SECONDS};
 use fnv_game::game::Game;
 use fnv_game::package::{fallout, flags, PackageType};
 use fnv_game::use_weapon::Source;
+use fnv_nav::beside::{Answer, Ask, Ways};
 use fnv_nav::follow::heading_of;
 use fnv_nav::{NavGraph, PathError, PathParams, Place, Space, WalkEvent, Walker};
 use fnv_sim::FormId;
@@ -987,6 +988,9 @@ pub struct Agent {
     /// up by [`Ai::repace_walk`] and by [`Ai::set_speeds`] (new speeds on the way, the
     /// share kept); given up once anything else sets the walker's speed.
     pub(crate) walk_pace: Option<(f32, f32)>,
+    /// On its way ([`Activity::Travelling`]) with no path yet: the one it waits for. It counts
+    /// while the walker follows none and the package is the same.
+    pub(crate) awaited: Option<Awaited>,
     /// How many times ResetAI had its package taken up afresh ([`Ai::step_actor`];
     /// `Game::take_ai_reset`): the engine gets a seated actor up when this changes, even
     /// when the package gives it the same furniture again (issue #2119).
@@ -1065,10 +1069,19 @@ pub struct CodemodDirective {
     pub kind: CodemodDirectiveKind,
 }
 
+/// A way that is searched beside the game ([`Ai::ways`]), and the walk it is for ([`Ai::plan`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Awaited {
+    number: u64,
+    package: FormId,
+    to: Place,
+    patrol_point: Option<FormId>,
+}
+
 impl Agent {
     /// One that stands at its walker's place and has not taken up a package.
     fn new(walker: Walker, was_in_combat: bool) -> Self {
-        Agent { first_low: false, unstarted: true, walker, activity: Activity::None, package: None, goal: None, route_at: 0, route_back: false, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, short_of: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, no_way_to: None, follow_no_way: None, escort_no_way: None, reach_fails: None, was_in_combat, face_to: None, faced: None, following: None, rooted: false, fixed: false, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, restarts: 0, calm_at: None, held: false, seat: None, linger: None, follow_doors: FollowDoors::default() }
+        Agent { first_low: false, unstarted: true, walker, activity: Activity::None, package: None, goal: None, route_at: 0, route_back: false, trip_started: 0.0, trip_from: 0.0, waiting_at: None, using: None, held_seat: None, sandbox: None, short_of: None, wait_until: None, talk: None, pushed_at: None, chat: None, search: None, no_way_to: None, follow_no_way: None, escort_no_way: None, reach_fails: None, was_in_combat, face_to: None, faced: None, following: None, rooted: false, fixed: false, asked_door: None, weapon_order: None, errand: None, backing: None, walk_up: None, walk_pace: None, awaited: None, restarts: 0, calm_at: None, held: false, seat: None, linger: None, follow_doors: FollowDoors::default() }
     }
 }
 
@@ -1231,6 +1244,8 @@ pub struct Ai {
     stalled: BTreeMap<FormId, Stall>,
     /// Ways fighters looked for and did not find ([`crate::lost_way`], #10300).
     pub(crate) lost_ways: crate::lost_way::LostWays,
+    /// The ways of packages' walks, long ones searched beside the game where it is switched on.
+    pub ways: Ways,
 }
 
 /// A walk standing at speeds of 0 ([`Ai::stalled`]): which of its actor's speeds it goes at
@@ -1390,7 +1405,7 @@ fn usable_bearing(from: [f32; 3], to: [f32; 3]) -> bool {
 
 impl Ai {
     pub fn new(cfg: AiConfig) -> Ai {
-        Ai { cfg, agents: BTreeMap::new(), codemod_directives: BTreeMap::new(), codemod_approach: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), spared: None, process_stats: Default::default(), far: Default::default(), mid_low: Default::default(), coming: Default::default(), loaded: None, also_loaded: Vec::new(), speeds: BTreeMap::new(), sidesteppers: Default::default(), paces: BTreeMap::new(), nav_bodies: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, applied_minimal_use: None, presence_index: None, closing_doors: Vec::new(), closing_in_sight: Vec::new(), locked_doors: Vec::new(), placed_open: Vec::new(), trigger_doors: Vec::new(), unseen_greets: Default::default(), no_door: Default::default(), awaiting_trigger: Default::default(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), unseated: Default::default(), seat_waits: BTreeMap::new(), laid: Default::default(), closed_in: BTreeMap::new(), unseen_for: BTreeMap::new(), detoured: BTreeMap::new(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), starting: None, restored: BTreeMap::new(), stalled: BTreeMap::new(), lost_ways: Default::default() }
+        Ai { cfg, agents: BTreeMap::new(), codemod_directives: BTreeMap::new(), codemod_approach: BTreeMap::new(), events: Vec::new(), taken: BTreeMap::new(), markers: BTreeMap::new(), furniture: Default::default(), social: Default::default(), low: BTreeMap::new(), spared: None, process_stats: Default::default(), far: Default::default(), mid_low: Default::default(), coming: Default::default(), loaded: None, also_loaded: Vec::new(), speeds: BTreeMap::new(), sidesteppers: Default::default(), paces: BTreeMap::new(), nav_bodies: BTreeMap::new(), applied_switches: None, applied_locks: None, withheld_locks: Vec::new(), applied_obstacles: None, applied_presence: None, applied_minimal_use: None, presence_index: None, closing_doors: Vec::new(), closing_in_sight: Vec::new(), locked_doors: Vec::new(), placed_open: Vec::new(), trigger_doors: Vec::new(), unseen_greets: Default::default(), no_door: Default::default(), awaiting_trigger: Default::default(), talk_ended: BTreeMap::new(), restrained: Default::default(), woken: Default::default(), unseated: Default::default(), seat_waits: BTreeMap::new(), laid: Default::default(), closed_in: BTreeMap::new(), unseen_for: BTreeMap::new(), detoured: BTreeMap::new(), columns: BTreeMap::new(), script_moved: BTreeMap::new(), starting: None, restored: BTreeMap::new(), stalled: BTreeMap::new(), lost_ways: Default::default(), ways: Ways::default() }
     }
 
     /// Give the AI what the assets say about furniture and skeletons ([`crate::furniture`]),
@@ -2081,6 +2096,7 @@ impl Ai {
             markers: _,
             // Not by actor.
             cfg: _,
+            ways: _,
             events: _,
             process_stats: _,
             loaded: _,
@@ -2554,6 +2570,14 @@ impl Ai {
     /// Returns how many actors walked. [engineering choice: nothing read says what the
     /// original's actors do while the player waits.]
     pub fn pass_time(&mut self, game: &mut Game, nav: &NavGraph, seconds: f32, step: f32) -> usize {
+        // The hours go by in this one call: no time to wait for a way.
+        self.ways.hold(true);
+        let walked = self.pass_time_held(game, nav, seconds, step);
+        self.ways.hold(false);
+        walked
+    }
+
+    fn pass_time_held(&mut self, game: &mut Game, nav: &NavGraph, seconds: f32, step: f32) -> usize {
         let step = step.max(1e-3);
         game.pass_awareness_time(f64::from(seconds));
         // The actors processed out of the loaded cells run their scripts once in the
@@ -4889,6 +4913,10 @@ impl Ai {
     }
 
     /// Plan a walk to `to`; without a way there the package is set aside.
+    ///
+    /// With [`Ai::ways`] on, a way that is not found at once is searched beside the game: the
+    /// actor is on its way without a way yet ([`Agent::awaited`]) and stands until [`Ai::walk`]
+    /// comes here again and the answer is there.
     pub(crate) fn plan(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, package: FormId, to: Place, patrol_point: Option<FormId>) {
         // Pretend In Combat: it goes as in a fight, running [our choice; documented: the
         // actor "move[s] from cover point to cover point", Combat Package Flags, which
@@ -4903,8 +4931,19 @@ impl Ai {
         (a.walker.speed, a.walk_pace) = (speed, own);
         let from = Place { space: a.walker.space, pos: a.walker.feet };
         a.short_of = None;
-        let way = |a: &mut Agent, to: Place| a.walker.go_to(nav, to, &params).map(|path| (path.legs.iter().filter_map(|l| l.door.map(|d| FormId(d.door))).collect::<Vec<_>>(), path.length, fnv_nav::detour::is_detour(path, from, to)));
-        let mut planned = way(a, to).map(|(doors, length, round)| (doors, length, to, round));
+        let awaited = a.awaited.take().filter(|w| (w.package, w.to) == (package, to));
+        let answer = awaited.and_then(|w| self.ways.answer(nav, w.number, from)).unwrap_or_else(|| self.ways.find(nav, Ask { from, to, params: params.clone() }));
+        let found = match answer {
+            Answer::Found(found) => found,
+            Answer::Wait(number) => {
+                (a.walker.follower, a.activity) = (None, Activity::Travelling);
+                a.awaited = Some(Awaited { number, package, to, patrol_point });
+                return;
+            }
+        };
+        let told = |path: &fnv_nav::Path, to: Place| (path.legs.iter().filter_map(|l| l.door.map(|d| FormId(d.door))).collect::<Vec<_>>(), path.length, fnv_nav::detour::is_detour(path, from, to));
+        let way = |a: &mut Agent, to: Place| a.walker.go_to(nav, to, &params).map(|path| told(path, to));
+        let mut planned = found.map(|path| told(a.walker.go_by(path, to, &params), to)).map(|(doors, length, round)| (doors, length, to, round));
         // [design, #7226] A place inside the bounds of a door that opens in place and is
         // closed to it (locked, refused) is no end for a path: the bounds take in the
         // space the leaf swings through, and a marker in front of the closed leaf lies
@@ -4969,8 +5008,11 @@ impl Ai {
                 // A long way round: what closes the direct one is looked for once per
                 // place, so one more search for a walk of minutes (#9535).
                 if round && self.detoured.insert(actor, end) != Some(end) {
-                    let direct = nav.direct_way(from, end, &params);
-                    self.log(game, actor, AiEvent::Detour { package, straight: goal::dist(from.pos, end.pos), length, direct });
+                    // Only for the log: where ways are searched beside the game, no long search here.
+                    let direct = if self.ways.is_on() { fnv_nav::beside::within(fnv_nav::beside::ON_THE_SPOT, || nav.direct_way(from, end, &params)) } else { Some(nav.direct_way(from, end, &params)) };
+                    if let Some(direct) = direct {
+                        self.log(game, actor, AiEvent::Detour { package, straight: goal::dist(from.pos, end.pos), length, direct });
+                    }
                 }
             }
             Err(e) => {
@@ -5408,6 +5450,22 @@ impl Ai {
     }
 
     fn walk(&mut self, game: &mut Game, nav: &NavGraph, actor: FormId, dt: f32, mover: &mut dyn Mover) {
+        if let Some(w) = self.agents[&actor].awaited {
+            let a = self.agents.get_mut(&actor).expect("listed");
+            if a.walker.follower.is_none() && a.package == Some(w.package) {
+                (a.walker.moving, a.walker.turning) = (false, false);
+                if self.ways.still_waits(w.number, Place { space: a.walker.space, pos: a.walker.feet }) {
+                    return;
+                }
+                self.plan(game, nav, actor, w.package, w.to, w.patrol_point);
+                // Found: it sets out in this same step, as one whose way was found on the spot.
+                if self.agents[&actor].walker.follower.is_none() {
+                    return;
+                }
+            } else {
+                a.awaited = None;
+            }
+        }
         // Within this step's reach of the next door, and a margin [design].
         let reach = self.agents[&actor].walker.moving_speed() * dt + DOOR_ASK_MARGIN;
         if !self.ask_door(game, actor, reach) {
@@ -6447,6 +6505,7 @@ mod tests {
             let mut ai = Ai::new(AiConfig::default());
             let walker = Walker::new(Space::Interior(0x1), [0.0; 3], 0.0, 100.0);
             ai.agents.insert(ACTOR, Agent {
+                awaited: None,
                 first_low: false, unstarted: false,
                 walker,
                 activity: Activity::None,
@@ -6517,6 +6576,7 @@ mod tests {
             let mut ai = Ai::new(AiConfig::default());
             let walker = Walker::new(Space::Interior(0x1), [0.0; 3], 0.0, 100.0);
             ai.agents.insert(ACTOR, Agent {
+                awaited: None,
                 first_low: false, unstarted: false,
                 walker,
                 activity: Activity::None,
@@ -6578,6 +6638,7 @@ mod tests {
         let seed = |ai: &mut Ai, game: &mut Game, rooted: bool| {
             let walker = Walker::new(Space::Interior(0x1), [0.0; 3], 0.0, 100.0);
             ai.agents.insert(ACTOR, Agent {
+                awaited: None,
                 first_low: false, unstarted: false,
                 walker,
                 activity: Activity::None,

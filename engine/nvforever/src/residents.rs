@@ -2511,6 +2511,11 @@ impl Residents {
             staged_arrival: StagedArrival::default(),
             guest_arrivals: Vec::new(),
         };
+        // Long path searches beside the game, off (`fnv_nav::beside`).
+        if std::env::var("NVF_WAYS_BESIDE").is_ok_and(|v| v.trim() == "1") {
+            info!("ai: long ways of packages are searched beside the game (NVF_WAYS_BESIDE=1)");
+            core.ai.ways.switch_on(fnv_nav::beside::ON_THE_SPOT);
+        }
         // A setting for crowds, off (`fnv_ai::spared`).
         core.ai.spared = fnv_ai::spared::Sparing::asked(std::env::var(fnv_ai::spared::SETTING).ok().as_deref());
         for name in names.iter().flat_map(|n| n.split(',')).map(str::trim).filter(|n| !n.is_empty()) {
@@ -4036,7 +4041,7 @@ impl Core {
     /// (`fnv_ai::Ai::apply_navmesh_switches`, `apply_door_locks`, `apply_obstacles`).
     fn switch_navmeshes(&mut self, game: &mut Game, nav: &mut NavState) {
         use crate::profile::{ai_count, AiCount};
-        let Some(graph) = nav.graph_mut() else {
+        let Some(graph) = nav.graph_mut_when_free() else {
             return;
         };
         ai_count(AiCount::NavPolls, 1);
@@ -4382,6 +4387,8 @@ impl Core {
     #[allow(clippy::too_many_arguments)]
     fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, streamer: &Streamer, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32, picture: (&Time<Virtual>, nvf_play::pause::MenuPause, nvf_play::dialogue_look::LookSettings)) {
         crate::profile::ai_count(crate::profile::AiCount::Think, 1);
+        // After this frame's changes of the graph: the ways found since, and the next ones to look for.
+        self.ai.ways.run(&nav.graph);
         // Who a walker pushed since the last frame, and (below) who may be pushed in
         // the next: nobody while the game is held.
         let pushed = blocks.as_deref_mut().map(|b| {

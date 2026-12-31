@@ -22,6 +22,9 @@ use std::sync::Arc;
 #[path = "carry/nav_presence.rs"]
 mod nav_presence;
 
+#[path = "carry/ways_beside.rs"]
+mod ways_beside;
+
 #[path = "carry/wait_sandbox.rs"]
 mod wait_sandbox;
 

@@ -1229,7 +1229,7 @@ impl NavGraph {
                 break;
             }
             expanded += 1;
-            if expanded > p.max_expanded {
+            if expanded > p.max_expanded || crate::beside::halted() {
                 return Err(PathError::TooFar { expanded });
             }
             if !pre_checked && expanded >= REVERSE_PRE_AFTER {

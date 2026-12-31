@@ -9,6 +9,7 @@ use std::collections::HashSet;
 
 const W: Space = Space::World(0x3C);
 
+mod beside;
 mod budget;
 mod detour;
 mod dear;

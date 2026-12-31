@@ -85,6 +85,20 @@ pub(crate) fn place_of(tris: &[u32], i: usize, n: u32) -> Option<usize> {
     near.filter(|&j| tris.get(j) == Some(&n)).or_else(|| tris.binary_search(&n).ok())
 }
 
+/// What is known, to look something up or to work something out. A question that works nothing out
+/// does not wait for another thread that does ([`crate::beside`]): `None`, as if nothing was known.
+fn asked<T>(known: &Mutex<T>, work_out: bool) -> Option<std::sync::MutexGuard<'_, T>> {
+    use std::sync::TryLockError;
+    if work_out {
+        return Some(known.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+    match known.try_lock() {
+        Ok(k) => Some(k),
+        Err(TryLockError::Poisoned(k)) => Some(k.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 impl NavGraph {
     /// Whether the ground around `goal` is provably apart from that around `start`, both in
     /// `space`, for an actor of `p`'s kind. `false` when a way may exist. Doors that open in
@@ -103,7 +117,7 @@ impl NavGraph {
         }
         let key = (space, Kind::of(p));
         let ground = {
-            let mut known = self.grounds.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(mut known) = asked(&self.grounds, work_out) else { return false };
             match known.get(&key) {
                 Some(g) => g.clone(),
                 None if !work_out => return false,
@@ -123,7 +137,7 @@ impl NavGraph {
     /// [`NavGraph::grounds_apart`] by patches; `None` when they cannot tell for `p`.
     pub(crate) fn apart_by_patches(&self, start: u32, goal: u32, p: &PathParams, work_out: bool) -> Option<bool> {
         let limits = Limits::from(p);
-        let mut known = self.by_patches.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut known) = asked(&self.by_patches, work_out) else { return Some(false) };
         let known = &mut *known;
         if !known.patches.as_ref().is_some_and(|k| k.tell(&limits)) {
             // Steep ground is set apart at one slope; another one is told the other way.

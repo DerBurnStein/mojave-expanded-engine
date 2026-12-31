@@ -19,6 +19,7 @@
 //! Format facts and confidence tags: `docs/spec-notes/navmesh.md`; design:
 //! `docs/design/navmesh.md`. Units and axes are the game's (game units, Z up).
 
+pub mod beside;
 pub mod detour;
 pub mod doors;
 pub mod follow;
