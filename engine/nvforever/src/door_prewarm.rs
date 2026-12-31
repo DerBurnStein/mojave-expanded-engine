@@ -119,12 +119,12 @@ impl Plugin for DoorPrewarmPlugin {
 }
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
-struct Shape {
-    mesh: AssetId<Mesh>,
-    material: AssetId<NifMaterial>,
-    skinned: bool,
-    dither: bool,
-    shadow: bool,
+pub(crate) struct Shape {
+    pub(crate) mesh: AssetId<Mesh>,
+    pub(crate) material: AssetId<NifMaterial>,
+    pub(crate) skinned: bool,
+    pub(crate) dither: bool,
+    pub(crate) shadow: bool,
 }
 
 #[derive(Resource, Default)]
@@ -270,16 +270,35 @@ fn has_work(batch: Res<Batch>) -> bool {
     !batch.pending.is_empty()
 }
 
-struct Job {
-    key: ErasedMaterialPipelineKey,
-    layout: MeshVertexBufferLayoutRef,
-    properties: Arc<MaterialProperties>,
-    depth: bool,
+pub(crate) struct Job {
+    pub(crate) key: ErasedMaterialPipelineKey,
+    pub(crate) layout: MeshVertexBufferLayoutRef,
+    pub(crate) properties: Arc<MaterialProperties>,
+    pub(crate) depth: bool,
+}
+
+impl Job {
+    /// Whether the material has a specializer for this pass at all.
+    fn can(&self) -> bool {
+        if self.depth { self.properties.prepass_specialize.is_some() } else { self.properties.base_specialize.is_some() }
+    }
+
+    /// Ask the material's own specializer for the pipeline; the reason where there is none.
+    pub(crate) fn ask(self, world: &mut World) -> Result<CachedRenderPipelineId, String> {
+        let Job { key, layout, properties, depth } = self;
+        if depth {
+            let f = properties.prepass_specialize.ok_or("no depth pass")?;
+            f(world, &key, &layout, &properties).map_err(|e| e.to_string())
+        } else {
+            let f = properties.base_specialize.ok_or("no main pass")?;
+            f(world, key, &layout, &properties).map_err(|e| e.to_string())
+        }
+    }
 }
 
 /// The view keys a room is drawn with, from the player's now: as it is, and with the bounce
 /// light where the room gets it a few frames after the crossing.
-fn room_views(view: Key, bounce: bool) -> impl Iterator<Item = Key> {
+pub(crate) fn room_views(view: Key, bounce: bool) -> impl Iterator<Item = Key> {
     let lit = view | Key::NVF_RTGI_VOLUME;
     std::iter::once(view).chain((bounce && lit != view).then_some(lit))
 }
@@ -287,14 +306,18 @@ fn room_views(view: Key, bounce: bool) -> impl Iterator<Item = Key> {
 /// Match bevy_pbr's forward, prepass and sun-shadow specialization for NIFs.
 /// No lightmaps or morph targets are used by these meshes.
 fn keys(shape: Shape, mesh: Key, material: &MaterialProperties, view: Key, prepass: Option<Key>, sun: bool) -> [Option<Key>; 3] {
-    let alpha = material.alpha_mode;
+    // physical_aerial::update_physical_aerial disables the outdoor perspective LUT in interiors.
+    // Keeping this bit would prepare a different bind group layout for every color draw.
+    keys_as(shape, mesh, material, material.alpha_mode, view - Key::NVF_AERIAL_LUT, prepass, sun)
+}
+
+/// [`keys`] in exactly this view, with the material's holes and blending as `alpha` has them.
+pub(crate) fn keys_as(shape: Shape, mesh: Key, material: &MaterialProperties, alpha: AlphaMode, view: Key, prepass: Option<Key>, sun: bool) -> [Option<Key>; 3] {
     let mode = alpha_mode_pipeline_key(alpha, &Msaa::from_samples(view.msaa_samples()));
     let mut shared = mesh | mode;
     shared.set(Key::VISIBILITY_RANGE_DITHER, shape.dither);
     shared.set(Key::HAS_PREVIOUS_SKIN, shape.skinned && view.contains(Key::MOTION_VECTOR_PREPASS));
-    // physical_aerial::update_physical_aerial disables the outdoor perspective LUT in interiors.
-    // Keeping this bit would prepare a different bind group layout for every color draw.
-    let mut main = (view - Key::NVF_AERIAL_LUT) | shared | material.mesh_pipeline_key_bits.downcast::<Key>();
+    let mut main = view | shared | material.mesh_pipeline_key_bits.downcast::<Key>();
     if !nvf_drawn_in_main_opaque_pass(nvf_main_pass_phase(
         alpha,
         material.render_phase_type,
@@ -355,15 +378,9 @@ fn submit(world: &mut World) {
         });
         batch.finish_attempt();
         let mut count = [0usize; 2];
-        for Job { key, layout, properties, depth } in jobs {
-            let result = if depth {
-                let Some(f) = properties.prepass_specialize else { continue };
-                f(world, &key, &layout, &properties)
-            } else {
-                let Some(f) = properties.base_specialize else { continue };
-                f(world, key, &layout, &properties)
-            };
-            match result {
+        for job in jobs.into_iter().filter(Job::can) {
+            let depth = job.depth;
+            match job.ask(world) {
                 Ok(id) => {
                     batch.ids.insert(id);
                     count[depth as usize] += 1;

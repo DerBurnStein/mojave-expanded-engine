@@ -245,6 +245,7 @@ mod backend_note;
 mod pipeline_disk_cache;
 mod pipeline_prewarm;
 mod door_prewarm;
+mod people_prewarm;
 mod lockpick_view;
 mod roulette_view;
 mod blackjack_view;
@@ -2483,6 +2484,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .configure_sets(Update, nvf_play::PlaySet::Physics.before(world::stream));
         if door_prewarm {
             app.add_plugins(door_prewarm::DoorPrewarmPlugin);
+            app.add_plugins(people_prewarm::PeoplePrewarmPlugin);
         }
         // Animation groups scripts play on objects (object_anims.rs).
         app.add_plugins(object_anims::ObjectAnimsPlugin);
