@@ -198,7 +198,7 @@ fn skin_lobe(u: Vec3, sigma: Vec3) -> Vec3 {
     let s = sigma.max(Vec3::splat(1e-4));
     let z = (u / s).clamp(Vec3::splat(-20.0), Vec3::splat(20.0));
     let phi_cdf = map(|k| 1.0 / (1.0 + (-1.702 * z[k]).exp()));
-    let phi_pdf = map(|k| 0.398_942_28 * (-0.5 * z[k] * z[k]).exp());
+    let phi_pdf = map(|k| 0.398_942_3 * (-0.5 * z[k] * z[k]).exp());
     ((u * phi_cdf + s * phi_pdf) * map(|k| (-0.5 * s[k] * s[k]).exp())).max(Vec3::ZERO)
 }
 

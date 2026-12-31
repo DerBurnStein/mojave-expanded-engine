@@ -192,7 +192,7 @@ fn pores(k: &Constants, uv: Vec2, pixel: f32) -> (Vec2, f32) {
             let d = p - centre;
             let r = (d.x * d.x + d.y * d.y) / reach;
             if r < 1.0 {
-                slope = slope + d * (size * (1.0 - r) * 4.0 / reach * k.pore_cells);
+                slope += d * (size * (1.0 - r) * 4.0 / reach * k.pore_cells);
                 deep += size * (1.0 - r) * (1.0 - r);
             }
         }
@@ -239,14 +239,14 @@ fn relief(k: &Constants, uv: Vec2, pixel: f32, kind: f32) -> Relief {
     let bend = 0.006 * cloud;
     let depth = patchy * (1.0 + 0.4 * nose - 0.6 * lips + 0.4 * old);
     let mut slope = lines(at, bend, 430.0, drawn) * (k.small * depth);
-    slope = slope + lines(at, bend, 200.0, drawn) * (k.large * depth);
-    slope = slope + lines(at, bend, 125.0, drawn) * (k.old * depth * old);
-    slope = slope + creases(at, vec2(9.0, 120.0), drawn) * (k.brow * brow * (0.5 + 0.9 * old));
-    slope = slope + creases(at, vec2(45.0, 150.0), drawn) * (k.eye * eye * (0.3 + old));
-    slope = slope + creases(at, vec2(230.0, 40.0), drawn) * (k.lips * lips * (0.8 + 0.5 * old));
+    slope += lines(at, bend, 200.0, drawn) * (k.large * depth);
+    slope += lines(at, bend, 125.0, drawn) * (k.old * depth * old);
+    slope += creases(at, vec2(9.0, 120.0), drawn) * (k.brow * brow * (0.5 + 0.9 * old));
+    slope += creases(at, vec2(45.0, 150.0), drawn) * (k.eye * eye * (0.3 + old));
+    slope += creases(at, vec2(230.0, 40.0), drawn) * (k.lips * lips * (0.8 + 0.5 * old));
     let share = (0.15 + 0.85 * nose.max((0.8 * cheek).max(0.4 * brow))) * (1.0 - lips);
     let (pits, deep) = pores(k, at, drawn);
-    slope = slope + pits * (share * k.pore);
+    slope += pits * (share * k.pore);
     let far = show(k.shine_cells, drawn);
     let middle = far * wave(at * k.shine_cells + vec2(3.0, 0.0)).0;
     let small = show(120.0, drawn) * wave(at * 120.0 + vec2(0.0, 5.0)).0;
