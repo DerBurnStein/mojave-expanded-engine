@@ -41,7 +41,7 @@ fn the_mirror_is_of_this_text() {
     let code = &source[source.find("fn skin_relief_hash").expect("the first function")..];
     let mut sum = 0xcbf2_9ce4_8422_2325u64;
     for line in code.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")) {
-        for b in line.bytes().chain([b'\n']) {
+        for b in line.bytes().chain(*b"\n") {
             sum = (sum ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
         }
     }

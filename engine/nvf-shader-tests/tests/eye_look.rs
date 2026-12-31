@@ -68,7 +68,7 @@ fn the_mirror_is_of_this_text() {
     let code = &source[source.find("fn eye_look_iris").expect("the first mirrored function")..];
     let mut sum = 0xcbf2_9ce4_8422_2325u64;
     for line in code.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")) {
-        for b in line.bytes().chain([b'\n']) {
+        for b in line.bytes().chain(*b"\n") {
             sum = (sum ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
         }
     }
@@ -129,7 +129,7 @@ fn fibres(at: [f32; 2], fine: f32) -> f32 {
     if depth <= 0.0 {
         return 1.0;
     }
-    let straight = at[1].atan2(at[0]) / 6.283_185_3 + 0.5;
+    let straight = at[1].atan2(at[0]) / std::f32::consts::TAU + 0.5;
     let turn = straight + 0.012 * (noise(straight, r * 4.0, 24, 40) - 0.5);
     let strands = 0.6 * noise(turn, r * 2.5, 72, 0) + 0.4 * noise(turn, r * 4.0, 168, 20);
     1.0 + depth * (2.0 * smoothstep(0.2, 0.8, strands) - 1.0)

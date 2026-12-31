@@ -45,7 +45,7 @@ fn the_shade_light_is_read_as_far_as_any_skins_shadow() {
 fn lobe(u: f32, s: f32) -> f32 {
     let s = s.max(1e-4);
     let z = (u / s).clamp(-20.0, 20.0);
-    ((u / (1.0 + (-1.702 * z).exp()) + s * 0.398_942_28 * (-0.5 * z * z).exp()) * (-0.5 * s * s).exp()).max(0.0)
+    ((u / (1.0 + (-1.702 * z).exp()) + s * 0.398_942_3 * (-0.5 * z * z).exp()) * (-0.5 * s * s).exp()).max(0.0)
 }
 
 /// sss.wesl's `nvf_preintegrated_skin`, red and green.

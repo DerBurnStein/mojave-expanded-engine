@@ -45,7 +45,7 @@ fn the_mirror_is_of_this_text() {
     let code = &source[source.find("fn face_tint_share").expect("the first mirrored function")..];
     let mut sum = 0xcbf2_9ce4_8422_2325u64;
     for line in code.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")) {
-        for b in line.bytes().chain([b'\n']) {
+        for b in line.bytes().chain(*b"\n") {
             sum = (sum ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
         }
     }
@@ -152,7 +152,7 @@ fn dark_steps_stay_deep_and_never_go_under_the_hair() {
             assert!(black < 0.9 * even, "{mean} {picture} {step}: {black} against {even}, deeper than an even share");
         }
     }
-    assert!(100.0 + MEANS[0] - 120.0 < 0.0, "the plain sum's brow is held at black");
+    const { assert!(100.0 + MEANS[0] - 120.0 < 0.0, "the plain sum's brow is held at black") };
 }
 
 /// The darkest tints, down to those that are under black: what is lighter in the picture or the
