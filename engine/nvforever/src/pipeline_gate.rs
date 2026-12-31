@@ -443,6 +443,22 @@ fn anti_tiling_variant(descriptor: &PipelineDescriptor) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The vendored bevy_pbr's depth prepass: a thing's depth waits for the program that draws its
+    /// colour, and only for that.
+    #[test]
+    fn the_depth_waits_for_the_program_of_the_colour() {
+        use bevy::pbr::{colour_is_pending, SpecializedMaterialViewPipelineCache};
+        use bevy::render::{render_resource::CachedRenderPipelineId, sync_world::MainEntity};
+        let mut world = World::new();
+        let [seen, other] = [(); 2].map(|()| MainEntity::from(world.spawn_empty().id()));
+        let mut view = SpecializedMaterialViewPipelineCache::default();
+        view.insert(seen, CachedRenderPipelineId::INVALID);
+        assert!(colour_is_pending(Some(&view), &seen, |_| false));
+        assert!(!colour_is_pending(Some(&view), &seen, |_| true), "built");
+        assert!(!colour_is_pending(Some(&view), &other, |_| false), "no colour in this view");
+        assert!(!colour_is_pending(None, &seen, |_| false), "a view with depth alone");
+    }
+
     #[test]
     fn pause_bridge_requires_fresh_quiet_samples_and_includes_shadows() {
         use nvf_play::graphics_resume::GraphicsResume;

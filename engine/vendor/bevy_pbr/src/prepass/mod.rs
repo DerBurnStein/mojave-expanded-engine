@@ -1420,8 +1420,8 @@ pub(crate) fn specialize_prepass_material_meshes(
 
 /// NVForever patch: whether the program that draws `entity`'s colour in this view is asked for and
 /// not built yet. `colour` is the main pass's cache of the view; a view or a thing without an entry
-/// there has no colour to wait for.
-fn colour_is_pending(
+/// there has no colour to wait for. (Tested in nvforever pipeline_gate.rs.)
+pub fn colour_is_pending(
     colour: Option<&crate::SpecializedMaterialViewPipelineCache>,
     entity: &MainEntity,
     built: impl Fn(CachedRenderPipelineId) -> bool,
@@ -1782,19 +1782,6 @@ mod tests {
     use bevy_app::{App, TaskPoolPlugin, Update};
     use bevy_math::Vec3;
     use bevy_transform::components::Transform;
-
-    /// NVForever patch: a thing's depth waits for the program of its colour, and only for that.
-    #[test]
-    fn the_depth_waits_for_the_program_of_the_colour() {
-        let mut world = World::new();
-        let [seen, other] = [(); 2].map(|()| MainEntity::from(world.spawn_empty().id()));
-        let mut view = crate::SpecializedMaterialViewPipelineCache::default();
-        view.insert(seen, CachedRenderPipelineId::INVALID);
-        assert!(colour_is_pending(Some(&view), &seen, |_| false));
-        assert!(!colour_is_pending(Some(&view), &seen, |_| true), "built");
-        assert!(!colour_is_pending(Some(&view), &other, |_| false), "no colour in this view");
-        assert!(!colour_is_pending(None, &seen, |_| false), "a view with depth alone");
-    }
 
     #[test]
     fn previous_global_transform_skips_without_motion_vectors_and_backfills_on_enable() {
