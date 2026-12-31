@@ -32,6 +32,8 @@ pub struct MapView {
     pub size: Vec2,
     /// The World Map's point (texture coordinates) wanted at the window's middle.
     pub centre: [f32; 2],
+    /// The World Map's magnification, which says how its picture is held ([`model::pan`]).
+    pub mag: f32,
     /// The Local Map's projection, on the Local Map.
     pub local: Option<LocalProjection>,
 }
@@ -87,7 +89,7 @@ impl MapView {
 
     /// A window with no picture (before a map is read).
     pub fn bare(window: Rect) -> MapView {
-        MapView { window, left: Vec2::ZERO, size: Vec2::ZERO, centre: [0.5, 0.5], local: None }
+        MapView { window, left: Vec2::ZERO, size: Vec2::ZERO, centre: [0.5, 0.5], mag: 1.0, local: None }
     }
 
     /// The same view seen through another window: the picture's size kept, its place worked out
@@ -102,13 +104,13 @@ impl MapView {
         if self.size == Vec2::ZERO {
             return MapView { window, ..*self };
         }
-        MapView { window, left: Vec2::new(model::pan(self.centre[0], self.size.x, mid.x), model::pan(self.centre[1], self.size.y, mid.y)), ..*self }
+        MapView { window, left: Vec2::new(model::pan(self.centre[0], self.size.x, mid.x, self.mag), model::pan(self.centre[1], self.size.y, mid.y, self.mag)), ..*self }
     }
 
     /// The Local Map's view ([`LocalProjection`]): its picture the frame `origin`, `extent`
     /// placed by the projection.
     pub fn local(window: Rect, p: LocalProjection) -> MapView {
-        let mut v = MapView { window, left: Vec2::ZERO, size: Vec2::ZERO, centre: [0.5, 0.5], local: Some(p) };
+        let mut v = MapView { window, left: Vec2::ZERO, size: Vec2::ZERO, centre: [0.5, 0.5], mag: 1.0, local: Some(p) };
         v.left = v.place(p.origin[0], p.origin[1]);
         v.size = p.extent * p.mag / p.scale;
         v
@@ -150,7 +152,7 @@ impl MapView {
     pub fn world(window: Rect, centre: [f32; 2], usable: Vec2, mag: f32) -> MapView {
         let size = usable * mag;
         let mid = window.size() / 2.0;
-        MapView { window, left: Vec2::new(model::pan(centre[0], size.x, mid.x), model::pan(centre[1], size.y, mid.y)), size, centre, local: None }
+        MapView { window, left: Vec2::new(model::pan(centre[0], size.x, mid.x, mag), model::pan(centre[1], size.y, mid.y, mag)), size, centre, mag, local: None }
     }
 
     /// The window's size.

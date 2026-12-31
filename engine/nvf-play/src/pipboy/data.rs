@@ -2264,8 +2264,8 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
                 // growth [design: docs/design/tweaks.md].
                 let at_pointer = game.script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.map_zoom_at_pointer);
                 if let Some(p) = in_window(map_window(st, tab), pointer).filter(|_| at_pointer) {
-                    // From the point that lay in the middle, which a small picture's need not be.
-                    if let (WORLD, Some(m)) = (tab, map_of(st, game)) {
+                    // Zoomed out, from the point that lay in the middle, which need not be the one wanted there.
+                    if let (WORLD, true, Some(m)) = (tab, before < ZOOM.0, map_of(st, game)) {
                         let v = MapView::world(map_window(st, tab), st.centre[tab].unwrap_or([0.5, 0.5]), Vec2::from(m.usable), before);
                         st.centre[tab] = st.centre[tab].map(|_| v.to_uv(v.mid()));
                     }
@@ -2402,8 +2402,8 @@ fn take_input(st: &mut DataState, tab: usize, l: &Lists, game: &mut Game, input:
         let mid = map_window(st, tab).size() / 2.0;
         if let Some(c) = st.centre[tab].as_mut() {
             if tab == WORLD {
-                c[0] = model::moved(c[0], c[0] - drag.x / size.x, size.x, mid.x);
-                c[1] = model::moved(c[1], c[1] - drag.y / size.y, size.y, mid.y);
+                c[0] = model::moved(c[0], c[0] - drag.x / size.x, size.x, mid.x, mag);
+                c[1] = model::moved(c[1], c[1] - drag.y / size.y, size.y, mid.y, mag);
             } else {
                 let scale = local_scale(game.location.as_ref().is_some_and(|l| l.interior.is_some()));
                 c[0] -= drag.x * scale / mag;
@@ -3362,8 +3362,8 @@ fn scroll_map(st: &mut DataState, tab: usize, game: &Game, d: Vec2) {
     };
     let Some(c) = st.centre[tab].as_mut() else { return };
     if tab == WORLD {
-        c[0] = model::moved(c[0], c[0] + d.x / world_size.x, world_size.x, mid.x);
-        c[1] = model::moved(c[1], c[1] + d.y / world_size.y, world_size.y, mid.y);
+        c[0] = model::moved(c[0], c[0] + d.x / world_size.x, world_size.x, mid.x, mag);
+        c[1] = model::moved(c[1], c[1] + d.y / world_size.y, world_size.y, mid.y, mag);
     } else {
         c[0] += d.x * scale / mag;
         c[1] -= d.y * scale / mag;
