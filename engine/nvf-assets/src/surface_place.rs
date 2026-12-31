@@ -584,7 +584,8 @@ pub(crate) mod tests {
 
     /// The camera's place less whole pictures is exact in 32 bits for every size, out to the
     /// far corner of a map ten times as large, and for the fine layer's five pictures of a
-    /// whole number of units.
+    /// whole number of units. Only within the one picture before the origin a small negative
+    /// place loses its last bits, at most a 2^24th of the picture (of a texel of 2048 an 8192nd).
     #[test]
     fn a_place_less_whole_pictures_is_exact() {
         for size in SIZES.into_iter().chain([5 * 47, 5 * 53, 768, 65536]) {
@@ -593,7 +594,11 @@ pub(crate) mod tests {
                 for at in [at, -at] {
                     let rest = f64::from(place_rest(Vec3::splat(at), size as f32).x);
                     let off = (rest - f64::from(at)) / f64::from(size);
-                    assert_eq!(off, off.round(), "{at} by {size}: {rest}");
+                    if at < 0.0 && at > -(size as f32) {
+                        assert!((off - 1.0).abs() <= f64::from(f32::EPSILON) / 2.0, "{at} by {size}: {rest}");
+                    } else {
+                        assert_eq!(off, off.round(), "{at} by {size}: {rest}");
+                    }
                     assert!(rest.abs() <= 2.0 * f64::from(size), "{at} by {size}: {rest}");
                 }
                 at = (at * 1.0137).next_up();
