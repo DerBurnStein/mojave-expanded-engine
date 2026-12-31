@@ -6877,7 +6877,9 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   - a *body* (marble, fruit, meat, bare hide, a cactus) takes skin's wrap with each colour's
     own diffusion length over the radius of its parts, brought to the light that falls on a
     ball, so it spreads light and adds none; light comes through thin parts by the depth in the
-    sun's shadow map.
+    sun's shadow map. Creatures whose skin has the ordinary shader are bodies too: geckos,
+    rats, brahmin, centaurs and lakelurks as bare hide, feral ghouls with the lengths of
+    people's skin, super mutants and deathclaws as thick hide. Fur, scales and shells are not.
 
   The sun, the lamps, the sky's light and the volume's bounce each give their part. What comes
   through and what the front sends back are together never more than what falls in, and full
@@ -6927,7 +6929,7 @@ Community Shaders code was read or used (the clean-room rule of #1503).
 | `NVF_HAIR_R_SHARE` | 0.3 | [design] the glint's mean a quarter of the diffuse for dark brown hair; at 1 the owner's frames of 2026-11-24 read wet and grey |
 | Kajiya-Kay share, half-Lambert | a third; `0.5 · (N·L + 1)` | [design] |
 | `HAIR_ROUGHNESS` (nif_spawn.rs) | 0.35-0.5 | [documented: lobe widths of 5-10° measured for real fibres, Marschner et al. 2003 Table 1] widened to 7-14° for the meshes' few strands [design] |
-| soft bodies' lengths (`soft_materials.txt`) | mm for red, green and blue: marble 8.51, 5.57, 3.95; fruit 6.96, 6.40, 1.90; root 14.27, 7.23, 2.04; meat 11.61, 3.88, 1.75; hide 4.82, 1.69, 1.09 | [documented: Jensen, Marschner, Levoy and Hanrahan 2001, table 1: marble, apple, potato, chicken, skin 2] as 1 / sqrt(3 a (a + s')) [checked: tests]; wax and egg by its whole milk, cactus, the radii [design] |
+| soft bodies' lengths (`soft_materials.txt`) | mm for red, green and blue: marble 8.51, 5.57, 3.95; fruit 6.96, 6.40, 1.90; root 14.27, 7.23, 2.04; meat 11.61, 3.88, 1.75; hide 4.82, 1.69, 1.09; ghoul 3.67, 1.37, 0.68; thick hide 3.20, 1.90, 1.00 | [documented: Jensen, Marschner, Levoy and Hanrahan 2001, table 1: marble, apple, potato, chicken, skin 2, skin 1] as 1 / sqrt(3 a (a + s')) [checked: tests]; wax and egg by its whole milk, thick hide, cactus, the radii [design] |
 | soft sheets' shares (`soft_materials.txt`) | cloth 0.30 through, 0.67 back; canvas about half of that | [documented: Collins, Wright and Kotey 2012, Measurement 45, table 2, a closed white weave at right angles]; the others and all leaves [design] |
 | `NVF_SOFT_CROWN` (soft_materials.wesl) | 1 over a whole crown | [documented: Monsi and Saeki 1953, exp(-G LAI), G 0.5 for leaves that lie every way]; a shrub's leaf area index of 2 [design] |
 | `NVF_SOFT_LIFT_MIN`, `NVF_SOFT_LIFT_MAX`, `NVF_SOFT_LEAF_LIFT` | 4, 12, 3 units | [design] past a second layer of cloth and the shadow map's texels |
