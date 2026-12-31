@@ -312,7 +312,7 @@ impl Compiler {
 
     /// As [`Self::compile_with_uvs`], with definitions that have a number (`values`), as the
     /// mesh-terrain blend's.
-    pub fn compile_with_values(&mut self, name: &str, extra: &[&'static str], uvs: bool, values: &[(&str, u32)]) -> Arc<Compiled> {
+    pub fn compile_with_values(&mut self, name: &str, extra: &[&'static str], uvs: bool, values: &[(&'static str, u32)]) -> Arc<Compiled> {
         // Representative storage-buffer mesh view; constants are the renderer's
         // specialization inputs, not substitute shader declarations.
         let prepass =
