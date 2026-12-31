@@ -157,7 +157,7 @@ impl Plugin for PipelineGatePlugin {
         let gate = PipelineGate::default();
         app.insert_resource(gate.clone());
         app.init_resource::<nvf_play::graphics_resume::GraphicsResume>()
-            .add_systems(PreUpdate, pause_sample);
+            .add_systems(PreUpdate, (pause_sample, hurry));
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.insert_resource(gate).add_systems(Render, count.in_set(RenderSystems::Cleanup));
             if std::env::var("NVF_PLAY_TEST_TRAVEL_SKIP_SUN_SHADOWS").is_ok_and(|v| v == "1") {
@@ -170,6 +170,14 @@ impl Plugin for PipelineGatePlugin {
             }
         }
     }
+}
+
+/// Tells the renderer while a start's or a travel's screen is up, or a door is being passed, that
+/// somebody waits for the pipelines (`NVF_PIPELINE_HURRY=1`: more threads make them then, vendored
+/// bevy_render `nvf_compile_hurry`).
+fn hurry(loading: Option<Res<nvf_play::loading::Loading>>, staged: Option<Res<nvf_play::seamless::Staged>>) {
+    let screen = loading.is_some_and(|l| l.starting() || l.travelling());
+    bevy::render::render_resource::nvf_compile_hurry(screen || staged.is_some_and(|s| s.crossing()));
 }
 
 /// Pause resumes always include shadows, even under the travel-only test aid [design].

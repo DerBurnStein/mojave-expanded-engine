@@ -2210,6 +2210,9 @@ each part marked by a comment starting `NVForever`:
   not on the async compute pool (at most 4 threads, shared with the game's loading). On a
   driver cache that has none of the pipelines (each 0.6-0.8 s), a Novac start's screen waited
   6.1 s for them on the async compute pool and 5.3 s on this pool.
+- `NVForever hurried compiles` (`NVF_PIPELINE_HURRY=1`, off by default): while a loading screen or
+  a door's black waits for pipelines (`nvf_compile_hurry`, called each frame by nvforever's
+  `pipeline_gate.rs`) more threads take turns at the compile pool's queue, 8 on 20 logical cores.
 - `NVForever compile order` (#10436): the tasks of the compile pool wait in a queue of ours
   (`NvfCompileQueue`), and each turn on the pool runs the first of it, so
   `PipelineCache::nvf_compile_first(ids)` puts pipelines before the backlog, those already

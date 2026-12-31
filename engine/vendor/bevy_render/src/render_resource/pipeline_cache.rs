@@ -1778,6 +1778,9 @@ fn create_pipeline_task(
             let (runnable, task) = async_task::spawn(task, move |runnable| {
                 nvf_compile_queue().push(id, runnable);
                 pool.spawn(async { nvf_compile_queue().run_next() }).detach();
+                if nvf_hurrying() {
+                    nvf_offer_hurried_turns(1);
+                }
             });
             runnable.schedule();
             return CachedPipelineState::Creating(task);
@@ -1835,6 +1838,17 @@ impl<T> NvfCompileQueue<T> {
 
 #[allow(dead_code, reason = "as above")]
 impl NvfCompileQueue<async_task::Runnable> {
+    fn len(&self) -> usize {
+        self.waiting().tasks.len()
+    }
+
+    /// A turn on a hurried thread: nothing once nobody waits any more (`hurried` false).
+    fn run_next_hurried(&self, hurried: bool) {
+        if hurried {
+            self.run_next();
+        }
+    }
+
     fn run_next(&self) {
         // Taken before it runs: the lock is not held while the driver compiles.
         let next = self.next();
@@ -1880,6 +1894,73 @@ fn nvf_compile_pool() -> Option<&'static bevy_tasks::TaskPool> {
         })
     })
     .as_ref()
+}
+
+/// NVForever hurried compiles: whether somebody looks at a loading screen or at a door's black
+/// until pipelines are made ([`nvf_compile_hurry`]).
+static NVF_HURRY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// NVForever hurried compiles: say whether a loading screen or a door's black waits for pipelines
+/// now. With `NVF_PIPELINE_HURRY=1` (read once, off by default) more threads then take turns at
+/// the queue of the compile pool, and stop when it is over. The pool's few threads are meant for
+/// play, where the rest of the machine draws; under a screen it stood idle [observed: worker 35's
+/// runs of 2026-12-31 on 20 logical cores: 103 pipelines, 266 s of the driver on 5 threads, a
+/// screen of 58.9 s].
+pub fn nvf_compile_hurry(on: bool) {
+    let was = NVF_HURRY.swap(on, core::sync::atomic::Ordering::Relaxed);
+    if on && !was && nvf_hurrying() {
+        // Those that wait since before the screen.
+        nvf_offer_hurried_turns(nvf_compile_queue().len());
+    }
+}
+
+/// NVForever hurried compiles: whether the additional threads take turns now.
+fn nvf_hurrying() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    NVF_HURRY.load(core::sync::atomic::Ordering::Relaxed)
+        && *ON.get_or_init(|| std::env::var("NVF_PIPELINE_HURRY").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// NVForever hurried compiles: `turns` more turns at the queue. A turn that finds it empty, or
+/// nobody waiting any more, does nothing.
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    not(target_os = "macos"),
+    feature = "multi_threaded"
+))]
+fn nvf_offer_hurried_turns(turns: usize) {
+    static POOL: std::sync::OnceLock<bevy_tasks::TaskPool> = std::sync::OnceLock::new();
+    // On upstream's path (no compile pool) the queue is not used.
+    if turns == 0 || nvf_compile_pool().is_none() {
+        return;
+    }
+    let pool = POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism().map_or(4, usize::from);
+        let threads = nvf_hurried_threads(cores);
+        bevy_log::info!("pipeline compile pool: {threads} more threads while a loading screen or a door waits for pipelines");
+        bevy_tasks::TaskPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name("Pipeline Hurry Pool".into())
+            .build()
+    });
+    for _ in 0..turns {
+        pool.spawn(async { nvf_compile_queue().run_next_hurried(nvf_hurrying()) }).detach();
+    }
+}
+
+#[cfg(not(all(
+    not(target_arch = "wasm32"),
+    not(target_os = "macos"),
+    feature = "multi_threaded"
+)))]
+fn nvf_offer_hurried_turns(_turns: usize) {}
+
+/// NVForever hurried compiles: how many more threads. With the compile pool's and the pipeline
+/// list's (a quarter of the cores each) nine tenths of the logical cores, so that the screen's own
+/// picture still moves [design].
+#[allow(dead_code, reason = "only the compile pool queues tasks; macOS and wasm have none")]
+fn nvf_hurried_threads(cores: usize) -> usize {
+    (cores * 9 / 10).saturating_sub(2 * nvf_compile_threads(None, cores)).max(1)
 }
 
 /// NVForever compile pool: its threads for `NVF_PIPELINE_THREADS` and the logical cores.
@@ -2047,6 +2128,29 @@ mod task_output_tests {
         }
         assert!(queue.next().is_none());
         assert_eq!((bevy_tasks::block_on(a), bevy_tasks::block_on(c)), (0, 2));
+    }
+
+    // NVForever hurried compiles.
+    #[test]
+    fn hurried_threads_leave_the_machine_some_cores() {
+        for (cores, expected) in [(2, 1), (4, 1), (8, 3), (12, 4), (20, 8), (32, 12), (64, 41)] {
+            assert_eq!(super::nvf_hurried_threads(cores), expected, "{cores} cores");
+        }
+    }
+
+    // NVForever hurried compiles: a turn left over from a screen that is gone takes nothing, and
+    // more turns than tasks do no harm.
+    #[test]
+    fn a_hurried_turn_after_the_screen_takes_nothing() {
+        let queue: &'static super::NvfCompileQueue<async_task::Runnable> = Box::leak(Box::new(super::NvfCompileQueue::new()));
+        let (runnable, task) = async_task::spawn(async { 7 }, move |r| queue.push(0, r));
+        runnable.schedule();
+        queue.run_next_hurried(false);
+        assert_eq!(queue.len(), 1);
+        queue.run_next_hurried(true);
+        queue.run_next_hurried(true);
+        queue.run_next();
+        assert_eq!((queue.len(), bevy_tasks::block_on(task)), (0, 7));
     }
 
     // NVForever compile pool.
