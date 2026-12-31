@@ -31,11 +31,36 @@ use std::sync::{Arc, Weak};
 pub struct OffsetKey {
     pub egt: String,
     fgts: Vec<u64>,
+    /// The hair's record colour of a face that is tinted by its skin's tone
+    /// (`nvf_assets::face_tint`), or whose eyes have their look (`nvf_assets::eye_look`): the
+    /// image notes it. `None` for a head without either.
+    hair: Option<[u8; 3]>,
 }
 
 impl OffsetKey {
     pub fn new(egt: String, fgts: &[f64]) -> OffsetKey {
-        OffsetKey { egt, fgts: fgts.iter().map(|v| v.to_bits()).collect() }
+        OffsetKey { egt, fgts: fgts.iter().map(|v| v.to_bits()).collect(), hair: None }
+    }
+
+    /// The key of a head's offset, of a person with hair of colour `hair` (`None`: no colour of
+    /// its own, taken as black).
+    pub fn face(egt: String, fgts: &[f64], hair: Option<[u8; 3]>) -> OffsetKey {
+        let by_skin = (nvf_assets::face_tint::enabled() || nvf_assets::eye_look::enabled()) && nvf_assets::face_tint::takes(&egt);
+        OffsetKey { hair: by_skin.then(|| hair.unwrap_or_default()), ..OffsetKey::new(egt, fgts) }
+    }
+
+    /// The offset image of this key from its file ([`make_offset`]), with the notes of a face that
+    /// is tinted by its skin's tone.
+    pub fn image(&self, egt: &Egt) -> Result<Image, String> {
+        let Some(hair) = self.hair else { return make_offset(egt, &self.fgts()) };
+        let planes = offset_planes(egt, &self.fgts());
+        let mut image = offset_image(egt.columns, egt.rows, &planes)?;
+        if let (Some(notes), Some(data)) = (nvf_assets::face_tint::notes(&planes, egt.rows, egt.columns, hair), image.data.as_mut()) {
+            for (texel, note) in data.chunks_exact_mut(8).zip(notes) {
+                texel[6..].copy_from_slice(&half::f16::from_f32(note).to_le_bytes());
+            }
+        }
+        Ok(image)
     }
 
     pub fn fgts(&self) -> Vec<f64> {
@@ -263,8 +288,9 @@ impl FaceGenCache {
     /// (`Appearance::shape_facegen`) where an `.egm` covers the shape's vertices. With an
     /// `.egm` beside the model: a one-shape part, or a shape with exactly the EGM's
     /// vertex count. Without one: a shape with an `.egm` of its own ([`shape_sibling`])
-    /// of exactly its vertex count.
-    pub fn morph(&mut self, ctx: &mut ActorCtx, part: &PreparedPart, model: &str, fg: &FaceGen) -> Vec<Option<Morphed>> {
+    /// of exactly its vertex count. `round_iris`: an eye model's meshes measure the iris on the
+    /// eye as shaped (`nvf_assets::eye_look`).
+    pub fn morph(&mut self, ctx: &mut ActorCtx, part: &PreparedPart, model: &str, fg: &FaceGen, round_iris: bool) -> Vec<Option<Morphed>> {
         let mut out = vec![None; part.shapes.len()];
         let whole = self.egm(&ctx.models.data, &sibling(model, "egm"));
         for (i, s) in part.shapes.iter().enumerate() {
@@ -288,6 +314,9 @@ impl FaceGenCache {
             if let Some(normals) = self.shape_normals(&s.cpu, &egm) {
                 normals.write(&shaped, &mut mesh);
             }
+            if round_iris && nvf_assets::eye_look::is_eye(model) {
+                nvf_assets::eye_look::bake(&mut mesh);
+            }
             out[i] = Some((ctx.models.meshes.add(mesh), shaped));
             self.morphed_shapes += 1;
         }
@@ -309,22 +338,21 @@ impl FaceGenCache {
 
     /// The face offset of an NPC: the `.egt` beside `model` for the texture coefficients
     /// `fgts` (`Appearance::skin_fgts`), added to the head's texture in the shader. Put on
-    /// a material with [`Self::tinted`].
-    pub fn face_offset(&mut self, ctx: &mut ActorCtx, model: &str, fgts: &[f64]) -> Option<Handle<Image>> {
-        self.offset(ctx, false, sibling(model, "egt"), fgts)
+    /// a material with [`Self::tinted`]. `hair`: [`OffsetKey::face`].
+    pub fn face_offset(&mut self, ctx: &mut ActorCtx, model: &str, fgts: &[f64], hair: Option<[u8; 3]>) -> Option<Handle<Image>> {
+        self.offset(ctx, false, OffsetKey::face(sibling(model, "egt"), fgts, hair))
     }
 
     /// An NPC's body skin offset: the race's "Upper Body Texture" `.egt` (`egt`, archive
     /// path) for the texture coefficients `fgts`, combined as for the face [hypothesis,
     /// actors.md §4.1]; the hands' likewise.
     pub fn skin_offset(&mut self, ctx: &mut ActorCtx, egt: &str, fgts: &[f64]) -> Option<Handle<Image>> {
-        self.offset(ctx, true, egt.to_string(), fgts)
+        self.offset(ctx, true, OffsetKey::new(egt.to_string(), fgts))
     }
 
-    /// The offset image of `egt` for `fgts`: the one made already, else a new one.
+    /// The offset image of `key`: the one made already, else a new one.
     /// `None`: the `.egt` is missing or unreadable.
-    fn offset(&mut self, ctx: &mut ActorCtx, skin: bool, egt: String, fgts: &[f64]) -> Option<Handle<Image>> {
-        let key = OffsetKey::new(egt, fgts);
+    fn offset(&mut self, ctx: &mut ActorCtx, skin: bool, key: OffsetKey) -> Option<Handle<Image>> {
         // Made ahead: the NPC's material holds it from here on.
         if let Some((image, _)) = self.ahead.remove(&key) {
             self.offsets_ahead_used += 1;
@@ -336,7 +364,7 @@ impl FaceGenCache {
         }
         let file = self.egt(&ctx.models.data, &key.egt)?;
         let start = std::time::Instant::now();
-        let image = make_offset(&file, fgts);
+        let image = key.image(&file);
         self.offset_time += start.elapsed();
         let image = match image {
             Ok(i) => i,
@@ -554,6 +582,28 @@ mod tests {
         let absent = OffsetKey::new("absent.egt".into(), &[1.0]);
         cache.offer("absent.egt".into(), FaceGenFile::Egt(None));
         assert!(cache.offset_ready(&images, &absent));
+    }
+
+    /// A face tinted by its skin's tone: the offsets are the plain image's, and only the alpha of
+    /// the first texels, which nothing else reads, says who it is.
+    #[test]
+    fn a_face_by_its_skin_notes_its_person_beside_the_same_offsets() {
+        let n = 16 * 16;
+        let egt = Egt { rows: 16, columns: 16, symmetric: 1, asymmetric: 0, basis_version: 0, modes: vec![(2.0, [vec![-20; n], vec![-10; n], (0..n).map(|i| (i % 100) as i8).collect()])] };
+        let plain = OffsetKey::new("head.egt".into(), &[1.5]);
+        let face = OffsetKey { hair: Some([100, 50, 0]), ..plain.clone() };
+        assert_ne!(plain, face, "never one image for both");
+        let texels = |key: &OffsetKey| -> Vec<[f32; 4]> {
+            let image = key.image(&egt).unwrap();
+            image.data.unwrap().chunks_exact(8).map(|t| std::array::from_fn(|k| half::f16::from_le_bytes([t[k * 2], t[k * 2 + 1]]).to_f32())).collect()
+        };
+        let (a, b) = (texels(&plain), texels(&face));
+        assert!(a.iter().all(|t| t[3] == 0.0), "no person noted: the plain sum");
+        assert!(a.iter().zip(&b).all(|(a, b)| a[..3] == b[..3]), "the offsets are the same");
+        for (i, want) in [(0, -60.0), (1, -30.0), (3, 56.0), (4, 28.0), (5, 0.0), (6, 1.0)] {
+            assert!((b[i][3] - want).abs() < 0.05, "note {i}: {}", b[i][3]);
+        }
+        assert!(b[nvf_assets::face_tint::NOTES..].iter().all(|t| t[3] == 0.0));
     }
 
     #[test]

@@ -225,7 +225,7 @@ fn offset_keys(a: &fnv_actor::resolve::Appearance, shaped: bool, fgts: &[f64]) -
     use crate::facegen::{sibling, OffsetKey};
     let mut keys = Vec::new();
     if shaped {
-        keys.extend(a.parts.iter().filter(|p| p.role == "head:head").map(|p| PlanOffset { key: OffsetKey::new(sibling(&p.model, "egt"), fgts), skin: None }));
+        keys.extend(a.parts.iter().filter(|p| p.role == "head:head").map(|p| PlanOffset { key: OffsetKey::face(sibling(&p.model, "egt"), fgts, a.hair_color), skin: None }));
     }
     if let Some(body_egt) = a.body_egt.as_deref() {
         let hand_egt = fnv_actor::resolve::hand_egt(body_egt, true);
@@ -730,10 +730,10 @@ pub fn read_ahead(
                 if cache.offset_ready(&ctx.models.images, &key) {
                     ahead.offsets_queued.remove(&key);
                 } else if let Some(egt) = cache.egt_read(&key.egt) {
-                    let fgts = key.fgts();
+                    let job = key.clone();
                     let task = nvf_assets::read_pool::read_pool().spawn(async move {
                         // A broken file counts as no image (made again when drawn, which says why).
-                        nvf_assets::guard::guarded(|| crate::facegen::make_offset(&egt, &fgts))
+                        nvf_assets::guard::guarded(|| job.image(&egt))
                     });
                     ahead.offsets.push((key, task));
                 } else if ahead.queued.contains(&key.egt) {

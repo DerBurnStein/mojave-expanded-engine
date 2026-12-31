@@ -797,6 +797,7 @@ fn positions(mesh: &Mesh) -> Option<Vec<[f32; 3]>> {
 fn prepare(st: &mut LipState, rig: &LipRig, world: &ActorWorld, data: &GameData, meshes: &mut Assets<Mesh>) -> (Vec<Moving>, usize) {
     let mut out = Vec::new();
     let mut count = 0;
+    let round_iris = nvf_assets::eye_look::enabled() && nvf_assets::eye_look::takes(rig.shapes.iter().map(|s| s.model.as_str()));
     for s in &rig.shapes {
         let Some(tri) = st.tri(data, &sibling(&s.model, "tri")) else { continue };
         let Some(mut base) = positions(&s.cpu) else { continue };
@@ -830,6 +831,9 @@ fn prepare(st: &mut LipState, rig: &LipRig, world: &ActorWorld, data: &GameData,
         });
         if let Some(n) = &normals {
             n.write(&base, &mut mesh);
+        }
+        if round_iris && nvf_assets::eye_look::is_eye(&s.model) {
+            nvf_assets::eye_look::bake(&mut mesh);
         }
         count += morphs.len();
         out.push(Moving { entity: s.entity, rest: s.rest.clone(), mesh: meshes.add(mesh), base, normals, morphs, shown: [0.0; SLOTS] });

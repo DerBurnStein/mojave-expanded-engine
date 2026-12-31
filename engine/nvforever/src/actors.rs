@@ -637,6 +637,7 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
     // The shape of the face and of what is fitted to it (hair, brows, eyes, hats): the
     // actor's geometry coefficients plus its race's [hypothesis, actors.md §4.3].
     let shape = a.shape_facegen(world.race_facegen).filter(|_| world.facegen_enabled);
+    let round_iris = nvf_assets::eye_look::enabled() && nvf_assets::eye_look::takes(a.parts.iter().map(|p| p.model.as_str()));
     let mut skins: Vec<SkinTint> = Vec::new();
     if let Some(body_egt) = a.body_egt.as_deref().filter(|_| fgts.is_some()) {
         let hand_egt = fnv_actor::resolve::hand_egt(body_egt, true);
@@ -701,12 +702,12 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
         if let Some(shape) = &shape {
             let _span = info_span!("actor::facegen_morph").entered();
             let mut cache = world.facegen.lock().expect("facegen cache");
-            (meshes, shaped) = cache.morph(ctx, &part, &p.model, shape).into_iter().map(Option::unzip).unzip();
+            (meshes, shaped) = cache.morph(ctx, &part, &p.model, shape, round_iris).into_iter().map(Option::unzip).unzip();
             // The face: the head's texture (the race's, on its skin shapes) takes the
             // offset of the `.egt` beside the head model.
             if p.role == "head:head" {
                 let _face_span = info_span!("actor::face_tint").entered();
-            if let Some(offset) = fgts.and_then(|fgts| cache.face_offset(ctx, &p.model, fgts)) {
+            if let Some(offset) = fgts.and_then(|fgts| cache.face_offset(ctx, &p.model, fgts, a.hair_color)) {
                     for (i, _) in takes_texture.iter().enumerate().filter(|(_, &takes)| takes) {
                         if let Some(m) = cache.tinted(&mut ctx.models.materials, &materials[i], &offset) {
                             materials[i] = m;
