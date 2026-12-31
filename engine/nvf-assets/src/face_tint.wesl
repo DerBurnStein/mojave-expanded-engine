@@ -7,6 +7,9 @@ import nvf_assets::nif_surface_bindings::{base_color_size, base_color_texel_leve
 const FACE_TINT_KEEP: f32 = 0.5;
 // The most a bright step of the offset adds, as a share of the skin's tone.
 const FACE_TINT_RISE: f32 = 0.25;
+// The least share of the picture's steps that is left on the darkest skins, so that a face whose
+// tint comes near black, or is under it in one colour, still has its shape and highlights.
+const FACE_TINT_LEAST: f32 = 0.35;
 // Nothing is raised over this share of the skin's tone for being darker than the hair.
 const FACE_TINT_HAIR: f32 = 0.5;
 // Down the picture: where the rule begins to give way to the plain sum, and where it has. The
@@ -36,11 +39,12 @@ fn face_tint_share(v: f32) -> f32 {
 // is picture + offset, but for the limit on bright steps and that of the hair.
 fn face_tint(picture: vec3<f32>, offset: vec3<f32>, skin: vec3<f32>, mean: vec3<f32>, hair: vec3<f32>, v: f32) -> vec3<f32> {
     let tone = max(skin + mean, vec3(0.0));
-    let bright = min(tone / max(skin, vec3(1.0)), vec3(1.0));
+    let lit = max(tone, FACE_TINT_LEAST * skin);
+    let bright = min(lit / max(skin, vec3(1.0)), vec3(1.0));
     let dark = mix(bright, vec3(1.0), FACE_TINT_KEEP);
     let drawn = picture - skin;
     let shift = offset - mean;
-    let rise = max(FACE_TINT_RISE * tone, vec3(1.0));
+    let rise = max(FACE_TINT_RISE * lit, vec3(1.0));
     let up = rise * (1.0 - exp(-max(shift, vec3(0.0)) * bright / rise));
     let ruled = tone + max(drawn, vec3(0.0)) * bright + min(drawn, vec3(0.0)) * dark + up + min(shift, vec3(0.0)) * dark;
     let lowest = min(tone + drawn * bright, min(hair, FACE_TINT_HAIR * tone));

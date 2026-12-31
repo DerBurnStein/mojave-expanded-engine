@@ -52,7 +52,7 @@ fn the_mirror_is_of_this_text() {
     assert_eq!(sum, MIRRORED, "face_tint.wesl's functions changed: change the mirror in this file with them, then put this sum ({sum:#x}) in MIRRORED");
 }
 
-const MIRRORED: u64 = 0xf8f7_3d28_0523_5b48;
+const MIRRORED: u64 = 0x5873_39d6_392c_d6e7;
 
 fn number(name: &str) -> f32 {
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -74,10 +74,11 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
 /// One colour of `face_tint`.
 fn tint(picture: f32, offset: f32, skin: f32, mean: f32, hair: f32, v: f32) -> f32 {
     let tone = (skin + mean).max(0.0);
-    let bright = (tone / skin.max(1.0)).min(1.0);
+    let lit = tone.max(number("FACE_TINT_LEAST") * skin);
+    let bright = (lit / skin.max(1.0)).min(1.0);
     let dark = mix(bright, 1.0, number("FACE_TINT_KEEP"));
     let (drawn, shift) = (picture - skin, offset - mean);
-    let rise = (number("FACE_TINT_RISE") * tone).max(1.0);
+    let rise = (number("FACE_TINT_RISE") * lit).max(1.0);
     let up = rise * (1.0 - (-shift.max(0.0) * bright / rise).exp());
     let ruled = tone + drawn.max(0.0) * bright + drawn.min(0.0) * dark + up + shift.min(0.0) * dark;
     let lowest = (tone + drawn * bright).min(hair.min(number("FACE_TINT_HAIR") * tone));
@@ -152,6 +153,23 @@ fn dark_steps_stay_deep_and_never_go_under_the_hair() {
         }
     }
     assert!(100.0 + MEANS[0] - 120.0 < 0.0, "the plain sum's brow is held at black");
+}
+
+/// The darkest tints, down to those that are under black: what is lighter in the picture or the
+/// offset stays lighter by at least a third of its step, or the face would lose its shape.
+#[test]
+fn the_darkest_skins_keep_shape_and_highlights() {
+    for mean in [-100.0, -120.0, -140.0, -150.0, -200.0] {
+        let skin = tint(SKIN, mean, SKIN, mean, 0.0, FACE);
+        assert_eq!(skin, (SKIN + mean).max(0.0), "{mean}: the skin's own colour, never under black");
+        let mut last = skin;
+        for highlight in [160.0, 175.0, 190.0, 220.0] {
+            let now = tint(highlight, mean, SKIN, mean, 0.0, FACE);
+            assert!(now > last && now - skin >= 0.33 * (highlight - SKIN), "{mean} {highlight}: {now} on {skin}");
+            last = now;
+        }
+        assert!(tint(SKIN, mean + 40.0, SKIN, mean, 0.0, FACE) - skin > 5.0, "{mean}: a bright step of the offset shows as well");
+    }
 }
 
 /// Where the body begins, face and body differ exactly as they did: below 0.93 down the picture
