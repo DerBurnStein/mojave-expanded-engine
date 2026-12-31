@@ -351,6 +351,35 @@ mod tests {
         assert_eq!(in_table(&table, None, AlphaMode::Opaque), None);
     }
 
+    /// A mutant's skin and not its armour, a pack animal's and not its pack; a feral ghoul's is
+    /// skin of a person, which the scattering of skin is for.
+    #[test]
+    fn creatures_have_their_skin_and_not_their_gear() {
+        let (table, _) = table(None);
+        let of = |path: &str| table.find(path, false);
+        for skin in [r"smspinebreaker\sm_1_d_1024_d.dds", r"smspinebreaker\sm3d1024_d.dds", r"smspinebreaker\nightkin.dds", r"smbehemoth\smbehemoth.dds", r"deathclaw\deathclaw_baby.dds"] {
+            assert_eq!(of(&format!(r"textures\creatures\{skin}")), table.material("thickhide"), "{skin}");
+        }
+        for skin in [r"gecko\gecko_d.dds", r"brahmin\brahmin.dds", r"molerat\molerat.dds", r"centaur\centaurevol_d.dds"] {
+            assert_eq!(of(&format!(r"textures\creatures\{skin}")), table.material("hide"), "{skin}");
+        }
+        for other in [
+            r"smspinebreaker\sm_headgear_d.dds",
+            r"smspinebreaker\spinearmor_d.dds",
+            r"smspinebreaker\nightkinleader.dds",
+            r"smspinebreaker\supermutantpants.dds",
+            r"smbehemoth\smbehemotharmor.dds",
+            r"deathclaw\enclaveaddon.dds",
+            r"packbrahmin\packbrahmin.dds",
+            r"brahmin\brahminwaterskins.dds",
+            r"molerat\moleratwhiskers.dds",
+            r"ghoulferal\ghoulferal.dds",
+            r"dog\dog.dds",
+        ] {
+            assert_eq!(of(&format!(r"textures\creatures\{other}")), None, "{other}");
+        }
+    }
+
     #[test]
     fn every_tree_has_leaves() {
         let (mut table, _) = table(None);

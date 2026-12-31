@@ -52,6 +52,9 @@ body root     14.27 7.23 2.04   30
 body mushroom 14.27 7.23 2.04   25
 body meat     11.61 3.88 1.75   25
 body hide      4.82 1.69 1.09   25
+# The thick hide of a super mutant or a deathclaw: skin 2 with a hornier outside and less blood,
+# so red goes less far in it and green and blue nearly as far [design]; limbs twice a man's.
+body thickhide 3.20 1.90 1.00   40
 # No picture of the game is of wax alone; a mod's candles can name it.
 body wax      10.90 6.58 2.51   20
 body egg      10.90 6.58 2.51   40
@@ -176,15 +179,24 @@ picture egg     all mirelurkeggs
 picture egg     all mantisegg
 picture egg     all nightstalkeregg
 
-# Bare animal skin (fur and shells are none).
+# Bare skin of creatures drawn with the ordinary shader (fur, scales and shells are none; a
+# feral ghoul's is a person's). The pictures of what they wear or carry are not named.
 picture hide    all creatures\gecko\
 picture hide    all creatures\molerat\molerat.
 picture hide    all creatures\giantrat\
 picture hide    all creatures\brahmin\brahmin.
-picture hide    all creatures\packbrahmin\
-picture hide    all creatures\deathclaw\deathclaw
+picture hide    all creatures\centaur\
+picture hide    all creatures\failedfevsubject\
 picture hide    all creatures\lakelurks\
 picture hide    all creatures\mirelurkking\
+picture thickhide all creatures\deathclaw\deathclaw
+picture thickhide all creatures\smspinebreaker\sm_1_d
+picture thickhide all creatures\smspinebreaker\sm_2_d
+picture thickhide all creatures\smspinebreaker\sm3d
+picture thickhide all creatures\smspinebreaker\marcus_d
+picture thickhide all creatures\smspinebreaker\nightkin.
+picture thickhide all creatures\smspinebreaker\smspinebreaker.
+picture thickhide all creatures\smbehemoth\smbehemoth.
 
 # Stone.
 picture marble  all ul_marblewhite
