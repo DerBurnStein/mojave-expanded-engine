@@ -4025,3 +4025,8 @@ name = "Español"
 "LMB" = "EXT"
 "XP" = "PX"
 "Switch Limb" = "Cambiar de extremidad"
+# The picture over the change of program while a save loads (handoff/cover.rs).
+"Closing the last game" = "Cerrando la partida anterior"
+"Starting the graphics" = "Iniciando los gráficos"
+"Getting the world ready" = "Preparando el mundo"
+"Toggle on Controller" = "Alternar con el mando"

@@ -4026,3 +4026,8 @@ name = "Русский"
 "LMB" = "КОН"
 "XP" = "ОП"
 "Switch Limb" = "Другая конечность"
+# The picture over the change of program while a save loads (handoff/cover.rs).
+"Closing the last game" = "Закрывается прошлая игра"
+"Starting the graphics" = "Запускается графика"
+"Getting the world ready" = "Готовится мир"
+"Toggle on Controller" = "Переключать на геймпаде"

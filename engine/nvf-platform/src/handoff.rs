@@ -101,6 +101,7 @@ use bevy::ecs::system::NonSendMarker;
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowMode};
 use bevy::winit::WINIT_WINDOWS;
+use fnv_util::words::tr;
 #[cfg(not(target_os = "android"))]
 use bevy::winit::{UpdateMode, WinitSettings};
 use nvf_play::loading::{CoverRequest, Loading, Uncover};
@@ -847,7 +848,7 @@ fn end_now(world: &mut World) {
         // Not `std::process::exit`: that runs the driver's teardown, which faults on NVIDIA
         // and leaves this run's window up with its audio stream (#3065, #1825).
         #[cfg(not(target_os = "android"))]
-        crate::crash::exit_now(AppExit::Success);
+        crate::crash::exit_for_handoff(AppExit::Success);
         // Android's private restart activity owns termination and relaunch ordering.
         #[cfg(target_os = "android")]
         std::process::exit(0);
@@ -1075,6 +1076,11 @@ fn close_process(_handle: usize) {}
 /// then opens it anyway (a warning) [engineering choice: the old run ends within a frame or
 /// two of seeing the file; this only covers one that hangs].
 pub const OLD_GPU_WAIT_SECS: f64 = 15.0;
+/// Once the old run has taken [`gpu_file`] away it draws no more and is only being cleared
+/// up by the system: the new run waits this long for that, then goes on [engineering choice:
+/// it takes a second or two; on a PC short of memory it took 28 s, observed, and the player
+/// took the game for crashed].
+pub const OLD_GPU_CLEAR_SECS: f64 = 4.0;
 
 /// The file the new run writes when it is about to open its GPU device: the old run ends
 /// when it appears ([`before_gpu`]).
@@ -1082,6 +1088,44 @@ pub fn gpu_file(file: &Path) -> PathBuf {
     let mut s = file.as_os_str().to_owned();
     s.push(".gpu");
     PathBuf::from(s)
+}
+
+/// How the wait for the old run's process went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OldRunEnd {
+    Ended,
+    /// It has finished its work and is being cleared up by the system.
+    Clearing,
+    /// It has not answered.
+    Silent,
+}
+
+/// Whether the wait is over: with the process `ended` or not, `finished` since when it has
+/// finished its work, `waited` seconds in all.
+fn old_run_end(ended: bool, finished: Option<f64>, waited: f64) -> Option<OldRunEnd> {
+    if ended {
+        Some(OldRunEnd::Ended)
+    } else if finished.is_some_and(|since| waited - since >= OLD_GPU_CLEAR_SECS) {
+        Some(OldRunEnd::Clearing)
+    } else {
+        (waited >= OLD_GPU_WAIT_SECS).then_some(OldRunEnd::Silent)
+    }
+}
+
+/// Wait for the old run's process behind `handle`, told by `told` ([`gpu_file`]) to end.
+fn wait_old_run(handle: usize, told: &Path) -> OldRunEnd {
+    let started = Instant::now();
+    let mut finished = None;
+    loop {
+        let ended = wait_process(handle, 0.02);
+        let waited = started.elapsed().as_secs_f64();
+        if finished.is_none() && !told.exists() {
+            finished = Some(waited);
+        }
+        if let Some(end) = old_run_end(ended, finished, waited) {
+            return end;
+        }
+    }
 }
 
 /// What the new run's wait before its GPU device came to, for the log once it is up.
@@ -1109,25 +1153,35 @@ pub fn before_gpu(file: &Path, old: Option<OldWindow>) {
             }
             opened => {
                 // The old window's picture goes up first, so its going is never seen (`cover`).
+                cover::say(tr("Closing the last game"));
                 let covered = cover::up_over(pid, old);
                 let started = Instant::now();
                 let handle = opened.ok();
                 let mut still_going = handle.is_some();
+                let mut end = OldRunEnd::Silent;
                 let note = match std::fs::write(gpu_file(file), b"") {
                     Err(e) => (false, format!("cannot tell the old run (process {pid}) to end ({}: {e}); this run's GPU device opens with it still going", gpu_file(file).display())),
                     Ok(()) => match handle {
                         None => (false, format!("cannot watch the old run (process {pid}); this run's GPU device opens without waiting for it")),
-                        Some(h) if wait_process(h, OLD_GPU_WAIT_SECS) => {
-                            OLD_RUN_ENDED.store(true, Ordering::Relaxed);
-                            still_going = false;
-                            (true, format!("the old run (process {pid}) ended {:.2} s after it was told; this run's GPU device opens", started.elapsed().as_secs_f64()))
+                        Some(h) => {
+                            end = wait_old_run(h, &gpu_file(file));
+                            let secs = started.elapsed().as_secs_f64();
+                            match end {
+                                OldRunEnd::Ended => {
+                                    OLD_RUN_ENDED.store(true, Ordering::Relaxed);
+                                    still_going = false;
+                                    (true, format!("the old run (process {pid}) ended {secs:.2} s after it was told; this run's GPU device opens"))
+                                }
+                                OldRunEnd::Clearing => (true, format!("the old run (process {pid}) has finished, but the system still clears it up {secs:.2} s after it was told; this run's GPU device opens")),
+                                OldRunEnd::Silent => (false, format!("the old run (process {pid}) is still going {OLD_GPU_WAIT_SECS} s after it was told; this run's GPU device opens anyway")),
+                            }
                         }
-                        Some(_) => (false, format!("the old run (process {pid}) is still going {OLD_GPU_WAIT_SECS} s after it was told; this run's GPU device opens anyway")),
                     },
                 };
+                cover::say(tr("Starting the graphics"));
                 // The old run did not end: its window is the one that shows, not a frozen
                 // picture of it (the cover would otherwise stay until this run's window drew).
-                if !note.0 && covered.is_ok() {
+                if end == OldRunEnd::Silent && !note.0 && covered.is_ok() {
                     cover::down();
                 }
                 // The handle goes to `OldRun` while the old run may still be going; else it is done.
@@ -1166,6 +1220,11 @@ pub fn log_before_gpu() {
         Some((false, n)) => warn!("handoff: {n}"),
         None => {}
     }
+}
+
+/// The cover's words while the world is made (`PreStartup`): the longest part under it.
+pub fn say_world() {
+    cover::say(tr("Getting the world ready"));
 }
 
 /// Wait up to `secs` for the process behind `handle` to end; whether it did.
@@ -1416,6 +1475,16 @@ mod stderr_pipe_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_run_that_has_finished_is_not_waited_for_to_the_end() {
+        assert_eq!(old_run_end(true, None, 0.02), Some(OldRunEnd::Ended));
+        assert_eq!(old_run_end(false, None, 1.0), None, "it has not answered yet");
+        assert_eq!(old_run_end(false, Some(0.1), 1.0), None, "being cleared up");
+        assert_eq!(old_run_end(false, Some(0.1), 0.1 + OLD_GPU_CLEAR_SECS), Some(OldRunEnd::Clearing));
+        assert_eq!(old_run_end(true, Some(0.1), 9.0), Some(OldRunEnd::Ended));
+        assert_eq!(old_run_end(false, None, OLD_GPU_WAIT_SECS), Some(OldRunEnd::Silent));
+    }
 
     #[test]
     fn the_new_run_finds_the_old_runs_process_in_the_file_name() {
