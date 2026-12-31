@@ -132,7 +132,7 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn wave(p: Vec2) -> (f32, Vec2) {
+pub(crate) fn wave(p: Vec2) -> (f32, Vec2) {
     let (i, j) = (p.x.floor(), p.y.floor());
     let f = vec2(p.x - i, p.y - j);
     let corner = |x: i32, y: i32| (hash(i as i32 + x, j as i32 + y) & 0xffff) as f32 / 32767.5 - 1.0;
@@ -143,18 +143,18 @@ fn wave(p: Vec2) -> (f32, Vec2) {
     (a + (b - a) * w.x + (c - a) * w.y + k * w.x * w.y, vec2(dw.x * (b - a + k * w.y), dw.y * (c - a + k * w.x)))
 }
 
-fn show(cells: f32, pixel: f32) -> f32 {
+pub(crate) fn show(cells: f32, pixel: f32) -> f32 {
     1.0 - smoothstep(0.30, 0.50, cells * pixel)
 }
 
-fn crease(p: Vec2, wide: f32) -> Vec2 {
+pub(crate) fn crease(p: Vec2, wide: f32) -> Vec2 {
     let (at, change) = wave(p);
     let t = (at.abs() / wide).min(1.0);
     let sign = if at > 0.0 { 1.0 } else if at < 0.0 { -1.0 } else { 0.0 };
     change * (6.0 * t * (1.0 - t) / wide * sign)
 }
 
-fn lines(uv: Vec2, bend: f32, cells: f32, pixel: f32) -> Vec2 {
+pub(crate) fn lines(uv: Vec2, bend: f32, cells: f32, pixel: f32) -> Vec2 {
     let show = show(cells, pixel);
     if show <= 0.0 {
         return vec2(0.0, 0.0);

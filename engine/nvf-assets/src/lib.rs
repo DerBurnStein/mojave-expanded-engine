@@ -31,6 +31,7 @@ pub mod room_rays;
 pub mod nif_data;
 pub mod nif_material;
 pub mod nif_spawn;
+pub mod outfit_grain;
 pub mod picture_size;
 pub mod skin_curvature;
 pub mod skin_relief;

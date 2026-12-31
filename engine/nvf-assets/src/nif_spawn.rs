@@ -2036,6 +2036,9 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     material.extension.hair = props.hair;
     // Foliage translucency waits for the foliage detection (canopy, #4266).
     material.extension.outfit_kind = classify_outfit_shape(props, diffuse.map(String::as_str), alpha_mode, false, material.extension.env_cube.is_some());
+    if crate::outfit_grain::enabled() && !props.skin && [OUTFIT_LEATHER, OUTFIT_CLOTH].contains(&material.extension.outfit_kind) {
+        material.extension.outfit_size = crate::picture_size::picture_size(mesh).map_or(0.0, crate::outfit_grain::lane);
+    }
     // An eye under subsurface scattering: a wet cornea over the iris and white, a clear coat
     // as smooth as a tear film (Bevy's Filament clear coat; its F0 is 0.04, a cornea's about
     // 0.025 [hypothesis: IOR 1.376]), which gives the eye its sharp highlight of the sun and

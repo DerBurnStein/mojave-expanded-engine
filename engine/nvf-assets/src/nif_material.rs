@@ -719,6 +719,16 @@ fn skin_women_def(on: bool, scattering: &[&str]) -> &'static [&'static str] {
     }
 }
 
+/// The def of the grain of clothes (`on`: the run's [`crate::outfit_grain::enabled`]), only beside
+/// the outfit shading's own def in `outfit`.
+fn outfit_grain_def(on: bool, outfit: &[&str]) -> &'static [&'static str] {
+    if on && outfit.contains(&"NVF_OUTFIT") {
+        &[crate::outfit_grain::OUTFIT_GRAIN_DEF]
+    } else {
+        &[]
+    }
+}
+
 /// Select wet ground independently after the material has chosen its bounce path.
 pub fn surface_weather_opt_in(descriptor: &mut RenderPipelineDescriptor) {
     surface_weather_def(descriptor, SURFACE_WEATHER_REFUSED.load(std::sync::atomic::Ordering::Relaxed));
@@ -1231,6 +1241,9 @@ pub struct NifSurface {
     /// 1 leather, 2 cloth, 3 metal), packed into `NifSurfaceUniform.terrain.z` and enabling
     /// `NVF_OUTFIT` under physical PBR.
     pub outfit_kind: f32,
+    /// How large a garment's pictures lie on it ([`crate::outfit_grain::lane`]), packed into
+    /// `NifSurfaceUniform.terrain.w`; 0: not known, or its grain is off.
+    pub outfit_size: f32,
     /// True for body/hand skin shapes (`nif_spawn::is_body_skin_shape`), packed into
     /// `NifSurfaceUniform.terrain.w` so body skin keeps anatomical muscle relief and grain.
     pub skin_body: bool,
@@ -1297,7 +1310,7 @@ pub const REFRACTION_SCREEN: f32 = 0.1;
 
 impl From<&NifSurface> for NifSurfaceUniform {
     fn from(s: &NifSurface) -> Self {
-        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft.with_w(if s.clear_black { 1.0 } else { 0.0 }), pipboy_a: s.pipboy_a, pipboy_b: s.pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, if s.skin { f32::from(s.skin_kind as u8) + if s.skin_weak_map { 0.25 } else { 0.0 } } else { s.outfit_kind }, if s.skin_body { 1.0 } else { 0.0 }), env: s.env, env_how: s.env_how }
+        NifSurfaceUniform { falloff: s.falloff, alpha_cut: s.alpha_cut, add_whole: s.add_whole, refraction: s.refraction * REFRACTION_SCREEN, fire_period: s.fire_period, emissive_rule: s.emissive_rule, holes: s.holes, holes_edge: s.holes_edge, soft: s.soft.with_w(if s.clear_black { 1.0 } else { 0.0 }), pipboy_a: s.pipboy_a, pipboy_b: s.pipboy_b, terrain: Vec4::new(if crate::terrain_sampling::repeat_valid(s.terrain_repeat) { s.terrain_repeat } else { 0.0 }, s.metal_gain, if s.skin { f32::from(s.skin_kind as u8) + if s.skin_weak_map { 0.25 } else { 0.0 } } else { s.outfit_kind }, if s.skin_body { 1.0 } else { s.outfit_size }), env: s.env, env_how: s.env_how }
     }
 }
 
@@ -1489,6 +1502,7 @@ impl Default for NifSurface {
             eye: false,
             hair: false,
             outfit_kind: 0.0,
+            outfit_size: 0.0,
             skin_body: false,
             skin_kind: crate::skin_relief::SkinKind::None,
             skin_weak_map: false,
@@ -1750,6 +1764,7 @@ impl MaterialExtension for NifSurface {
         } else {
             &[]
         };
+        let grain_def = outfit_grain_def(crate::outfit_grain::enabled(), outfit_def);
         // World-space macro variation and biplanar cliff strata on loaded single-layer terrain
         // and distant LOD terrain chunks under Physical lighting (#6176).
         let terrain_macro_def: &[&str] = if crate::authored::physical_pbr()
@@ -1762,7 +1777,7 @@ impl MaterialExtension for NifSurface {
         let view_defs = crate::authored::view().shader_defs();
         if !(view_defs.is_empty() && metallic_def.is_empty() && mask_def.is_empty() && reflect_def.is_empty() && metal_def.is_empty() && physical_def.is_empty() && sss_def.is_empty() && outfit_def.is_empty() && terrain_macro_def.is_empty()) && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(glint_def).chain(relief_def).chain(folds_def).chain(through_def).chain(women_def).chain(outfit_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
+                fragment.shader_defs.extend(view_defs.iter().chain(metallic_def).chain(mask_def).chain(reflect_def).chain(metal_def).chain(physical_def).chain(sss_def).chain(glint_def).chain(relief_def).chain(folds_def).chain(through_def).chain(women_def).chain(outfit_def).chain(grain_def).chain(terrain_macro_def).map(|d| ShaderDefVal::from(*d)));
             }
         }
         if skin_split_applies(crate::authored::screen_sss_enabled(), descriptor, key.mesh_key, &key.bind_group_data, view_defs.is_empty()) {
@@ -2279,6 +2294,8 @@ impl Plugin for NifMaterialPlugin {
         load_internal_asset!(app, crate::terrain_macro::MACRO_SHADER, "terrain_macro.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_macro.wesl"));
         // The fine relief of skin, imported by nif_material.wesl only with NVF_SKIN_RELIEF.
         load_internal_asset!(app, crate::skin_relief::RELIEF_SHADER, "skin_relief.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/skin_relief.wesl"));
+        // The grain of clothes, imported by nif_material.wesl only with NVF_OUTFIT_GRAIN.
+        load_internal_asset!(app, crate::outfit_grain::GRAIN_SHADER, "outfit_grain.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/outfit_grain.wesl"));
         // Every 3D camera gets the view transmission texture, as each one had before Bevy
         // 0.20 made `ScreenSpaceTransmission` opt-in: the refraction here and the water
         // (nvforever water.rs) read it, and their shaders bind it unconditionally.
@@ -2747,6 +2764,13 @@ mod tests {
         assert_eq!(lane(NifSurface { skin: true, skin_kind: SkinKind::Face, skin_weak_map: true, ..default() }), 1.25);
         assert_eq!(lane(NifSurface { outfit_kind: 1.0, skin_weak_map: true, ..default() }), 1.0, "skin alone");
         assert_eq!(lane(NifSurface { outfit_kind: 3.0, ..default() }), 3.0);
+        assert_eq!(outfit_grain_def(true, &["NVF_OUTFIT"]), [crate::outfit_grain::OUTFIT_GRAIN_DEF]);
+        assert_eq!(outfit_grain_def(false, &["NVF_OUTFIT"]), [""; 0]);
+        assert_eq!(outfit_grain_def(true, &[]), [""; 0]);
+        let last = |s: NifSurface| NifSurfaceUniform::from(&s).terrain.w;
+        assert_eq!(last(NifSurface { outfit_kind: 2.0, outfit_size: 8_300_001.0, ..default() }), 8_300_001.0);
+        assert_eq!(last(NifSurface { skin: true, skin_body: true, ..default() }), 1.0);
+        assert_eq!(last(NifSurface::default()), 0.0);
     }
 
     #[test]

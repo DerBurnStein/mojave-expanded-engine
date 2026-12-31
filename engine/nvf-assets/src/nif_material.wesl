@@ -87,6 +87,7 @@ import bevy_pbr::{
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint_from_derivatives, terrain_pbr_standard};
 @if(NVF_TERRAIN_MACRO && !PREPASS_PIPELINE) import nvf_assets::terrain_macro::terrain_macro_apply;
 @if(NVF_SKIN_SSS && NVF_SKIN_RELIEF && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::skin_relief::skin_relief;
+@if(NVF_OUTFIT && NVF_OUTFIT_GRAIN && NVF_PHYSICAL_PBR && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::outfit_grain::{outfit_grain, outfit_picture_size};
 
 @if(PREPASS_PIPELINE) import bevy_pbr::{
     prepass::io::{VertexOutput, FragmentOutput},
@@ -1440,7 +1441,7 @@ fn nif_fragment(
                 r_out = mix(r_out, mix(0.46, 0.24, m), outfit_metal);
                 cav_occ = mix(0.45, 1.0, m) * saturate(1.0 - 1.4 * outfit_tilt);
                 cloth_sheen = 0.0;
-                @if(VERTEX_UVS_A) {
+                @if(!NVF_OUTFIT_GRAIN && VERTEX_UVS_A) {
                     let leather_bump = micro_uv_bump(outfit_uv, 220.0, detail_dp_dx, detail_dp_dy, detail_duv_dx, detail_duv_dy, pbr_input.N);
                     pbr_input.N = normalize(pbr_input.N + leather_bump.xyz * (0.075 * detail_fade * (1.0 - outfit_metal)));
                     r_out = clamp(r_out + (leather_bump.w - 0.5) * 0.14 * detail_fade, 0.16, 0.96);
@@ -1460,7 +1461,7 @@ fn nif_fragment(
                 }
                 cav_occ = mix(0.55, 1.0, m) * saturate(1.0 - 1.1 * outfit_tilt);
                 cloth_sheen = (0.48 * (1.0 - 0.65 * m)) * (1.0 - outfit_metal);
-                @if(VERTEX_UVS_A) {
+                @if(!NVF_OUTFIT_GRAIN && VERTEX_UVS_A) {
                     let weave_p = outfit_uv * 280.0 * 6.2831853;
                     let w_u = sin(weave_p.x);
                     let w_v = sin(weave_p.y);
@@ -1498,6 +1499,25 @@ fn nif_fragment(
                     let edge_burnish = smoothstep(0.05, 0.25, outfit_tilt) * metal_mask;
                     r_out = clamp(r_out + scratch * 0.12 * detail_fade - edge_burnish * 0.06, 0.18, 0.95);
                 }
+            }
+            // Threads, small creases and wear in millimetres on the garment (outfit_grain.wesl), 14.3
+            // to a game unit; the slope goes from the texture's coordinates to the surface as the
+            // skin's relief does. The pixel is a drawn one, the wider way.
+            @if(NVF_OUTFIT_GRAIN && VERTEX_UVS_A) if surface.terrain.w > 0.5 {
+                let grain_size = outfit_picture_size(surface.terrain.w);
+                let grain = outfit_grain(in.uv * grain_size, max(length(detail_duv_dx * grain_size), length(detail_duv_dy * grain_size)), outfit_class);
+                let grain_r1 = cross(detail_dp_dy, pbr_input.N);
+                let grain_r2 = cross(pbr_input.N, detail_dp_dx);
+                let grain_det = dot(detail_dp_dx, grain_r1);
+                if abs(grain_det) >= 1e-12 {
+                    let grain_u = (grain_r1 * detail_duv_dx.x + grain_r2 * detail_duv_dy.x) / grain_det;
+                    let grain_v = (grain_r1 * detail_duv_dx.y + grain_r2 * detail_duv_dy.y) / grain_det;
+                    let grain_tilt = (grain_u * (grain.slope.x * grain_size.x) + grain_v * (grain.slope.y * grain_size.y)) * ((1.0 - outfit_metal) / 14.3);
+                    // No steeper than 45 degrees, however a triangle's texture is squeezed.
+                    pbr_input.N = normalize(pbr_input.N - grain_tilt / max(1.0, length(grain_tilt)));
+                }
+                r_out = clamp(r_out + grain.roughness * (1.0 - outfit_metal), 0.16, 0.98);
+                pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * mix(grain.tint, 1.0, outfit_metal), pbr_input.material.base_color.a);
             }
             let a_aa = r_out * r_out;
             let a_filtered = sqrt(clamp(a_aa * a_aa + clamp(0.25 * outfit_n_var, 0.0, 0.18), 0.002, 1.0));

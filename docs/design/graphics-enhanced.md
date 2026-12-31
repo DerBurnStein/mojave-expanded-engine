@@ -6888,6 +6888,17 @@ Community Shaders code was read or used (the clean-room rule of #1503).
   cloth's sheen strength in `thickness` for sss.wesl. Body skin (`is_body_skin_shape`:
   not the head) keeps its relief, a faint vascular tint and its concavity occlusion
   [design].
+- **Grain of clothes in millimetres** (`NVF_OUTFIT_GRAIN=1`, read at the start; off by default, its
+  look is not settled) [design]: one picture covers a whole suit, 1.5 to 3.7 m of it, so on
+  somebody one talks to a texel is several drawn pixels wide [observed: the size of the pictures on
+  the clothes most people wear]. The procedural grain above does not fill that in: its slope lacks
+  the number of its repeats, so the twill tilts the normal by a few hundredths of a degree and has
+  threads of 5 to 13 mm [checked: nvf-shader-tests `outfit_grain.rs`]. In its place
+  outfit_grain.wesl makes threads of 1.3 and 3.4 mm down and across, small creases 9 and 21 mm apart
+  and patches of wear on cloth; pebbles, creases and uneven shine on leather; nothing on metal. The
+  true size comes from the shape's own triangles (`picture_size.rs`) and rides in the material's
+  spare number (`outfit_grain.rs` `lane`). Each part fades out as its cells come near two drawn
+  pixels, and shape, colour and shine stay the same on average. No picture, no binding.
 | Constant | Value | Tag and basis |
 |---|---|---|
 | skin profile (`sss/screen.rs` `PROFILE`, `sss.rs` tests `GAUSSIANS`) | six Gaussians, 0.0064-7.41 mm² | [documented: d'Eon and Luebke 2007, GPU Gems 3 ch. 14] |
