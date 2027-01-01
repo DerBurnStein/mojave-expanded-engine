@@ -519,6 +519,8 @@ pub struct Sprint {
     was_held: bool,
     /// Toggle: a press started a sprint that no stop has ended yet.
     latched: bool,
+    /// Hold: the control is down since a press that asked for a sprint while it is held.
+    holding: bool,
     winded: Winded,
     /// This sprint's seconds and AP spent (for the log at its end).
     pub seconds: f32,
@@ -578,16 +580,15 @@ impl Sprint {
         // Hold: the control held asks for a sprint. Toggle: a new press switches it on, or
         // off again; a press while it cannot sprint does nothing (a stop clears it below).
         let mut pressed_off = false;
-        let wanted = if i.toggle {
-            if pressed {
-                pressed_off = self.latched;
-                self.latched = !self.latched;
-            }
-            self.latched
-        } else {
-            self.latched = false;
-            i.held
-        };
+        // The press decides which of the two it is: another device touched in mid-sprint
+        // (Toggle on Controller, and the mouse moves) changes nothing until the next press.
+        if pressed {
+            pressed_off = i.toggle && self.latched;
+            self.latched = i.toggle && !self.latched;
+            self.holding = !i.toggle;
+        }
+        self.holding &= i.held;
+        let wanted = self.latched || self.holding;
         if !wanted || !drain_ap {
             self.spent_out = false;
         }
@@ -1302,6 +1303,32 @@ mod tests {
         s.update(held(ap));
         let st = s.update(SprintInput { held: false, ..held(ap) });
         assert_eq!(st.ended, Some(Blocked::KeyLetGo));
+    }
+
+    #[test]
+    fn another_device_in_mid_sprint_does_not_end_it() {
+        let ap = Some(Ap { now: 500.0, max: 500.0 });
+        // Started with the stick's click; then the mouse moves (the keyboard holds).
+        let mut s = Sprint::default();
+        tap(&mut s, ap, 0.5);
+        let keyboard = SprintInput { held: false, ..held(ap) };
+        assert!(run(&mut s, keyboard, 1.0).iter().all(|st| st.ended.is_none()) && s.sprinting);
+        // The click again ends it, and so does a stop on the other device.
+        assert_eq!(s.update(toggle(true, ap)).ended, Some(Blocked::PressedAgain));
+        run(&mut s, toggle(false, ap), 0.5);
+        tap(&mut s, ap, 0.5);
+        assert_eq!(s.update(SprintInput { aiming: true, ..keyboard }).ended, Some(Blocked::Aiming));
+        run(&mut s, keyboard, 0.5);
+        assert!(!s.sprinting, "a stop needs a new press");
+        // A press of the key while it runs: from there on it is held.
+        tap(&mut s, ap, 0.5);
+        assert!(run(&mut s, held(ap), 0.5).iter().all(|st| st.ended.is_none()));
+        assert_eq!(s.update(keyboard).ended, Some(Blocked::KeyLetGo));
+        // Held on the keyboard; then the stick moves: it runs on until the key is let go.
+        let mut s = Sprint::default();
+        run(&mut s, held(ap), 0.5);
+        assert!(run(&mut s, toggle(true, ap), 0.5).iter().all(|st| st.ended.is_none()) && s.sprinting);
+        assert_eq!(s.update(toggle(false, ap)).ended, Some(Blocked::KeyLetGo));
     }
 
     #[test]
