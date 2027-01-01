@@ -2428,6 +2428,7 @@ impl Plugin for NifMaterialPlugin {
         // Landscape anti-tiling (terrain_sampling.rs), imported by nvforever's terrain.wesl
         // and by this crate's nif_material.wesl only with TERRAIN_ANTI_TILING.
         load_internal_asset!(app, crate::terrain_sampling::SAMPLING_SHADER, "terrain_sampling.wesl", |_, _| crate::terrain_sampling::sampling_shader());
+        load_internal_asset!(app, crate::terrain_steep::STEEP_SHADER, "terrain_steep.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_steep.wesl"));
         load_internal_asset!(app, crate::terrain_sampling::PBR_SHADER, "terrain_pbr.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_pbr.wesl"));
         load_internal_asset!(app, crate::terrain_macro::MACRO_SHADER, "terrain_macro.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/terrain_macro.wesl"));
         load_internal_asset!(app, crate::nif_contact::CONTACT_SHADER, "nif_contact.wesl", |s, _| Shader::from_wesl(s, "embedded://nvf_assets/nif_contact.wesl"));
@@ -4511,6 +4512,8 @@ mod tests {
             "let detail_dp_dy = dpdy(camera_p);",
             "let terrain_fp = terrain_footprint_from_derivatives(in.world_position, dpdx(camera_p), dpdy(camera_p), nif_surface(in.instance_index).terrain.x, standard_material(in.instance_index).uv_transform);",
             "let surface_footprint = DetailFootprint(dpdx(in.uv), dpdy(in.uv), dpdx(camera_p), dpdy(camera_p));",
+            "let steep_dx = dpdx(camera_p);",
+            "let steep_dy = dpdy(camera_p);",
         ];
         // Taken where the other derivatives are: nif_fragment's top level, before the
         // visibility dither, every discard and every block; each site after it.
@@ -4530,7 +4533,7 @@ mod tests {
             assert_eq!(shader.matches(site).count(), 1, "{site}");
         }
         let code_uses: usize = shader.lines().filter(|l| !l.trim_start().starts_with("//")).map(|l| l.matches("camera_p").count()).sum();
-        assert_eq!(code_uses, 2 + 11 + 4, "camera_p: its two statements and the sites' uses (the two iris shifts' and the two footprints' two each), no other");
+        assert_eq!(code_uses, 2 + 13 + 4, "camera_p: its two statements and the sites' uses (the two iris shifts' and the two footprints' two each), no other");
         // The soft fade's facings: the surface behind at the prepass depth, the shape's own at
         // its frag coord, both camera-relative outside a ray-traced shader; inside one, the
         // absolute facings as on main.

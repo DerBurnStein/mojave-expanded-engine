@@ -853,6 +853,31 @@ fn terrain_parallax_composes_with_every_folded_variant_and_is_absent_without_its
     compose(&modules, entry, &terrain_defs(true, true, false, false, true));
 }
 
+/// Steep ground (nvf-assets terrain_steep.rs) composes with both bindings, in every variant of
+/// the anti-tiled ground, and leaves no trace without its definition.
+#[test]
+fn terrain_composes_with_steep_ground_and_holds_nothing_of_it_without_the_def() {
+    let modules = terrain_modules();
+    let entry = "embedded://nvforever/terrain.wesl";
+    for bindless in [false, true] { for height in [false, true] { for physical in [false, true] {
+        let mut defs = terrain_defs(bindless, false, height, true, false);
+        defs.push("STANDARD_MATERIAL_NORMAL_MAP".into());
+        if physical {
+            defs.push("NVF_PHYSICAL_PBR".into());
+        }
+        let key = format!("bindless={bindless} height={height} physical={physical}");
+        let off = compose(&modules, entry, &defs);
+        assert!(!["steep_shares", "steep_side", "steep_dx", "from_above"].iter().any(|s| off.contains(s)), "{key}");
+        defs.push(nvf_assets::terrain_steep::STEEP_DEF.into());
+        let on = compose(&modules, entry, &defs);
+        assert!(on.contains("steep_side") && on.contains("terrain_steep_footprint"), "{key}");
+        assert_eq!(texture_bindings(&on), texture_bindings(&off), "{key}: no texture that the ground did not have");
+        // A quadrant of its base alone has no second coordinate.
+        let defs: Vec<ShaderDefVal> = defs.into_iter().filter(|d| *d != ShaderDefVal::from("VERTEX_UVS_B")).collect();
+        compose(&modules, entry, &defs);
+    }}}
+}
+
 /// #7343 ("with anti-tiling off, exactly as before"; "with Terrain parallax off nothing
 /// changes"): terrain.wesl as it was before the march over the anti-tiling taps is rebuilt
 /// from today's file by taking that change's code back out (each piece found once: the march

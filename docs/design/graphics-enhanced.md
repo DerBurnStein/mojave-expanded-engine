@@ -1321,6 +1321,19 @@ LOD noise are prior art only; no code was taken from any of them.
   two or three reads are mixed on a small scale, and that long shapes are cut up more.
   The number is put into the module's text, so neither value adds work to the shader, and the
   number of reads is the same. Which one looks better is not settled.
+- **Steep ground** (`NVF_STEEP_GROUND=1`, read once at the start; off otherwise) [design].
+  The textures lie from above, so a slope draws them out by 1 / cos of its angle: 1.6 times
+  at 50 degrees, 3 times at 70, which looks like straw. With the switch the ground between 35
+  and 50 degrees goes over to the same textures at the same size on the world's two upright
+  planes, mixed by the normal's fourth power, and from 50 degrees on nothing is read from
+  above. Most steep pixels then read one plane instead of another; two where the slope faces
+  between the planes, and one more between the two angles. No texture is drawn out more than
+  1.85 times there. The normal maps' frame is the plane's own direction laid into the surface.
+  Both draws have it (terrain.wesl `steep_side`, terrain_pbr.wesl `terrain_pbr_steep`), with
+  height blending taken from the texels read on that plane. The fine pictures of surface
+  detail and the parallax, which also lie from above, fade out with the share read from
+  above. Not covered: ground without anti-tiling, the distant ground, and the ground's colour
+  at the foot of a mesh.
 - **Hex3.** All three corners as hex cells, offsets and rotations, the barycentric
   weights to the fourth power made to sum to 1. Continuous (a corner's weight is 0 on
   the edge across from it). The curve narrows the blend; it is not a histogram transform

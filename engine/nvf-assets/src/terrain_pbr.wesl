@@ -29,6 +29,7 @@ import bevy_pbr::{
 @if(BINDLESS) import bevy_pbr::render::pbr_bindings::{material_indices, material_array};
 @if(!BINDLESS) import bevy_pbr::render::pbr_bindings;
 import nvf_assets::terrain_sampling::{TerrainFootprint, TerrainTaps, terrain_hex3, terrain_sample_diffuse, terrain_sample_normal, terrain_normal_tap, terrain_unit_normal, terrain_world_normal, terrain_world_uv};
+@if(TERRAIN_STEEP) import nvf_assets::terrain_steep::{steep_shares, steep_along, steep_uv, steep_tangent};
 
 // The fragment's footprint: its texture coordinate from where it is (u = game x / repeat,
 // v = game y / repeat, as the meshes carry it) through the material's coordinate transform,
@@ -209,6 +210,63 @@ fn terrain_pbr_standard(in: VertexOutput, is_front: bool, fp: TerrainFootprint) 
         let tbn = calculate_tbn_mikktspace(p.world_normal, in.world_tangent);
         p.N = terrain_world_normal(tbn, terrain_base_normal(in.instance_index, standard.flags, taps, fp), terrain_back_face(p, is_front));
     }
+    return terrain_pbr_occlusion(p, n_pre);
+}
+
+// The footprint on an upright plane of steep ground whose textures run `along`
+// (terrain_steep.wesl), from the position's screen derivatives; the landscape's coordinate
+// transform is the identity (nvforever terrain.rs tests).
+@if(TERRAIN_STEEP) fn terrain_steep_footprint(world: vec3<f32>, dp_dx: vec3<f32>, dp_dy: vec3<f32>, along: vec3<f32>, repeat: f32) -> TerrainFootprint {
+    let mip_scale = exp2(view.mip_bias);
+    return TerrainFootprint(steep_uv(world, along, repeat), steep_uv(dp_dx, along, repeat) * mip_scale, steep_uv(dp_dy, along, repeat) * mip_scale);
+}
+
+// The frame of that plane's normal maps, of the same hand as the mesh's own.
+@if(TERRAIN_STEEP) fn terrain_steep_frame(normal: vec3<f32>, tangent: vec4<f32>, along: vec3<f32>) -> mat3x3<f32> {
+    return calculate_tbn_mikktspace(normal, vec4(steep_tangent(normal, along), tangent.w));
+}
+
+// `terrain_pbr_standard` with steep ground's textures on the upright planes. Level ground is
+// that very function's.
+@if(TERRAIN_STEEP) fn terrain_pbr_steep(in: VertexOutput, is_front: bool, fp: TerrainFootprint, dp_dx: vec3<f32>, dp_dy: vec3<f32>, repeat: f32) -> PbrInput {
+    let plain = normalize(in.world_normal);
+    var shares = steep_shares(plain);
+    if shares.x >= 1.0 {
+        return terrain_pbr_standard(in, is_front, fp);
+    }
+    let standard = terrain_standard_material(in.instance_index);
+    var p = terrain_pbr_begin(in, is_front, standard);
+    let n_pre = p.N;
+    p.N = normalize(p.world_normal);
+    let blended = (standard.flags & STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS) == STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND;
+    if blended && p.material.base_color.a == 0.0 {
+        return terrain_pbr_occlusion(p, n_pre);
+    }
+    var colour = vec3(0.0);
+    var normal = vec3(0.0);
+    for (var side = 0u; side < 3u; side += 1u) {
+        if shares[side] <= 0.0 {
+            continue;
+        }
+        var at = fp;
+        let along = steep_along(plain, side);
+        if side > 0u {
+            at = terrain_steep_footprint(in.world_position.xyz, dp_dx, dp_dy, along, repeat);
+        }
+        let taps = terrain_taps(at.uv);
+        colour += shares[side] * terrain_base_diffuse(in.instance_index, standard.flags, taps, at).rgb;
+        var n = p.N;
+        @if(VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
+            var tbn = calculate_tbn_mikktspace(p.world_normal, in.world_tangent);
+            if side > 0u {
+                tbn = terrain_steep_frame(plain, in.world_tangent, along);
+            }
+            n = terrain_world_normal(tbn, terrain_base_normal(in.instance_index, standard.flags, taps, at), terrain_back_face(p, is_front));
+        }
+        normal += shares[side] * n;
+    }
+    p.material.base_color = vec4(p.material.base_color.rgb * colour, p.material.base_color.a);
+    p.N = select(p.N, normalize(normal), dot(normal, normal) > 1e-12);
     return terrain_pbr_occlusion(p, n_pre);
 }
 

@@ -85,6 +85,7 @@ import bevy_pbr::{
 @if(PREPASS_COVERAGE) import nvf_assets::coverage::{edge_share, sample_mask};
 @if(NVF_SURFACE_WEATHER && !PREPASS_PIPELINE) import nvf_assets::terrain_pbr::{wet_ground, wet_clothing};
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint_from_derivatives, terrain_pbr_standard};
+@if(TERRAIN_ANTI_TILING && TERRAIN_STEEP) import nvf_assets::terrain_pbr::terrain_pbr_steep;
 @if(NVF_TERRAIN_MACRO && !PREPASS_PIPELINE) import nvf_assets::terrain_macro::terrain_macro_apply;
 @if(NVF_SURFACE_DETAIL && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::surface_detail::{DetailFootprint, detail_fade, detail_surface};
 @if(NVF_SURFACE_PLACE && VERTEX_UVS_A && !PREPASS_PIPELINE) import nvf_assets::surface_place::{PlaceFootprint, place_kind, place_lookup_of, place_surface, place_tint};
@@ -1225,6 +1226,9 @@ fn nif_fragment(
     // coordinate's change across a pixel from the camera-relative position's (terrain_pbr.wesl
     // `terrain_footprint_from_derivatives`), not from a coordinate made of the absolute one.
     @if(TERRAIN_ANTI_TILING) let terrain_fp = terrain_footprint_from_derivatives(in.world_position, dpdx(camera_p), dpdy(camera_p), nif_surface(in.instance_index).terrain.x, standard_material(in.instance_index).uv_transform);
+    // Steep ground's (nvf_assets terrain_steep.wesl) is made on other planes from the same change.
+    @if(TERRAIN_ANTI_TILING && TERRAIN_STEEP) let steep_dx = dpdx(camera_p);
+    @if(TERRAIN_ANTI_TILING && TERRAIN_STEEP) let steep_dy = dpdy(camera_p);
     // Pre-integrated skin curvature (NVF_SKIN_SSS). A skin mesh carries its own, per vertex,
     // in mm^-1 (UV_1 x, nvf-assets skin_curvature.rs); one without falls back to a
     // screen-space estimate, taken in uniform control flow before any discard
@@ -1303,7 +1307,8 @@ fn nif_fragment(
         vin.color = vec4(vertex_light, in.color.a);
     }
     @if(!TERRAIN_ANTI_TILING) var pbr_input = pbr_input_from_standard_material(vin, is_front);
-    @if(TERRAIN_ANTI_TILING) var pbr_input = terrain_pbr_standard(vin, is_front, terrain_fp);
+    @if(TERRAIN_ANTI_TILING && !TERRAIN_STEEP) var pbr_input = terrain_pbr_standard(vin, is_front, terrain_fp);
+    @if(TERRAIN_ANTI_TILING && TERRAIN_STEEP) var pbr_input = terrain_pbr_steep(vin, is_front, terrain_fp, steep_dx, steep_dy, nif_surface(in.instance_index).terrain.x);
     // A landscape layer's alpha without its texture's (terrain_pbr_standard's is already so).
     @if(TERRAIN_LAYER && !TERRAIN_ANTI_TILING) pbr_input.material.base_color.a = standard_material(in.instance_index).base_color.a;
     @if(TERRAIN_LAYER && !TERRAIN_ANTI_TILING && VERTEX_COLORS) pbr_input.material.base_color.a *= vin.color.a;

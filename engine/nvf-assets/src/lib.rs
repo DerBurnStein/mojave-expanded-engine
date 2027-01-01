@@ -46,6 +46,7 @@ pub mod skin_thickness;
 pub mod tangents;
 pub mod terrain_macro;
 pub mod terrain_sampling;
+pub mod terrain_steep;
 pub mod texture;
 pub mod texture_namers;
 pub mod tone_input;

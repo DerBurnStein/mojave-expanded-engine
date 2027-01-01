@@ -81,7 +81,8 @@ pub fn repeat_valid(repeat: f32) -> bool {
 /// The main-pass fragment definitions of an anti-tiled landscape pipeline:
 /// `TERRAIN_ANTI_TILING` and
 /// `TERRAIN_SEPARATE` for the terrain's own NifMaterial draws (`separate`), which the
-/// pipeline log reads to tell the two paths apart. The prepass and the shadows draw the same
+/// pipeline log reads to tell the two paths apart; with the switch for steep ground its own
+/// ([`crate::terrain_steep`]). The prepass and the shadows draw the same
 /// depth either way and are left alone.
 pub fn anti_tiling_defs(descriptor: &mut RenderPipelineDescriptor, separate: bool) {
     if descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
@@ -92,6 +93,7 @@ pub fn anti_tiling_defs(descriptor: &mut RenderPipelineDescriptor, separate: boo
     if separate {
         fragment.shader_defs.push("TERRAIN_SEPARATE".into());
     }
+    crate::terrain_steep::steep_def(&mut fragment.shader_defs, crate::terrain_steep::wanted());
 }
 
 #[cfg(test)]

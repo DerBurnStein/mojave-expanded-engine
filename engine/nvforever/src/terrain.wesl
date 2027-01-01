@@ -83,6 +83,8 @@ import bevy_pbr::{
 @if(TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_footprint, terrain_taps, terrain_pbr_begin, terrain_pbr_occlusion, terrain_base_diffuse, terrain_base_normal, terrain_base_textured, terrain_flip_y, terrain_back_face};
 @if(TERRAIN_ANTI_TILING && BINDLESS) import nvf_assets::terrain_pbr::{terrain_bindless_diffuse, terrain_bindless_normal};
 // Surface detail: the fine pictures shared by kind of surface (nvf_assets surface_detail.rs).
+@if(TERRAIN_STEEP) import nvf_assets::terrain_steep::{steep_shares, steep_along};
+@if(TERRAIN_STEEP) import nvf_assets::terrain_pbr::{terrain_steep_footprint, terrain_steep_frame};
 @if(NVF_GROUND_DETAIL) import nvf_assets::surface_detail::{detail_fade, detail_ground};
 @if(NVF_GROUND_DETAIL && !TERRAIN_HEIGHT_BLEND && !TERRAIN_PARALLAX) import nvforever::terrain_weights::terrain_ordered_shares;
 // NVForever surface buffer, the general writer's encoding (#8634).
@@ -819,6 +821,84 @@ const PARALLAX_RELIEF_STEPS: u32 = 4u;
     }
 }
 
+// One upright plane of steep ground (nvf_assets terrain_steep.wesl): the base and the layers
+// mixed as the anti-tiled path below mixes them from above, with the painted opacities and,
+// under height blending, the heights of the texels read here.
+@if(TERRAIN_STEEP) struct SteepSide {
+    colour: vec3<f32>,
+    normal: vec3<f32>,
+    // How much of the base and of each layer is seen.
+    seen: array<f32, 7>,
+    // Those shares' heights, summed: what wet ground takes for its basins.
+    height: f32,
+}
+
+@if(TERRAIN_STEEP) fn steep_side(instance_index: u32, flags: u32, counts: vec4<u32>, painted: array<f32, 6>, plain: vec3<f32>, frame: mat3x3<f32>, fp: TerrainFootprint) -> SteepSide {
+    var opacity = painted;
+    let taps = terrain_taps(fp.uv);
+    let n = min(counts.x, 6u);
+    var raw = array<vec4<f32>, 7>(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    var w = array<f32, 7>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    var remaining = 1.0;
+    for (var i = i32(n) - 1; i >= 0; i -= 1) {
+        if remaining == 0.0 {
+            break;
+        }
+        let k = u32(i);
+        let o = saturate(opacity[k]);
+        if o == 0.0 {
+            continue;
+        }
+        raw[k + 1u] = layer_diffuse_antitiled(k, instance_index, taps, fp);
+        w[k + 1u] = o * remaining;
+        remaining *= 1.0 - o;
+    }
+    w[0] = remaining;
+    if w[0] != 0.0 {
+        raw[0] = terrain_base_diffuse(instance_index, flags, taps, fp);
+    }
+    var out: SteepSide;
+    out.seen = w;
+    out.height = 0.0;
+    @if(TERRAIN_HEIGHT_BLEND) {
+        let params = height_params(instance_index);
+        var height = array<f32, 7>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        if w[0] != 0.0 && terrain_base_textured(flags) {
+            height[0] = terrain_height(raw[0].rgb, base_reference(instance_index, vec2(0.5), vec2(0.0), vec2(0.0), 0.0), params.y);
+        }
+        for (var k = 0u; k < n; k += 1u) {
+            if w[k + 1u] != 0.0 {
+                height[k + 1u] = terrain_height(raw[k + 1u].rgb, layer_reference(k, instance_index, vec2(0.5), vec2(0.0), vec2(0.0), 0.0), params.y);
+            }
+        }
+        out.seen = terrain_height_weights(w, height, params.x);
+        for (var j = 0u; j <= n; j += 1u) {
+            out.height += out.seen[j] * height[j];
+        }
+    }
+    out.colour = vec3(0.0);
+    out.normal = vec3(0.0);
+    if out.seen[0] != 0.0 {
+        out.colour += out.seen[0] * raw[0].rgb;
+        var base_n = plain;
+        @if(VERTEX_TANGENTS && STANDARD_MATERIAL_NORMAL_MAP) {
+            base_n = terrain_world_normal(frame, terrain_base_normal(instance_index, flags, taps, fp), false);
+        }
+        out.normal += out.seen[0] * base_n;
+    }
+    for (var k = 0u; k < n; k += 1u) {
+        if out.seen[k + 1u] != 0.0 {
+            out.colour += out.seen[k + 1u] * raw[k + 1u].rgb;
+            var layer_n = plain;
+            @if(VERTEX_TANGENTS) if (counts.y & (1u << k)) != 0u {
+                layer_n = terrain_world_normal(frame, layer_normal_antitiled(k, instance_index, taps, fp, layer_two_component(counts.y, k), terrain_flip_y(flags)), false);
+            }
+            out.normal += out.seen[k + 1u] * layer_n;
+        }
+    }
+    return out;
+}
+
 @fragment
 fn fragment(
     vertex: VertexOutput,
@@ -828,6 +908,9 @@ fn fragment(
     // Anti-tiling's footprint first, while every fragment of the quad runs (screen
     // derivatives; nothing has been discarded or branched on yet).
     @if(TERRAIN_ANTI_TILING) let fp = terrain_footprint(in.world_position, layer_repeat(in.instance_index), standard_material(in.instance_index).uv_transform);
+    // And the position's change, for steep ground's upright planes.
+    @if(TERRAIN_STEEP) let steep_dx = dpdx(in.world_position.xyz);
+    @if(TERRAIN_STEEP) let steep_dy = dpdy(in.world_position.xyz);
     // Parallax's footprint, likewise before any branch: log2 of texture-coordinate units per
     // pixel at the plain coordinate (the one worked out below), with the view's mip bias.
     // Its gradients, scaled by the mip bias as anti-tiling's (a gradient read takes no bias of
@@ -980,6 +1063,8 @@ fn fragment(
     let counts = layer_counts(in.instance_index);
     // How much of the base and of each layer is seen here, for the fine pictures.
     @if(NVF_GROUND_DETAIL) var seen = array<f32, 7>(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    // How much of the ground is read from above: what else lies from above fades with it.
+    @if(TERRAIN_STEEP) var from_above = 1.0;
     @if(VERTEX_UVS_A) {
         let standard = standard_material(in.instance_index);
         let uv = (standard.uv_transform * vec3(in.uv, 1.0)).xy;
@@ -1128,6 +1213,12 @@ fn fragment(
             var raw = array<vec4<f32>, 7>(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
             var w = array<f32, 7>(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
             var remaining = 1.0;
+            // Steep ground (nvf_assets terrain_steep.wesl): nothing is read from above there.
+            @if(TERRAIN_STEEP) var steep = steep_shares(plain);
+            @if(TERRAIN_STEEP) from_above = steep.x;
+            @if(TERRAIN_STEEP) if steep.x == 0.0 {
+                remaining = 0.0;
+            }
             for (var i = i32(n) - 1; i >= 0; i -= 1) {
                 if remaining == 0.0 {
                     break;
@@ -1204,6 +1295,10 @@ fn fragment(
             // texture contributes. Layer normals in the frame the ordinary path uses.
             var colour_sum = vec3(0.0);
             var normal_sum = vec3(0.0);
+            // Height weights of nothing are the base's alone.
+            @if(TERRAIN_STEEP) if steep.x == 0.0 {
+                f[0] = 0.0;
+            }
             if f[0] != 0.0 {
                 colour_sum += f[0] * raw[0].rgb * tinted;
                 var base_n = plain;
@@ -1220,6 +1315,32 @@ fn fragment(
                         layer_n = terrain_world_normal(tbn, layer_normal_antitiled(k, in.instance_index, taps, fp, layer_two_component(counts.y, k), terrain_flip_y(flags)), false);
                     }
                     normal_sum += f[k + 1u] * layer_n;
+                }
+            }
+            @if(TERRAIN_STEEP) if steep.x < 1.0 {
+                colour_sum *= steep.x;
+                normal_sum *= steep.x;
+                for (var j = 0u; j < 7u; j += 1u) {
+                    f[j] *= steep.x;
+                }
+                @if(NVF_SURFACE_WEATHER && !SURFACE_BAKE) weather_colour_depth *= steep.x;
+                for (var side = 1u; side < 3u; side += 1u) {
+                    let share = steep[side];
+                    if share <= 0.0 {
+                        continue;
+                    }
+                    let along = steep_along(plain, side);
+                    var steep_frame = mat3x3(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
+                    @if(VERTEX_TANGENTS) steep_frame = terrain_steep_frame(plain, in.world_tangent, along);
+                    let steep_fp = terrain_steep_footprint(in.world_position.xyz, steep_dx, steep_dy, along, layer_repeat(in.instance_index));
+                    let on = steep_side(in.instance_index, flags, counts, opacity, plain, steep_frame, steep_fp);
+                    colour_sum += share * on.colour * tinted;
+                    normal_sum += share * on.normal;
+                    var on_seen = on.seen;
+                    for (var j = 0u; j < 7u; j += 1u) {
+                        f[j] += share * on_seen[j];
+                    }
+                    @if(NVF_SURFACE_WEATHER && !SURFACE_BAKE) weather_colour_depth -= share * on.height;
                 }
             }
             @if(NVF_GROUND_DETAIL) seen = f;
@@ -1240,7 +1361,8 @@ fn fragment(
     // Surface detail [design]: the fine picture shared by all surfaces of one kind, as on NIF
     // shapes (nif_material.wesl), for each kind among the textures seen here.
     @if(NVF_GROUND_DETAIL) {
-        let detail_share = detail_fade(length(in.from_eye));
+        @if(!TERRAIN_STEEP) let detail_share = detail_fade(length(in.from_eye));
+        @if(TERRAIN_STEEP) let detail_share = detail_fade(length(in.from_eye)) * from_above;
         if detail_share > 0.0 && (counts.z >> 4u) != 0u {
             let ground = detail_ground(counts.z >> 4u, seen, view.world_position.xz, in.from_eye.xz, detail_dx, detail_dy, detail_share, exp2(view.mip_bias), pbr_input.N, pbr_input.material.perceptual_roughness);
             pbr_input.material.base_color = vec4(pbr_input.material.base_color.rgb * ground.colour, 1.0);
@@ -1273,9 +1395,11 @@ fn fragment(
         pbr_input.material.perceptual_roughness = clamp(sqrt(t_af), t_r, 0.99);
     }
 
+    @if(TERRAIN_STEEP) let steep_lit = pbr_input.directional_shadow_factor;
     @if(TERRAIN_PARALLAX && NVF_PHYSICAL_PBR && VERTEX_UVS_A && VERTEX_TANGENTS) {
         pbr_input.directional_shadow_factor *= parallax_self_shadow(in.instance_index, pom_shadow_taps, in.world_position, calculate_tbn_mikktspace(in.world_normal, in.world_tangent), pom_shadow_w, min(counts.x, 6u), pom_shadow_footprint);
     }
+    @if(TERRAIN_STEEP) pbr_input.directional_shadow_factor = mix(steep_lit, pbr_input.directional_shadow_factor, from_above);
     var out: FragmentOutput;
     @if(NVF_SURFACE_WEATHER && !SURFACE_BAKE) if globals.surface_weather != 0u {
         var relief = vec2(0.0);
@@ -1298,6 +1422,7 @@ fn fragment(
                 let depth = parallax_depth_at_taps(in.instance_index, pom_shadow_taps, vec2(0.0),
                     pom_shadow_w, layer_count, mapped, pom_shadow_footprint);
                 relief = vec2(depth - 0.5 * coverage, coverage);
+                @if(TERRAIN_STEEP) relief *= from_above;
             }
         }
         pbr_input = wet_ground(pbr_input, pbr_input.specular_occlusion, relief, weather_colour_depth);
