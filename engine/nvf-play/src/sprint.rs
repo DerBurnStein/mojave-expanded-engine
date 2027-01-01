@@ -519,8 +519,8 @@ pub struct Sprint {
     was_held: bool,
     /// Toggle: a press started a sprint that no stop has ended yet.
     latched: bool,
-    /// Hold: the control is down since a press that asked for a sprint while it is held.
-    holding: bool,
+    /// The last press was one that toggles ([`Self::toggles`]).
+    press_toggles: bool,
     winded: Winded,
     /// This sprint's seconds and AP spent (for the log at its end).
     pub seconds: f32,
@@ -571,6 +571,17 @@ impl Sprint {
         })
     }
 
+    /// Whether the control toggles this frame ([`SprintInput::toggle`]), asked before
+    /// [`Self::update`]. Toggle on Controller goes by the device of the press: another one
+    /// touched in mid-sprint (the mouse moves) changes nothing until the next press.
+    pub fn toggles(&mut self, mode: SprintMode, device: crate::bindings::InputDevice, held: bool) -> bool {
+        let now = mode.toggles(device);
+        if held && !self.was_held {
+            self.press_toggles = now;
+        }
+        if mode == SprintMode::PadToggle && (self.latched || held) { self.press_toggles } else { now }
+    }
+
     /// One frame: whether the player sprints, the AP to spend, the share and out of breath.
     pub fn update(&mut self, i: SprintInput) -> SprintStep {
         let dt = i.dt.max(0.0);
@@ -580,15 +591,16 @@ impl Sprint {
         // Hold: the control held asks for a sprint. Toggle: a new press switches it on, or
         // off again; a press while it cannot sprint does nothing (a stop clears it below).
         let mut pressed_off = false;
-        // The press decides which of the two it is: another device touched in mid-sprint
-        // (Toggle on Controller, and the mouse moves) changes nothing until the next press.
-        if pressed {
-            pressed_off = i.toggle && self.latched;
-            self.latched = i.toggle && !self.latched;
-            self.holding = !i.toggle;
-        }
-        self.holding &= i.held;
-        let wanted = self.latched || self.holding;
+        let wanted = if i.toggle {
+            if pressed {
+                pressed_off = self.latched;
+                self.latched = !self.latched;
+            }
+            self.latched
+        } else {
+            self.latched = false;
+            i.held
+        };
         if !wanted || !drain_ap {
             self.spent_out = false;
         }
@@ -778,11 +790,13 @@ pub fn update(
     // heartbeat may still beat.
     let ap = if god || !(control.sprint_held || sprint.sprinting || sprint.from_sprint) { None } else { player_ap(script.as_deref_mut(), sim.as_deref_mut()) };
     let in_water = phys.as_deref().and_then(|p| p.player.as_ref().map(|c| (p, c))).is_some_and(|(p, c)| c.swimming || p.world.water_surface_at(c.feet[0], c.feet[1]).is_some_and(|w| w - c.feet[2] > WATER_DEPTH));
+    let device = bindings.as_deref().map_or_else(Default::default, |b| b.device);
+    let toggle = sprint.toggles(mode.as_deref().copied().unwrap_or_default(), device, control.sprint_held);
     let step = sprint.update(SprintInput {
         dt: time.delta_secs(),
         on,
         held: control.sprint_held,
-        toggle: mode.as_deref().copied().unwrap_or_default().toggles(bindings.as_deref().map_or_else(Default::default, |b| b.device)),
+        toggle,
         forward: intent.forward,
         right: intent.right,
         sneaking: control.sneak || intent.sneak,
@@ -1307,28 +1321,45 @@ mod tests {
 
     #[test]
     fn another_device_in_mid_sprint_does_not_end_it() {
+        use crate::bindings::InputDevice::{self, Controller, KeyboardMouse};
         let ap = Some(Ap { now: 500.0, max: 500.0 });
-        // Started with the stick's click; then the mouse moves (the keyboard holds).
+        // One frame with the control down or up on a device, as the system asks for it.
+        fn on(s: &mut Sprint, mode: SprintMode, device: InputDevice, down: bool, i: SprintInput) -> SprintStep {
+            let toggle = s.toggles(mode, device, down);
+            s.update(SprintInput { held: down, toggle, ..i })
+        }
+        let pad = SprintMode::PadToggle;
+        // Started with the stick's click and let go; then the mouse moves.
         let mut s = Sprint::default();
-        tap(&mut s, ap, 0.5);
-        let keyboard = SprintInput { held: false, ..held(ap) };
-        assert!(run(&mut s, keyboard, 1.0).iter().all(|st| st.ended.is_none()) && s.sprinting);
-        // The click again ends it, and so does a stop on the other device.
-        assert_eq!(s.update(toggle(true, ap)).ended, Some(Blocked::PressedAgain));
-        run(&mut s, toggle(false, ap), 0.5);
-        tap(&mut s, ap, 0.5);
-        assert_eq!(s.update(SprintInput { aiming: true, ..keyboard }).ended, Some(Blocked::Aiming));
-        run(&mut s, keyboard, 0.5);
+        assert!(on(&mut s, pad, Controller, true, held(ap)).started);
+        for device in [Controller, KeyboardMouse, KeyboardMouse, Controller, KeyboardMouse] {
+            assert_eq!(on(&mut s, pad, device, false, held(ap)).ended, None);
+        }
+        assert!(s.sprinting);
+        // The click again ends it, and so does a stop while the mouse is the device in use.
+        assert_eq!(on(&mut s, pad, Controller, true, held(ap)).ended, Some(Blocked::PressedAgain));
+        on(&mut s, pad, Controller, false, held(ap));
+        assert!(on(&mut s, pad, Controller, true, held(ap)).started);
+        assert_eq!(on(&mut s, pad, KeyboardMouse, false, SprintInput { aiming: true, ..held(ap) }).ended, Some(Blocked::Aiming));
+        on(&mut s, pad, KeyboardMouse, false, held(ap));
         assert!(!s.sprinting, "a stop needs a new press");
-        // A press of the key while it runs: from there on it is held.
-        tap(&mut s, ap, 0.5);
-        assert!(run(&mut s, held(ap), 0.5).iter().all(|st| st.ended.is_none()));
-        assert_eq!(s.update(keyboard).ended, Some(Blocked::KeyLetGo));
-        // Held on the keyboard; then the stick moves: it runs on until the key is let go.
-        let mut s = Sprint::default();
-        run(&mut s, held(ap), 0.5);
-        assert!(run(&mut s, toggle(true, ap), 0.5).iter().all(|st| st.ended.is_none()) && s.sprinting);
-        assert_eq!(s.update(toggle(false, ap)).ended, Some(Blocked::KeyLetGo));
+        // The key pressed while a toggled one runs: from there on it is held.
+        assert!(on(&mut s, pad, Controller, true, held(ap)).started);
+        on(&mut s, pad, Controller, false, held(ap));
+        for _ in 0..3 {
+            assert_eq!(on(&mut s, pad, KeyboardMouse, true, held(ap)).ended, None);
+        }
+        assert_eq!(on(&mut s, pad, KeyboardMouse, false, held(ap)).ended, Some(Blocked::KeyLetGo));
+        // Held on the keyboard; then the stick moves: it runs until the key is let go.
+        assert!(on(&mut s, pad, KeyboardMouse, true, held(ap)).started);
+        for _ in 0..3 {
+            assert_eq!(on(&mut s, pad, Controller, true, held(ap)).ended, None);
+        }
+        assert_eq!(on(&mut s, pad, Controller, false, held(ap)).ended, Some(Blocked::KeyLetGo));
+        // The row changed to Hold is no change of device: a toggled sprint ends.
+        assert!(on(&mut s, pad, Controller, true, held(ap)).started);
+        on(&mut s, pad, Controller, false, held(ap));
+        assert_eq!(on(&mut s, SprintMode::Hold, Controller, false, held(ap)).ended, Some(Blocked::KeyLetGo));
     }
 
     #[test]
