@@ -992,6 +992,17 @@ jump pressed in the air. On, a press up to 0.13 s before the landing jumps there
 to 0.10 s after walking off an edge still jumps (`nvf_play::jump_timing`, before the step's
 controller, whose jump it is).
 
+### 1.4a.8 The sprint's posture
+
+NVF Features › Visual Only's `sprint-posture`, on by default [design]. The data has no sprint
+clip, so the sprint was the run clip played 1.45 times as fast. On, the third-person body
+crosses over (by `StanceMotion::sprint_share`, in step with the run) to a clip made once out
+of its own run clip (`player_body/sprint_clip.rs`): thighs, bent knees and free arms go
+further the way they already go, the chest leans 6° ahead and the neck takes most of it back,
+and with no weapon drawn the elbows bend to about 88°. The feet keep the run clip's height
+(the body moves for it), and the step's greater length is measured from them and taken into
+the clip's speed, so they do not slide. First person, NPCs and every other gait are as before.
+
 ### 1.4a.5 Third-person body motion (owner, 2026-12-07, #6536)
 
 NVF Features › Visual Only, after Camera Motion: the main switch Third-person body motion

@@ -130,7 +130,7 @@ use std::sync::Arc;
 
 /// Layer roles ([`Animator`] tags).
 const TAG_IDLE: u32 = 0;
-const TAG_MOVE: u32 = 10; // + 0 along, + 1 sideways
+const TAG_MOVE: u32 = 10; // + 0 along, + 1 sideways; + 2 more: the sprint's own clip
 const TAG_TURN: u32 = 20;
 const TAG_JUMP: u32 = 30;
 const TAG_LAND: u32 = 31;
@@ -738,6 +738,8 @@ enum ClipKey {
     /// mirror images of each other (`mirror_legs::NOT_MIRRORED`); else `None`, and the set's
     /// own clips play.
     MoveMirrored(Stance, bool, bool, Dir, Option<&'static str>, bool, bool),
+    /// The run ahead (female, the weapon drawn) made into a sprint ([`sprint_clip`]).
+    MoveSprint(bool, Option<&'static str>),
     Aim(Stance, &'static str, Aim, bool),
     Block(Stance, &'static str),
     Holster(Stance, &'static str),
@@ -782,6 +784,7 @@ impl ClipKey {
             ClipKey::Move(Stance::Stand, female, fast, d, w, true, false) => limping_move_clips(female, fast, d, w),
             ClipKey::Move(s, female, fast, d, w, _, _) => move_clips(s, female, fast, d, w),
             ClipKey::MoveMirrored(s, female, fast, d, w, limping, toddler) => ClipKey::Move(s, female, fast, other_side(d), w, limping, toddler).candidates(),
+            ClipKey::MoveSprint(female, w) => ClipKey::Move(Stance::Stand, female, true, Dir::Forward, w, false, false).candidates(),
             ClipKey::Aim(s, p, a, sights) => aim_clips(s, p, a, sights),
             ClipKey::Block(s, p) => block_clips(s, p),
             ClipKey::Holster(s, p) => holster_clips(s, p),
@@ -1299,7 +1302,7 @@ fn apply_script_clips(mut script: Option<ResMut<ScriptState>>, mut state: ResMut
             // The clips' own key times are read again (`Rig::clip`).
             let was = std::mem::replace(&mut rig.script.keys, k.clone());
             let edited = |c: &Option<Arc<ClipInfo>>| c.as_ref().is_some_and(|c| was.has(&c.clip) || k.has(&c.clip));
-            rig.clips.retain(|key, c| !matches!(key, ClipKey::Attack(_, _, _, true) | ClipKey::MoveMirrored(..)) && !edited(c));
+            rig.clips.retain(|key, c| !matches!(key, ClipKey::Attack(_, _, _, true) | ClipKey::MoveMirrored(..) | ClipKey::MoveSprint(..)) && !edited(c));
             rig.clip_info_by_path.retain(|p, c| !p.contains("#over:") && !edited(c));
         }
     }
@@ -2062,6 +2065,19 @@ impl Rig {
                     _ => info!("player {:?} rig: {key:?}: no mirrored clip, the way's own plays", self.view),
                 }
             }
+            self.clips.insert(key, found.clone());
+            return found;
+        }
+        // The run made into a sprint, once (`sprint_clip`), with a script's keys for the run.
+        if let ClipKey::MoveSprint(female, w) = key {
+            let found = self.clip(ctx, ClipKey::Move(Stance::Stand, female, true, Dir::Forward, w, false, false)).and_then(|c| {
+                let with_keys = self.script.keys.has(&c.clip).then(|| {
+                    Arc::new(Clip { text_keys: self.script.keys.keys(FormId::PLAYER_REF.0, &c.clip).to_vec(), ..(*c.clip).clone() })
+                });
+                let made = sprint_clip::sprint_clip(with_keys.as_ref().unwrap_or(&c.clip), &self.animator.skel, w.is_some())?;
+                info!("player {:?} rig: a sprint made of {}, its step {:.2} times as long", self.view, c.path, made.stride);
+                Some(Arc::new(ClipInfo::new(c.path.clone(), Arc::new(made.clip), c.speed.map(|s| s * made.stride))))
+            });
             self.clips.insert(key, found.clone());
             return found;
         }
@@ -3192,6 +3208,8 @@ mod sequence_pose_aid;
 
 #[path = "player_body/mirror_legs.rs"]
 mod mirror_legs;
+#[path = "player_body/sprint_clip.rs"]
+mod sprint_clip;
 #[path = "player_body/sights_shot.rs"]
 mod sights_shot;
 #[path = "player_body/vats_aim.rs"]
@@ -4997,6 +5015,8 @@ struct Frame {
     /// Sprint share (0–1, `nvf_play::stance::StanceMotion::sprint_share`), so [`movement_rate`]
     /// eases the first-person pistol pace out to the ground-speed match over a sprint (#8380).
     sprint_share: f32,
+    /// How far the third-person body is in the sprint's own clip ([`sprint_clip`]), 0–1.
+    sprint_posture: f32,
     /// The attack and reload clips of the weapon, and whether each starts this frame.
     attack: Option<&'static str>,
     reload: Option<&'static str>,
@@ -5372,9 +5392,15 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             }
             let key = ClipKey::Move(f.stance, f.female, f.fast, dir, f.drawn, f.limping, f.toddler);
             let c = if mirrored { rig.clip(ctx, ClipKey::MoveMirrored(f.stance, f.female, f.fast, dir, f.drawn, f.limping, f.toddler)).or_else(|| rig.clip(ctx, key)) } else { rig.clip(ctx, key) };
-            if let Some(c) = c {
-                expected_speed += weight * c.speed.unwrap_or(0.0);
-                want.push((c, TAG_MOVE + i as u32, weight, Mode::Synced));
+            // Running ahead, a sprint crosses over to its own clip by its share.
+            let sprints = dir == Dir::Forward && f.fast && f.sprint_posture > 0.0 && f.stance == Stance::Stand && !f.limping && !f.toddler && rig.view == View::Third && !f.upright;
+            let sprint = if sprints { rig.clip(ctx, ClipKey::MoveSprint(f.female, f.drawn)) } else { None };
+            let share = if sprint.is_some() { f.sprint_posture.min(1.0) } else { 0.0 };
+            for (c, tag, weight) in [(c, TAG_MOVE + i as u32, weight * (1.0 - share)), (sprint, TAG_MOVE + 2 + i as u32, weight * share)] {
+                if let Some(c) = c.filter(|_| weight > 0.0) {
+                    expected_speed += weight * c.speed.unwrap_or(0.0);
+                    want.push((c, tag, weight, Mode::Synced));
+                }
             }
         }
     } else if f.turn_rate.abs() > TURN_RATE && !first_inertia && !nvf_play::tweaks::NO_TURN_CLIP.load(std::sync::atomic::Ordering::Relaxed) {
@@ -7554,6 +7580,7 @@ fn drive_body(
     // Sprint (`sprint_view.rs`): its share (also eases the first-person pistol pace out to the
     // ground-speed match, #8380) and how out of breath it left the player.
     let (sprint_share, winded) = stance_motion.as_deref().map_or((0.0, 0.0), |s| (s.sprint_share, s.winded));
+    let sprint_posture = if third_view && stance_motion.as_deref().is_some_and(|s| s.posture) { sprint_share } else { 0.0 };
     let frame = Frame {
         inertia: smooth,
         pipboy_manual: pip.manual_pose(),
@@ -7591,6 +7618,7 @@ fn drive_body(
         aiming: control.aiming,
         speed: m.speed,
         sprint_share,
+        sprint_posture,
         attack: Some(attack),
         reload,
         jam,

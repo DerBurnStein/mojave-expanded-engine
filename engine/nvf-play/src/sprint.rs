@@ -204,6 +204,8 @@ pub struct SprintTuning {
     pub ap_per_second: f32,
     /// When true, sprinting only drains AP in combat (`sprint-ap-combat-only`).
     pub ap_combat_only: bool,
+    /// The third-person body's own posture in a sprint (`sprint-posture`).
+    pub posture: bool,
     /// Minimum AP required to start sprinting when AP drain applies (`sprint-min-ap`).
     pub min_ap: f32,
     /// When true, reloading does not interrupt or block sprinting (`sprint-while-reloading`).
@@ -224,6 +226,7 @@ impl Default for SprintTuning {
             base_speed: SPRINT_SPEED,
             ap_per_second: SPRINT_AP_PER_SECOND,
             ap_combat_only: false,
+            posture: true,
             min_ap: 0.0,
             while_reloading: false,
             while_swapping: false,
@@ -712,6 +715,15 @@ type SprintWorld<'w> = (
     Option<Res<'w, crate::after_combat::AfterCombat>>,
 );
 
+/// The feature's own state read and written by [`update`], and the settings it goes by.
+type SprintState<'w> = (
+    ResMut<'w, Sprint>,
+    ResMut<'w, StanceMotion>,
+    ResMut<'w, SprintTuning>,
+    Option<Res<'w, SprintMode>>,
+    Option<Res<'w, crate::bindings::Bindings>>,
+);
+
 /// Guest NPCs have no local detection. Use the host's report for that player.
 fn sprint_combat(game: Option<&fnv_game::Game<'_>>, local: bool) -> bool {
     let Some(game) = game.filter(|g| g.coop_guest) else { return local };
@@ -731,7 +743,7 @@ pub fn update(
     (phys, combat, after): SprintWorld<'_>,
     weapon_wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     toddler: Option<Res<crate::player::PlayerToddler>>,
-    (mut sprint, mut stance, mut tuning, mode, bindings): (ResMut<Sprint>, ResMut<StanceMotion>, ResMut<SprintTuning>, Option<Res<SprintMode>>, Option<Res<crate::bindings::Bindings>>),
+    (mut sprint, mut stance, mut tuning, mode, bindings): SprintState<'_>,
     mut script: Option<ResMut<crate::script::ScriptState>>,
     mut sim: Option<ResMut<crate::sim::SimState>>,
     mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>,
@@ -812,6 +824,7 @@ pub fn update(
     stance.sprint_draining_ap = step.draining_ap;
     stance.sprint_share = sprint.share();
     stance.winded = sprint.winded();
+    stance.posture = tuning.posture;
 }
 
 /// INI-only `[Settings]` keys for Sprint engine tuning (read on startup via
@@ -908,6 +921,19 @@ pub(crate) fn add_sprint_settings(app: &mut App) {
             switches: "",
             get: |w| w.resource::<SprintTuning>().ap_combat_only,
             set: |w, on| w.resource_mut::<SprintTuning>().ap_combat_only = on,
+            slider: None,
+        },
+    );
+    add_setting(
+        app,
+        Setting {
+            key: "sprint-posture",
+            group: crate::pause::GROUP_MENUS,
+            label: "Sprint posture",
+            note: "On: in third person a sprint has longer steps, the chest ahead and the arms working. Off: a sprint is the run, played faster.",
+            switches: "",
+            get: |w| w.resource::<SprintTuning>().posture,
+            set: |w, on| w.resource_mut::<SprintTuning>().posture = on,
             slider: None,
         },
     );

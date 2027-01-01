@@ -3165,6 +3165,14 @@ Gameplay, Progression and Social tabs (the pause menu's Lobby entry, between Co-
   motion is off.
 - Registered in `engine/nvforever/src/platform_rows.rs`
 
+### `sprint-posture`: Sprint posture
+
+- On the page: On: in third person a sprint has longer steps, the chest ahead and the arms working. Off: a sprint is the run, played faster.
+- In full: the sprint's clip is made from the character's own run clip, so it keeps their
+  way of running; with a weapon drawn the arms go on holding it. First person is as before.
+- On by default. Greyed while Sprint or the Global Toggle is off.
+- Registered in `engine/nvf-play/src/sprint.rs`
+
 ### `npc-diagonal-movement`: NPC diagonal movement
 
 - On the page: On: NPCs going at an angle while facing a target turn their legs toward where

@@ -53,6 +53,8 @@ pub struct StanceMotion {
     /// Out of breath after a sprint, 0 (not) to 1 (fully winded): the strength of the view's
     /// and the gun's breathing shake.
     pub winded: f32,
+    /// The third-person body takes the sprint's own posture (`sprint-posture`).
+    pub posture: bool,
 }
 
 /// Why control `c`'s Controls row is greyed now (Sprint with its switch off, or the Global

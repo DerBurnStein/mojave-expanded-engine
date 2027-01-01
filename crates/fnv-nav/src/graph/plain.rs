@@ -265,7 +265,8 @@ impl NavGraph {
         if sizes(a) != sizes(b) {
             return Some(format!("sizes {:?} and {:?}", sizes(a), sizes(b)));
         }
-        let arrays: [(&str, usize, &(dyn Fn(usize) -> bool + Sync)); 8] = [
+        type Array<'a> = (&'static str, usize, &'a (dyn Fn(usize) -> bool + Sync));
+        let arrays: [Array<'_>; 8] = [
             ("mesh", a.meshes.len(), &|i| mesh(&a.meshes[i]) == mesh(&b.meshes[i])),
             ("triangle", a.tris.len(), &|i| tri(&a.tris[i]) == tri(&b.tris[i])),
             ("vertex", a.vertices.len(), &|i| a.vertices[i].map(f32::to_bits) == b.vertices[i].map(f32::to_bits)),

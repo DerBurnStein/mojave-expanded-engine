@@ -142,7 +142,7 @@ pub const MOBILE_SECTIONS: &[Section] = &[
 /// The rows the NVF Features tab may hold: only what the owner named there [design: owner
 /// 2026-11-15]. Adding a key needs the owner's word; a bigger gameplay change is offered to
 /// the owner for this tab, never moved here unasked (docs/design/settings-page.md).
-pub const NVF_FEATURES_KEYS: [&str; 36] = [
+pub const NVF_FEATURES_KEYS: [&str; 37] = [
     "advanced-movement",
     "movement-weight",
     "movement-inertia",
@@ -172,6 +172,7 @@ pub const NVF_FEATURES_KEYS: [&str; 36] = [
     "third-person-turn-sway",
     "third-person-head-bob",
     "third-person-interior-drop",
+    "sprint-posture",
     // [owner 2026-12-23, #9746]
     "npc-diagonal-movement",
     "grass-fire",
@@ -403,7 +404,7 @@ pub const SECTIONS: &[Section] = &[
     section(NVF_FEATURES_TAB, Some("Gameplay"), &["movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "sprint-ap-combat-only", "vaulting", "forgiving-jumps", "poker-tables", "PipBoyGlance", "pipboy-glance-size-first-person", "pipboy-glance-size-third-person", "real-terminals"]),
     // Third-person body motion after Camera Motion: its main switch, the list, the switch,
     // then the sliders [owner 2026-12-07, #6536]. NPC diagonal movement last [owner 2026-12-23].
-    section(NVF_FEATURES_TAB, Some("Visual Only"), &["weapon-inertia", "animation-smoothing", "camera-motion", "third-person-motion", "third-person-head-look", "third-person-diagonal", "third-person-lean", "third-person-lag", "third-person-turn-sway", "third-person-head-bob", "third-person-interior-drop", "npc-diagonal-movement"]),
+    section(NVF_FEATURES_TAB, Some("Visual Only"), &["weapon-inertia", "animation-smoothing", "camera-motion", "third-person-motion", "third-person-head-look", "third-person-diagonal", "third-person-lean", "third-person-lag", "third-person-turn-sway", "third-person-head-bob", "third-person-interior-drop", "sprint-posture", "npc-diagonal-movement"]),
     section(NVF_FEATURES_TAB, Some("World Interaction"), &["grass-fire", "light-campfires", "seamless-doors", "seamless-door-transition"]),
     // The Quick Loot menu (docs/design/quick-loot.md) [design, #2933].
     section(NVF_FEATURES_TAB, Some("Quick Loot"), &["quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]),
@@ -1252,6 +1253,8 @@ pub const NEEDS: &[(&str, &str, &str)] = &[
     ("sprint-mode", "sprint", "Needs Sprint."),
     ("sprint-ap-combat-only", "advanced-movement", "Needs Global Toggle."),
     ("sprint-ap-combat-only", "sprint", "Needs Sprint."),
+    ("sprint-posture", "advanced-movement", "Needs Global Toggle."),
+    ("sprint-posture", "sprint", "Needs Sprint."),
     ("aim-lock", "aim-assist", "Needs Aim Assist."),
     ("shadow-filter", "sun-shadows", "Needs Sun Shadows."),
     ("shadow-distance", "sun-shadows", "Needs Sun Shadows."),

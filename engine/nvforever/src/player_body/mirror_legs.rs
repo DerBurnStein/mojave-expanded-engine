@@ -41,7 +41,7 @@ use nvf_assets::anim_play::Clip;
 use std::sync::Arc;
 
 /// Samples a second at which the mirrored tracks are taken as linear keys.
-const RESAMPLE_RATE: f32 = 60.0;
+pub(super) const RESAMPLE_RATE: f32 = 60.0;
 
 /// A node with no partner of its own counts as on the body's middle within this far of
 /// it, units of the bind pose.
@@ -162,20 +162,20 @@ pub(super) fn mirrored_clip(clip: &Clip, skel: &PreparedSkeleton) -> Option<Clip
     })
 }
 
-fn quat([w, x, y, z]: [f32; 4]) -> Quat {
+pub(super) fn quat([w, x, y, z]: [f32; 4]) -> Quat {
     Quat::from_xyzw(x, y, z, w)
 }
 
-fn wxyz(q: Quat) -> [f32; 4] {
+pub(super) fn wxyz(q: Quat) -> [f32; 4] {
     [q.w, q.x, q.y, q.z]
 }
 
-fn key<const N: usize>(time: f32, value: [f32; N]) -> Key<N> {
+pub(super) fn key<const N: usize>(time: f32, value: [f32; N]) -> Key<N> {
     Key { time, value, forward: [0.0; N], backward: [0.0; N], tbc: [0.0; 3] }
 }
 
 /// Linear quaternion keys from `(time, turn)`, each on the same side as the last.
-fn continuous(turns: impl Iterator<Item = (f32, Quat)>) -> Vec<Key<4>> {
+pub(super) fn continuous(turns: impl Iterator<Item = (f32, Quat)>) -> Vec<Key<4>> {
     let mut keys: Vec<Key<4>> = Vec::new();
     for (t, mut q) in turns {
         if keys.last().is_some_and(|k| quat(k.value).dot(q) < 0.0) {
@@ -205,7 +205,7 @@ fn turns(track: &TransformTrack, times: &[f32], later: &impl Fn(f32) -> f32, f: 
 }
 
 /// The skeleton's node of that name: exactly, else without regard to case.
-fn index(skel: &PreparedSkeleton, name: &str) -> Option<usize> {
+pub(super) fn index(skel: &PreparedSkeleton, name: &str) -> Option<usize> {
     skel.by_name.get(name).copied().or_else(|| skel.names.iter().position(|n| n.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name))))
 }
 
