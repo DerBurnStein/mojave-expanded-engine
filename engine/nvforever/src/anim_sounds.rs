@@ -58,7 +58,7 @@ use crate::actor_jumps::{ActorAir, AirChange};
 use crate::doors::DoorRig;
 use crate::limbs::ActorRig;
 use crate::clip_edits::KeyEdits;
-use crate::player_body::PlayerBody;
+use crate::player_body::{PlayerBody, TAG_MOVE};
 use crate::world::bevy_to_game;
 use bevy::prelude::*;
 use fnv_actor::anim_sounds::{
@@ -103,9 +103,23 @@ const HEARD_WEIGHT: f32 = 0.5;
 /// and its first footfall, near its start, passed while its weight was under half; the
 /// clip was then first seen part-way through and that step dropped, so the first footstep
 /// came half a stride late]. A clip going out and the one coming in are kept from stepping
-/// twice by [`MIN_STEP_GAP`].
-fn player_layer_heard(l: &nvf_assets::anim_blend::Layer) -> bool {
-    l.weight * l.ease >= HEARD_WEIGHT || (!l.is_leaving() && l.target >= HEARD_WEIGHT)
+/// twice by [`MIN_STEP_GAP`]. What the share is of: [`has_the_share`].
+fn player_layer_heard(layers: &[nvf_assets::anim_blend::Layer], i: usize) -> bool {
+    has_the_share(layers.iter().map(|l| (l.tag, l.weight * l.ease)), i) || has_the_share(layers.iter().map(|l| (l.tag, if l.is_leaving() { 0.0 } else { l.target })), i)
+}
+
+/// Whether layer `i` of these (role, weight) has [`HEARD_WEIGHT`]. The run and the sprint's
+/// own clip count as one, whose greater part is heard: sprinting 30 to 44 degrees off
+/// straight ahead, neither of them nor the sideways clip has half of it, and no step was
+/// heard. Of a true diagonal's two halves the one along is heard.
+fn has_the_share(layers: impl Iterator<Item = (u32, f32)> + Clone, i: usize) -> bool {
+    let Some((tag, own)) = layers.clone().nth(i) else { return false };
+    let of = |t: u32| layers.clone().filter(|l| l.0 == t).map(|l| l.1).sum::<f32>();
+    let Some(role) = tag.checked_sub(TAG_MOVE).filter(|r| *r < 4) else { return own >= HEARD_WEIGHT };
+    let (twin, along) = (of(TAG_MOVE + (role ^ 2)), role % 2 == 0);
+    let other_way = of(TAG_MOVE + (role ^ 1)) + of(TAG_MOVE + (role ^ 3));
+    let both = own + twin;
+    both >= HEARD_WEIGHT && (own > twin || (own == twin && role < 2)) && (along || both > other_way)
 }
 
 /// The shortest time between two footfalls (or two rustles) of one actor, seconds: two
@@ -491,7 +505,7 @@ fn player_keys(
     location: Res<Location>,
     (mut out, mut path_sounds): (MessageWriter<PlaySound>, MessageWriter<PlaySoundPath>),
     (mut footsteps, edits): (MessageWriter<PlayerFootstep>, Option<Res<KeyEdits>>),
-    mut seen: Local<Vec<(Playing, f32)>>,
+    (mut seen, mut last_heard): (Local<Vec<(Playing, f32)>>, Local<u32>),
     mut p2b_hooks: Option<ResMut<nvf_codemods::codemod_p2b::Phase2bEventQueue>>,
 ) {
     let (Some(sfx), Some(body), Some(player)) = (sfx, body, player) else { return };
@@ -515,7 +529,13 @@ fn player_keys(
     let who = Who::Player(first);
     seen.clear();
     let mut heard: Vec<(&Clip, KeySound)> = Vec::new();
-    for l in a.layers.iter().filter(|l| player_layer_heard(l)) {
+    let now_heard = || a.layers.iter().enumerate().filter(|(i, _)| player_layer_heard(&a.layers, *i)).map(|(_, l)| l);
+    let said = now_heard().map(|l| l.tag).filter(|t| (TAG_MOVE..TAG_MOVE + 4).contains(t)).fold(0u32, |all, t| all | 1 << (t - TAG_MOVE));
+    if std::mem::replace(&mut *last_heard, said) != said {
+        let part = |t: u32| a.layers.iter().filter(|l| l.tag == TAG_MOVE + t).map(|l| l.weight * l.ease).sum::<f32>();
+        debug!("anim sounds: steps from the layers {said:04b} (run 1, sideways 2, sprint 4); weights {:.2} {:.2} {:.2}", part(0), part(1), part(2));
+    }
+    for l in now_heard() {
         let playing = (who, Arc::as_ptr(&l.clip) as usize, l.tag);
         for k in keys_of(&s.last, &mut seen, playing, (&l.clip, edits.keys(FormId::PLAYER_REF.0, &l.clip)), l.sample_time(a.phase), l.mode == Mode::Once).into_iter().filter_map(parse) {
             heard.push((&l.clip, k));
@@ -1204,6 +1224,30 @@ mod tests {
             head_track: None,
             lights: Vec::new(),
         }
+    }
+
+    #[test]
+    fn exactly_one_movement_clip_is_heard_whichever_way_and_however_fast_the_player_goes() {
+        let heard = |w: &[(u32, f32)]| -> Vec<u32> { (0..w.len()).filter(|i| has_the_share(w.iter().copied(), *i)).map(|i| w[i].0 - TAG_MOVE).collect() };
+        for tenth in 0..3600 {
+            let (right, forward) = (tenth as f32 / 10.0).to_radians().sin_cos();
+            let [(dir, along), (_, side)] = fnv_actor::player_clips::direction_weights(forward, right).unwrap();
+            for share in (0..=20).map(|s| s as f32 / 20.0) {
+                // As `player_body` asks for them: only ahead, and only what has a weight.
+                let share = if dir == fnv_actor::player_clips::Dir::Forward { share } else { 0.0 };
+                let all = [(TAG_MOVE, along * (1.0 - share)), (TAG_MOVE + 1, side), (TAG_MOVE + 2, along * share)];
+                let w: Vec<(u32, f32)> = all.into_iter().filter(|l| l.1 > 0.0).collect();
+                let got = heard(&w);
+                assert_eq!(got.len(), 1, "{} degrees, sprint {share}: {w:?} -> {got:?}", tenth as f32 / 10.0);
+                assert_eq!(got[0] == 1, side > along, "{} degrees: the nearer way", tenth as f32 / 10.0);
+            }
+        }
+        // 35 degrees as in the game: none of the three has half.
+        assert_eq!(heard(&[(TAG_MOVE, 0.18), (TAG_MOVE + 1, 0.41), (TAG_MOVE + 2, 0.41)]), [2]);
+        // W and D: one of the two halves. Clips of other roles are judged by themselves.
+        assert_eq!(heard(&[(TAG_MOVE, 0.5), (TAG_MOVE + 1, 0.5)]), [0]);
+        assert!(has_the_share([(0, 1.0), (TAG_MOVE, 0.3)].into_iter(), 0));
+        assert!(!has_the_share([(0, 0.4), (TAG_MOVE, 0.3)].into_iter(), 0));
     }
 
     /// What went out: actors' sounds, then the others.

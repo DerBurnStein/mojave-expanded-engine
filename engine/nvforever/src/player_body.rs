@@ -130,7 +130,7 @@ use std::sync::Arc;
 
 /// Layer roles ([`Animator`] tags).
 const TAG_IDLE: u32 = 0;
-const TAG_MOVE: u32 = 10; // + 0 along, + 1 sideways; + 2 more: the sprint's own clip
+pub(crate) const TAG_MOVE: u32 = 10; // + 0 along, + 1 sideways; + 2 more: the sprint's own clip
 const TAG_TURN: u32 = 20;
 const TAG_JUMP: u32 = 30;
 const TAG_LAND: u32 = 31;
