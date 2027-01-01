@@ -8,23 +8,26 @@
 // The normal's height (its y, up) at 35 and at 50 degrees of slope.
 const STEEP_FROM: f32 = 0.819152;
 const STEEP_FULL: f32 = 0.642788;
-// A side's part below this fades to 0 and is not read.
+// A direction's part below this fades to 0 and is not read.
 const STEEP_FAINT: f32 = 0.02;
 
 // How much of the ground with the unit normal `n` (Bevy world: y up) is read from above (x),
 // on the plane across world x (y) and on the plane across world z (z). They sum to 1. Exactly
-// (1, 0, 0) up to 35 degrees; exactly 0 from above from 50 degrees on.
+// (1, 0, 0) up to 35 degrees; exactly 0 from above from 50 degrees on. The parts are taken to
+// the fourth power and made to sum to 1 again: where two pictures lie over each other at like
+// strength neither has its stones left, so that band is kept narrow.
 fn steep_shares(n: vec3<f32>) -> vec3<f32> {
     let side = 1.0 - smoothstep(STEEP_FULL, STEEP_FROM, n.y);
     let level = n.xz * n.xz;
-    let sharp = level * level;
-    let total = sharp.x + sharp.y;
+    let total = level.x + level.y;
     if side <= 0.0 || total <= 0.0 {
         return vec3<f32>(1.0, 0.0, 0.0);
     }
-    let kept = max(sharp / total - STEEP_FAINT, vec2<f32>(0.0));
-    let parts = kept / (kept.x + kept.y);
-    return vec3<f32>(1.0 - side, side * parts.x, side * parts.y);
+    let soft = vec3<f32>(1.0 - side, side * level / total);
+    let squared = soft * soft;
+    let sharp = squared * squared;
+    let kept = max(sharp / (sharp.x + sharp.y + sharp.z) - STEEP_FAINT, vec3<f32>(0.0));
+    return kept / (kept.x + kept.y + kept.z);
 }
 
 // The level direction in which a texture runs (its u) on the plane across world x (`side` 1)

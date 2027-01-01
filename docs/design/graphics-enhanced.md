@@ -1325,8 +1325,10 @@ LOD noise are prior art only; no code was taken from any of them.
   The textures lie from above, so a slope draws them out by 1 / cos of its angle: 1.6 times
   at 50 degrees, 3 times at 70, which looks like straw. With the switch the ground between 35
   and 50 degrees goes over to the same textures at the same size on the world's two upright
-  planes, mixed by the normal's fourth power, and from 50 degrees on nothing is read from
-  above. Most steep pixels then read one plane instead of another; two where the slope faces
+  planes, and from 50 degrees on nothing is read from above. The three shares are taken to
+  the fourth power and made to sum to 1 again, because two pictures at like strength blur
+  each other: of all slopes from 35 to 90 degrees 9 in 100 have no share of 3/4 or more,
+  instead of 23. Most steep pixels then read one plane instead of another; two where the slope faces
   between the planes, and one more between the two angles. No texture is drawn out more than
   1.85 times there. The normal maps' frame is the plane's own direction laid into the surface.
   Both draws have it (terrain.wesl `steep_side`, terrain_pbr.wesl `terrain_pbr_steep`), with

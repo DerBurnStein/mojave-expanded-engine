@@ -71,14 +71,15 @@ mod tests {
     fn shares(n: Vec3) -> Vec3 {
         let side = 1.0 - smoothstep(FULL, FROM, n.y);
         let level = Vec2::new(n.x, n.z) * Vec2::new(n.x, n.z);
-        let sharp = level * level;
-        let total = sharp.x + sharp.y;
+        let total = level.x + level.y;
         if side <= 0.0 || total <= 0.0 {
             return Vec3::X;
         }
-        let kept = (sharp / total - FAINT).max(Vec2::ZERO);
-        let parts = kept / (kept.x + kept.y);
-        Vec3::new(1.0 - side, side * parts.x, side * parts.y)
+        let soft = Vec3::new(1.0 - side, side * level.x / total, side * level.y / total);
+        let squared = soft * soft;
+        let sharp = squared * squared;
+        let kept = (sharp / sharp.element_sum() - FAINT).max(Vec3::ZERO);
+        kept / kept.element_sum()
     }
 
     fn along(n: Vec3, side: u32) -> Vec3 {
@@ -129,19 +130,27 @@ mod tests {
     #[test]
     fn the_shares_sum_to_one_and_nowhere_jump() {
         let mut last: Option<Vec3> = None;
-        for facing in 0..720 {
-            let now = shares(slope(65.0, facing as f32 * 0.5));
+        for facing in 0..2880 {
+            let now = shares(slope(65.0, facing as f32 * 0.125));
             assert!((now.element_sum() - 1.0).abs() < 1e-5 && now.min_element() >= 0.0);
             assert!(last.is_none_or(|l| (now - l).abs().max_element() < 0.03), "facing {facing}");
             last = Some(now);
         }
         let mut last = Vec3::X;
-        for angle in 0..360 {
-            let now = shares(slope(angle as f32 * 0.25, 40.0));
+        for angle in 0..1440 {
+            let now = shares(slope(angle as f32 * 0.0625, 40.0));
             assert!((now.element_sum() - 1.0).abs() < 1e-5);
             assert!((now - last).abs().max_element() < 0.04, "{angle}");
             last = now;
         }
+    }
+
+    /// Two pictures at like strength blur each other: nine slopes of ten have one that leads.
+    #[test]
+    fn one_direction_leads_nearly_everywhere() {
+        let all: Vec<f32> = (35..90).flat_map(|angle| (0..360).map(move |facing| shares(slope(angle as f32, facing as f32)).max_element())).collect();
+        let blurred = all.iter().filter(|&&most| most < 0.75).count();
+        assert!(blurred * 10 < all.len(), "{blurred} of {}", all.len());
     }
 
     /// What the switch is for: how much longer than wide a texture's square is drawn.
