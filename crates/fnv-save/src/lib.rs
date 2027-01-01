@@ -1399,16 +1399,13 @@ fn read_container(path: &Path, mut input: impl Read, len: u64, with_body: bool) 
     let body = if with_body { block("save body", MAX_SAVE_BYTES)? } else { Vec::new() };
     if with_body {
         let mut end = Vec::new();
-        input.by_ref().take(12).read_to_end(&mut end).map_err(io)?;
-        // Nothing (a save from before the check) and anything else after the body is let be.
-        let begun = end.len().min(4);
-        if begun > 0 && end[..begun] == CHECK_MAGIC[..begun] {
-            if end.len() < 12 {
-                return Err(SaveError::Truncated(path.to_path_buf()));
-            }
-            if end != check(&head, &shot, &body) {
-                return Err(SaveError::Damaged(path.to_path_buf()));
-            }
+        input.by_ref().take(13).read_to_end(&mut end).map_err(io)?;
+        // A save from before the check ends with its body: no version has ever written
+        // anything else there. So whatever stands there must be the check, mark and all.
+        if !end.is_empty() && end != check(&head, &shot, &body) {
+            let begun = end.len().min(4);
+            let cut = end.len() < 12 && end[..begun] == CHECK_MAGIC[..begun];
+            return Err(if cut { SaveError::Truncated(path.to_path_buf()) } else { SaveError::Damaged(path.to_path_buf()) });
         }
     }
     Ok(SaveFile { header, shot, body })
@@ -2059,10 +2056,19 @@ mod tests {
         for cut in 1..12 {
             assert!(matches!(decode(p, &b[..b.len() - cut], true), Err(SaveError::Truncated(_))), "{cut} bytes short");
         }
-        // As saves were until now, and with something unknown behind the body.
+        // As saves were until now.
         let old = &b[..b.len() - 12];
         assert_eq!(decode(p, old, true).unwrap().body, read.body);
-        assert_eq!(decode(p, &[old, b"????????????"].concat(), true).unwrap().body, read.body);
+        // Anything else behind the body is damage, that of the check's own mark too.
+        for i in 0..4 {
+            let mut bad = b.clone();
+            bad[old.len() + i] ^= 0x20;
+            assert!(matches!(decode(p, &bad, true), Err(SaveError::Damaged(_))), "mark byte {i}");
+        }
+        for tail in [&b"?"[..], b"????????????", &[0; 12], &[0; 4096]] {
+            assert!(matches!(decode(p, &[old, tail].concat(), true), Err(SaveError::Damaged(_))), "{} bytes", tail.len());
+        }
+        assert!(matches!(decode(p, &[&b[..], b"x"].concat(), true), Err(SaveError::Damaged(_))), "more behind the check");
     }
 
     #[test]
