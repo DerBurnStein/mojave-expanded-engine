@@ -1480,9 +1480,9 @@ mod tests {
     fn an_old_run_that_has_finished_is_not_waited_for_to_the_end() {
         assert_eq!(old_run_end(true, None, 0.02), Some(OldRunEnd::Ended));
         assert_eq!(old_run_end(false, None, 1.0), None, "it has not answered yet");
-        assert_eq!(old_run_end(false, Some(0.1), 1.0), None, "being cleared up");
-        assert_eq!(old_run_end(false, Some(0.1), 0.1 + OLD_GPU_CLEAR_SECS), Some(OldRunEnd::Clearing));
-        assert_eq!(old_run_end(true, Some(0.1), 9.0), Some(OldRunEnd::Ended));
+        assert_eq!(old_run_end(false, Some(0.5), 1.0), None, "being cleared up");
+        assert_eq!(old_run_end(false, Some(0.5), 0.5 + OLD_GPU_CLEAR_SECS), Some(OldRunEnd::Clearing));
+        assert_eq!(old_run_end(true, Some(0.5), 9.0), Some(OldRunEnd::Ended));
         assert_eq!(old_run_end(false, None, OLD_GPU_WAIT_SECS), Some(OldRunEnd::Silent));
     }
 

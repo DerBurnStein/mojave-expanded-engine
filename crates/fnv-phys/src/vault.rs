@@ -34,7 +34,7 @@ impl Default for VaultRules {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultKind {
-    /// Across, to the ground behind.
+    /// Across, to the air just behind it: the fall to the ground is the character's own.
     Over,
     /// Up, to stand on top.
     Onto,
@@ -45,16 +45,12 @@ pub enum VaultKind {
 pub struct VaultWay {
     pub kind: VaultKind,
     pub from: [f32; 3],
-    /// Feet at the end. Over a drop they are in the air at the start's height: the fall
-    /// from there is the character's own.
+    /// Feet at the end: on top ([`VaultKind::Onto`]), or as high as the top behind it.
     pub to: [f32; 3],
     /// The feet's height while crossing.
     pub lip: f32,
     /// Ground distance from the start to where the character touches the face.
     pub face: f32,
-    /// Ground distance at which nothing of the obstacle is below the character any more
-    /// ([`VaultKind::Over`]).
-    pub clear: f32,
 }
 
 /// Rays forward every this many units of height [design: a rail of 6 is not missed].
@@ -80,12 +76,12 @@ impl VaultWay {
         (self.to[0] - self.from[0]).hypot(self.to[1] - self.from[1])
     }
 
-    /// Seconds the movement takes [design: 0.5 s for a knee-high wall, 0.85 s to stand on
-    /// a chest-high one].
+    /// Seconds the movement takes [design: 0.45 s to be past a knee-high wall, 0.85 s to
+    /// stand on a chest-high one].
     pub fn secs(&self) -> f32 {
         let h = (self.height() / 92.0).clamp(0.0, 1.0);
         match self.kind {
-            VaultKind::Over => 0.45 + 0.25 * h,
+            VaultKind::Over => 0.38 + 0.20 * h,
             VaultKind::Onto => 0.40 + 0.45 * h,
         }
     }
@@ -103,8 +99,7 @@ impl VaultWay {
     }
 
     /// The feet at the share `t` (0 to 1) of the movement. The body first rises in front of
-    /// the face, so its shape meets the edge nowhere, then goes across, and comes down
-    /// only once it is past ([`VaultKind::Over`]).
+    /// the face, so its shape meets the edge nowhere, then goes across.
     pub fn at(&self, t: f32) -> [f32; 3] {
         if t <= 0.0 {
             return self.from;
@@ -122,13 +117,7 @@ impl VaultWay {
         } else {
             let r = (t - RISE) / (1.0 - RISE);
             along = self.face.min(len) + (len - self.face.min(len)) * r;
-            z = match self.kind {
-                VaultKind::Onto => self.lip + (self.to[2] - self.lip) * ease(r),
-                VaultKind::Over => {
-                    let past = ((along - self.clear) / (len - self.clear).max(1.0)).clamp(0.0, 1.0);
-                    self.lip + (self.to[2] - self.lip) * past
-                }
-            };
+            z = self.lip + (self.to[2] - self.lip) * ease(r);
         }
         let share = along / len;
         [self.from[0] + (self.to[0] - self.from[0]) * share, self.from[1] + (self.to[1] - self.from[1]) * share, z]
@@ -254,7 +243,8 @@ impl Search<'_, '_> {
             if up < r.min_height * 0.5 {
                 // Two in a row are the ground behind; one can be a gap between boards.
                 if self.below(along + TOP_STEP, sky, 0.0).is_none_or(|b| b.0 < r.min_height * 0.5) {
-                    deep = false;
+                    // Its back edge lies somewhere before this station.
+                    (deep, back) = (false, along);
                     break;
                 }
             }
@@ -270,26 +260,22 @@ impl Search<'_, '_> {
             return None;
         }
         let from = self.c.feet;
-        let way = |kind, along: f32, up: f32, clear: f32| VaultWay { kind, from, to: self.point(along, up), lip: from[2] + lip, face: touch, clear };
+        let way = |kind, along: f32, up: f32| VaultWay { kind, from, to: self.point(along, up), lip: from[2] + lip, face: touch };
         if !deep {
-            let clear = back + radius + 2.0;
-            let end = clear + radius * 0.5;
-            if self.clear_across(touch, end, lip) {
-                // Down to the ground behind, or to the start's height over a drop.
-                let ground = self.below(end, lip, -r.max_drop).filter(|b| b.2);
-                if let Some((up, gap, _)) = ground {
-                    let feet = (up + gap).max(-4.0);
-                    let feet = [0.0, 2.0, 6.0].into_iter().map(|l| feet + l).find(|&u| self.room(end, u));
-                    if let Some(feet) = feet.filter(|&u| self.clear_up(end, u, lip)) {
-                        return Some(way(VaultKind::Over, end, feet, clear));
-                    }
+            // Past the edge with the whole body, and a little room more to come down in.
+            let (end, ground) = (back + radius + 3.0, back + radius * 1.5 + 3.0);
+            if self.clear_across(touch, ground, lip) {
+                // The ground behind: not too deep, and free all the way down.
+                if let Some(feet) = self.stand(ground, lip, -r.max_drop).filter(|&u| self.clear_up(ground, u, lip)) {
+                    debug_assert!(feet < lip);
+                    return Some(way(VaultKind::Over, end, lip));
                 }
             }
         }
         // Onto it: a place to stand with the whole body behind the edge.
         let on = front + radius + 2.0;
         let up = self.stand(on, sky, r.min_height * 0.75)?;
-        (up <= r.max_height + 8.0 && self.clear_across(touch, on, lip.max(up))).then(|| way(VaultKind::Onto, on, up, on))
+        (up <= r.max_height + 8.0 && self.clear_across(touch, on, lip.max(up))).then(|| way(VaultKind::Onto, on, up))
     }
 }
 
@@ -343,7 +329,8 @@ mod tests {
             let way = north(&[wall(depth, height)]).unwrap_or_else(|| panic!("no way over {depth} deep, {height} high"));
             assert_eq!(way.kind, VaultKind::Over, "{depth} deep, {height} high");
             assert!(way.to[1] > 40.0 + depth + 22.0, "the end is behind the wall: {way:?}");
-            assert!(way.to[2] < 8.0, "the end is on the ground: {way:?}");
+            assert!((height..height + 10.0).contains(&way.to[2]), "in the air as high as the wall: {way:?}");
+            assert!(way.leaves_at()[1] > 100.0, "going on: {way:?}");
         }
     }
 
@@ -395,8 +382,8 @@ mod tests {
         let (mut w, c) = world(&[wall(10.0, 60.0)]);
         let r = VaultRules::default();
         let end = w.find_vault(&c, [0.0, 1.0], &r).expect("free").to;
-        let _other = w.add_character(2, CharacterParams::default(), end);
-        assert!(w.find_vault(&c, [0.0, 1.0], &r).is_none_or(|v| v.kind == VaultKind::Onto && v.to != end));
+        let _other = w.add_character(2, CharacterParams::default(), [end[0], end[1], 1.0]);
+        assert_eq!(w.find_vault(&c, [0.0, 1.0], &r), None);
     }
 
     #[test]

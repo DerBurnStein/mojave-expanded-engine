@@ -979,9 +979,10 @@ such movement]. A jump asked for while going ahead on the ground first looks for
 or onto what stands in front (`fnv_phys::PhysWorld::find_vault`: rays forward for the face,
 rays down behind it for the top and the depth, then the player's own shape tried along the
 whole way); with none it is the game's jump. `nvf_play::vault::Vaulting` walks the way in the
-frame's own time (0.45 to 0.85 s by height) through the step's pass-through, so there is no
-fall and no gravity on it; the body plays its jump, the weapon goes down as far as in a
-sprint (`Vaulting::arms`), and the ground velocity goes on where it ends. Stairs, slopes,
+frame's own time (0.4 to 0.85 s by height) through the step's pass-through, so there is no
+fall and no gravity on it; the body plays its jump and the weapon goes down as far as in a
+sprint (`Vaulting::arms`). On top it ends standing; over something it ends in the air just
+behind, with the pace it had, and the way down is the game's own fall. Stairs, slopes,
 loose things and people are not climbed. Nothing is looked for but on the press.
 
 ### 1.4a.7 Forgiving jumps

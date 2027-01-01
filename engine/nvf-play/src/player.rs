@@ -2317,7 +2317,11 @@ fn step(
         }
         p.player_lift.reset();
         match vaulted.and(vault.as_deref().and_then(crate::vault::Vaulting::left_at)) {
-            Some(v) => inertia.follow(v),
+            Some(v) => {
+                // The fall behind a wall carries on.
+                c.velocity = v;
+                inertia.follow(v);
+            }
             None => inertia.reset(),
         }
         let feet = c.feet;

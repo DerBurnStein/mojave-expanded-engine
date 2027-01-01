@@ -225,8 +225,9 @@ mod tests {
         let mut v = Vaulting { on: true, ..Vaulting::default() };
         let secs = play(&mut v, &mut phys);
         let feet = phys.player.as_ref().unwrap().feet;
-        assert!((0.4..0.8).contains(&secs), "{secs}");
-        assert!(feet[1] > 2048.0 + 52.0 + 22.0 && feet[2] < 10.0, "behind the wall: {feet:?}");
+        assert!((0.35..0.7).contains(&secs), "{secs}");
+        assert!(feet[1] > 2048.0 + 52.0 + 22.0 && (60.0..70.0).contains(&feet[2]), "in the air behind the wall: {feet:?}");
+        assert!(v.left_at().is_some_and(|v| v[0].abs() < 1.0 && v[1] > 100.0), "going on: {:?}", v.left_at());
         assert!(v.arms() < 1.0);
     }
 
