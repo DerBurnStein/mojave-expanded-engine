@@ -40,8 +40,12 @@
 //!    new run puts a copy of the old window's picture over it, a plain window with no GPU
 //!    surface, and takes it down once its own window shows its screen under it
 //!    ([`cover`], [`lower_cover`]; [design: there should be no gap or visible
-//!    switch between programs]). Steps 2 and 3 below are then what is left of the old
-//!    order, kept for a new run that could not wait.
+//!    switch between programs]). Loading a save it does so as soon as the save is read and
+//!    checked against the plugins ([`tell_old_run`]), and reads the world while this run
+//!    ends: the two held a world each for the 5 s before the device, and on a PC short of
+//!    memory the new one's tables were paged out as they were made (12 s for what takes 2)
+//!    [observed: NVForever's own logs, 2026-12-31]. Steps 2 and 3 below are then what is
+//!    left of the old order, kept for a new run that could not wait.
 //! 3. This run sees the file, takes it away and ends: the frame's exit logs are written
 //!    (`Last`), then the process ends at once ([`EndNow`]) instead of taking its world
 //!    apart piece by piece, which held its memory for about 2 s more. Streamline (DLSS,
@@ -546,7 +550,7 @@ pub fn new_run_args(keep: &[String], what: Option<&LoadRequest>, placement: Opti
 #[cfg(any(not(target_os = "android"), test))]
 pub fn remove_driving_aids(command: &mut std::process::Command, keys: impl IntoIterator<Item = std::ffi::OsString>) {
     for key in keys {
-        if key.to_str().is_some_and(|key| key == "NVF_PLAY_AIDS_FROM_SCRIPTS" || (nvf_play::drives_run(key) && key != EXIT_AID && key != HOLD_AID)) {
+        if key.to_str().is_some_and(|key| key == "NVF_PLAY_AIDS_FROM_SCRIPTS" || (nvf_play::drives_run(key) && key != EXIT_AID && key != HOLD_AID && key != FAIL_AID)) {
             command.env_remove(&key);
         }
     }
@@ -1131,6 +1135,86 @@ fn wait_old_run(handle: usize, told: &Path) -> OldRunEnd {
 /// What the new run's wait before its GPU device came to, for the log once it is up.
 static BEFORE_GPU: std::sync::Mutex<Option<(bool, String)>> = std::sync::Mutex::new(None);
 
+/// The wait for the old run's end, when it was told ahead of the GPU device
+/// ([`tell_old_run`]).
+static TOLD: std::sync::Mutex<Option<std::thread::JoinHandle<(bool, String)>>> = std::sync::Mutex::new(None);
+
+/// Whether the old run was told to end already: from then on nobody but this run can tell
+/// the player of a start that fails ([`start_failed`]).
+static TOLD_EARLY: AtomicBool = AtomicBool::new(false);
+
+/// The new run, loading a save that it has read and found to fit the plugins: tell the old
+/// run to end now, so that its memory is free while this one's tables are made. Goes on at
+/// once; [`before_gpu`] waits for what is left of the old run's end.
+pub fn tell_old_run(file: &Path, old: Option<OldWindow>) {
+    TOLD_EARLY.store(true, Ordering::Relaxed);
+    let file = file.to_path_buf();
+    let wait = std::thread::Builder::new().name("old run's end".into()).spawn(move || {
+        let note = end_old_run(&file, old);
+        cover::say(tr("Reading the world"));
+        note
+    });
+    // No thread: before the device, then.
+    *TOLD.lock().unwrap_or_else(|e| e.into_inner()) = wait.ok();
+}
+
+/// Test aid: a new run that told the old one to end ahead ([`tell_old_run`]) fails right
+/// after it has read its world.
+pub const FAIL_AID: &str = "NVF_PLAY_TEST_HANDOFF_FAIL";
+
+/// Whether [`FAIL_AID`] fails this start.
+pub fn fails_for_a_test() -> bool {
+    TOLD_EARLY.load(Ordering::Relaxed) && std::env::var_os(FAIL_AID).is_some()
+}
+
+/// The arguments of the run that opens the main menu in this one's place, which could not
+/// open its world for `why` (`line`: this run's own).
+#[cfg(any(not(target_os = "android"), test))]
+fn menu_args(line: &[String], why: &str) -> Vec<String> {
+    let mut args = crate::seams::restart_args(line);
+    let mut own = line.iter();
+    while let Some(a) = own.next() {
+        match a.split('=').next().unwrap_or(a) {
+            "--window-maximized" => args.push(a.clone()),
+            "--size" | "--window-at" => {
+                args.push(a.clone());
+                if !a.contains('=') {
+                    args.extend(own.next().cloned());
+                }
+            }
+            _ => {}
+        }
+    }
+    args.extend(["--menu".to_string(), format!("--load-refused={why}")]);
+    args
+}
+
+/// A start that failed after the old run was told to end: a new run opens the main menu and
+/// tells the player why there, as after any save that cannot be loaded; only where none
+/// starts is the player told here. Before the old run was told, it stays and tells them.
+pub fn start_failed(why: &str) {
+    if !TOLD_EARLY.load(Ordering::Relaxed) {
+        return;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let started = std::env::current_exe().and_then(|exe| {
+            let mut cmd = std::process::Command::new(exe);
+            cmd.args(menu_args(&(crate::seams::host().command_line)(), why));
+            remove_driving_aids(&mut cmd, std::env::vars_os().map(|(key, _)| key));
+            cmd.env_remove(FAIL_AID);
+            not_the_launchers_pipe(&mut cmd, std::env::var_os(fnv_install::LAUNCHER_STDERR_ENV).is_some());
+            cmd.spawn()
+        });
+        match started {
+            Ok(_) => return eprintln!("load: {why}; a new run opens the main menu"),
+            Err(e) => eprintln!("load: {why}; cannot start a new run for the main menu: {e}"),
+        }
+    }
+    cover::down();
+    crate::crash::tell_player_at_start(why, false);
+}
+
 /// The new run, after its game data is read and before its GPU device opens: tell the
 /// old run ([`gpu_file`]) and wait until its process has ended, so the two runs never
 /// have a GPU device each [design: on a 4 GB
@@ -1140,7 +1224,20 @@ static BEFORE_GPU: std::sync::Mutex<Option<(bool, String)>> = std::sync::Mutex::
 /// drawn, and the cover goes after ([`lower_cover`]). `old`: the old window's mode and
 /// place as the old run gave it (`--handoff-window`), which the cover takes (#8040).
 pub fn before_gpu(file: &Path, old: Option<OldWindow>) {
-    let note = match old_pid(file) {
+    let told = TOLD.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let note = match told.map(std::thread::JoinHandle::join) {
+        Some(Ok(note)) => note,
+        Some(Err(_)) => (false, "the wait for the old run broke off; this run's GPU device opens".to_string()),
+        None => end_old_run(file, old),
+    };
+    cover::say(tr("Starting the graphics"));
+    *BEFORE_GPU.lock().unwrap_or_else(|e| e.into_inner()) = Some(note);
+}
+
+/// Puts the cover up, tells the old run to end and waits for it: what came of it, for the
+/// log (`true`: as it should be).
+fn end_old_run(file: &Path, old: Option<OldWindow>) -> (bool, String) {
+    match old_pid(file) {
         None => (true, "the old run had already ended; this run's GPU device opens".to_string()),
         Some(pid) => match open_process(pid) {
             // No such process: it ended before this run got here (Windows only flags it;
@@ -1178,7 +1275,6 @@ pub fn before_gpu(file: &Path, old: Option<OldWindow>) {
                         }
                     },
                 };
-                cover::say(tr("Starting the graphics"));
                 // The old run did not end: its window is the one that shows, not a frozen
                 // picture of it (the cover would otherwise stay until this run's window drew).
                 if end == OldRunEnd::Silent && !note.0 && covered.is_ok() {
@@ -1197,8 +1293,7 @@ pub fn before_gpu(file: &Path, old: Option<OldWindow>) {
                 }
             }
         },
-    };
-    *BEFORE_GPU.lock().unwrap_or_else(|e| e.into_inner()) = Some(note);
+    }
 }
 
 /// Logs what [`before_gpu`] came to as soon as the log is up: added right after Bevy's
@@ -1515,6 +1610,21 @@ mod tests {
         assert_eq!(old_run_ended(), cfg!(windows));
         assert!(OldRun::open(&f).is_none());
         OLD_RUN_ENDED.store(false, Ordering::Relaxed);
+        // Told ahead, the wait goes on beside and its outcome is taken before the device, once.
+        tell_old_run(&f, None);
+        assert!(TOLD.lock().unwrap().is_some());
+        before_gpu(&f, None);
+        assert!(TOLD.lock().unwrap().is_none());
+        let note = BEFORE_GPU.lock().unwrap().take();
+        assert!(matches!(&note, Some((true, n)) if n.contains("already ended")), "{note:?}");
+        assert!(!gpu_file(&f).exists());
+        (OLD_RUN_ENDED.store(false, Ordering::Relaxed), TOLD_EARLY.store(false, Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_world_that_cannot_be_opened_goes_to_the_main_menu_where_the_window_was() {
+        let args = menu_args(&line(&["--data", "D", "--load", "a.nvfsave", "--size", "800x600", "--window-at=3,4", "--window-maximized", "--handoff", "x.ready", "--plugins", "A.esm"]), "no worldspace 0x1");
+        assert_eq!(args, line(&["--data", "D", "--plugins", "A.esm", "--size", "800x600", "--window-at=3,4", "--window-maximized", "--menu", "--load-refused=no worldspace 0x1"]));
     }
 
     #[cfg(not(windows))]

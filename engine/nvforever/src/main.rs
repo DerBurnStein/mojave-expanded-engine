@@ -1072,6 +1072,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let fail = |e: String| {
         eprintln!("error: {e}");
         crash::early_exit(&e);
+        handoff::start_failed(&e);
         AppExit::error()
     };
     // The plugins, opened: a broken mod's plugin (and any that need it) is left out with
@@ -1400,10 +1401,16 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         // Everybody in the play mode walks, but for a co-op guest's game of split screen.
         walkers: args.play && !args.no_actors && !args.no_npc_packages && args.split_p2.is_none(),
     };
+    // The save is read and fits the plugins: the old run may end, and its memory goes to
+    // the tables made from here on.
+    if let (Some(file), true) = (args.handoff.as_deref(), pending.is_some()) {
+        handoff::tell_old_run(file, args.handoff_window);
+    }
     let mut begun = start_ahead::Begun::default();
     let opened_world = WorldData::open(&args.esm_schema, opened, &args.world, bos_sources, hnvse_merge_region_lists, benchmarking.then_some(seed), |lo, schema| {
         begun = start_ahead::Begun::with_plugins(wants, lo, schema);
     });
+    let opened_world = if handoff::fails_for_a_test() { Err(format!("test aid {}", handoff::FAIL_AID)) } else { opened_world };
     let mut world = match opened_world {
         Ok(w) => w,
         // A scene-folder scene whose worldspace the load order lacks is skipped, not a failed
