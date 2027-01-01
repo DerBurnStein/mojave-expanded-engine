@@ -1896,7 +1896,8 @@ mod tests {
         assert!(matches!(read_header(&p), Err(SaveError::TooLarge(_, "save header", _))));
         assert!(matches!(read_body::<()>(&p), Err(SaveError::TooLarge(_, "save header", _))));
 
-        let mut too_large_shot = bytes[..bytes.len() - 12].to_vec();
+        // All after the header goes: both lengths, the body and the check.
+        let mut too_large_shot = bytes[..bytes.len() - 24].to_vec();
         too_large_shot.extend_from_slice(&((MAX_THUMBNAIL_BYTES + 1) as u32).to_le_bytes());
         fs::write(&p, &too_large_shot).unwrap();
         fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(too_large_shot.len() as u64 + MAX_THUMBNAIL_BYTES + 1).unwrap();
