@@ -1020,6 +1020,13 @@ fn ref_live_pos(sim: &SimState, phys: &PhysState, player: Option<&Player>, id: F
     sim.refs.get(id).map(|p| p.pos)
 }
 
+/// The living people and creatures that are drawn, by their hit volumes. Who stands, sits or
+/// lies somewhere and has never walked has no character in [`PhysState::npcs`], and would
+/// otherwise be missing from the searches below.
+fn drawn_alive(phys: &PhysState) -> impl Iterator<Item = u32> + '_ {
+    phys.world.actor_volumes().filter(|id| phys.world.actor_volume(*id).is_some_and(|v| !v.dead))
+}
+
 pub fn collect_loaded_candidates(
     sim: &SimState,
     phys: &PhysState,
@@ -1030,6 +1037,7 @@ pub fn collect_loaded_candidates(
     ids.extend(phys.npcs.keys().copied());
     ids.extend(phys.created.keys().copied());
     ids.extend(phys.ref_cell.keys().copied());
+    ids.extend(drawn_alive(phys));
 
     let mut out = Vec::with_capacity(ids.len());
     for raw in ids {
@@ -1089,7 +1097,8 @@ pub fn query_loaded_spatial_on_world(
     let raw_ids = std::iter::once(FormId::PLAYER_REF.0)
         .chain(phys.npcs.keys().copied())
         .chain(phys.created.keys().copied())
-        .chain(phys.ref_cell.keys().copied());
+        .chain(phys.ref_cell.keys().copied())
+        .chain(drawn_alive(phys));
 
     for raw in raw_ids {
         let id = FormId(raw);
@@ -1679,5 +1688,48 @@ mod tests {
             actual_refs.iter().map(|h| h.form_id).collect::<Vec<_>>(),
             vec![FormId::PLAYER_REF, FormId(0x101), FormId(0x200), FormId(0x100)]
         );
+    }
+
+    #[test]
+    fn who_never_walked_is_found_and_nobody_twice() {
+        use crate::phys::NpcBody;
+        use fnv_sim::refs::{PlacedRef, FLAG_INITIALLY_DISABLED};
+
+        let mk = |id: u32, x: f32, flags: u32| PlacedRef {
+            sig: *b"ACHR",
+            base: FormId(0x10),
+            cell: Some(FormId(1)),
+            stored_in: Some(FormId(1)),
+            flags,
+            pos: [x, 0.0, 0.0],
+            ..crate::sim::placed_ref(id)
+        };
+        // 0x100 has walked; 0x101 stands where it was placed, 0x102 at the same distance;
+        // 0x103 lies dead, 0x104 is disabled, 0x105 is too far away.
+        let off = FLAG_INITIALLY_DISABLED;
+        let sim = SimState::over_placed([mk(0x100, 90.0, 0), mk(0x101, 50.0, 0), mk(0x102, -50.0, 0), mk(0x103, 30.0, 0), mk(0x104, 20.0, off), mk(0x105, 900.0, 0)]);
+        let mut phys = PhysState::default();
+        let ch = phys.world.add_character(0x100, fnv_phys::CharacterParams::default(), [40.0, 0.0, 0.0]);
+        phys.npcs.insert(
+            0x100,
+            NpcBody {
+                prev_feet: ch.feet,
+                ch,
+                velocity: [0.0; 2],
+                script_vel: Default::default(),
+                jump: false,
+                sink: 0.0,
+                lift: Default::default(),
+                standing_height: 128.0,
+                sneak_crouch: false,
+            },
+        );
+        for (id, x) in [(0x100, 40.0), (0x101, 50.0), (0x102, -50.0), (0x103, 30.0), (0x104, 20.0), (0x105, 900.0)] {
+            phys.world.set_actor_volume(id, fnv_phys::HitVolume { feet: [x, 0.0, 0.0], radius: 18.0, height: 128.0, dead: id == 0x103 });
+        }
+        let found = |most| actors_in_radius(&sim, &phys, None, [0.0; 3], 200.0, most).iter().map(|h| h.form_id.0).collect::<Vec<_>>();
+        assert_eq!(found(10), [0x100, 0x101, 0x102], "nearest first, equal ones by their id, each once");
+        assert_eq!(found(2), [0x100, 0x101]);
+        assert_eq!(filter_and_sort_spatial(collect_spatial_candidates(&sim, &phys, None), [0.0; 3], 200.0, true, None, 10), actors_in_radius(&sim, &phys, None, [0.0; 3], 200.0, 10));
     }
 }
