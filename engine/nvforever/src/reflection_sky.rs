@@ -1494,7 +1494,7 @@ pub fn wanted_probes(rooms: &crate::rooms::Rooms, eye: Vec3, scene: bool, shown:
 
 /// Make the world camera's cube when [`decide`] allows, then rewrite it when its inputs
 /// moved (module notes).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn produce(
     mut commands: Commands,
     mut state: ResMut<ReflectionSky>,

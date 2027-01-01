@@ -56,13 +56,13 @@ impl OffsetKey {
         let planes = offset_planes(egt, &self.fgts());
         let mut image = offset_image(egt.columns, egt.rows, &planes)?;
         if let (Some(notes), Some(data)) = (nvf_assets::face_tint::notes(&planes, egt.rows, egt.columns, hair), image.data.as_mut()) {
-            for (texel, note) in data.chunks_exact_mut(8).zip(notes) {
+            for (texel, note) in data.as_chunks_mut::<8>().0.iter_mut().zip(notes) {
                 texel[6..].copy_from_slice(&half::f16::from_f32(note).to_le_bytes());
             }
         }
         let neck = nvf_assets::face_tone::enabled().then(|| nvf_assets::face_tone::neck(&planes, egt.rows, egt.columns)).flatten();
         if let (Some(neck), Some(data)) = (neck, image.data.as_mut()) {
-            for (texel, note) in data.chunks_exact_mut(8).skip(egt.columns).zip(neck) {
+            for (texel, note) in data.as_chunks_mut::<8>().0.iter_mut().skip(egt.columns).zip(neck) {
                 texel[6..].copy_from_slice(&half::f16::from_f32(note).to_le_bytes());
             }
         }
@@ -111,7 +111,7 @@ fn face_normals(cpu: &Mesh, egm: &Egm) -> Option<FaceNormals> {
         return None;
     }
     let corners: Vec<u32> = cpu.indices()?.iter().map(|i| i as u32).collect();
-    let triangles: Vec<[u32; 3]> = corners.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+    let triangles: Vec<[u32; 3]> = corners.as_chunks::<3>().0.to_vec();
     Some(FaceNormals::new(p, n, &triangles, |a, b| egm.alike(a, b), |v| egm.still(v)))
 }
 
@@ -601,7 +601,7 @@ mod tests {
         assert_ne!(plain, face, "never one image for both");
         let texels = |key: &OffsetKey| -> Vec<[f32; 4]> {
             let image = key.image(&egt).unwrap();
-            image.data.unwrap().chunks_exact(8).map(|t| std::array::from_fn(|k| half::f16::from_le_bytes([t[k * 2], t[k * 2 + 1]]).to_f32())).collect()
+            image.data.unwrap().as_chunks::<8>().0.iter().map(|t| std::array::from_fn(|k| half::f16::from_le_bytes([t[k * 2], t[k * 2 + 1]]).to_f32())).collect()
         };
         let (a, b) = (texels(&plain), texels(&face));
         assert!(a.iter().all(|t| t[3] == 0.0), "no person noted: the plain sum");

@@ -727,6 +727,7 @@ type Waiting = (
 
 /// Put waiting corpses' ragdolls in the world where the ground is loaded, and pass on
 /// the frame's shoves.
+#[allow(clippy::too_many_arguments)]
 fn start(
     mut phys: ResMut<PhysState>,
     mut ragdolls: ResMut<Ragdolls>,

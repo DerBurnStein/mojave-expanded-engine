@@ -131,6 +131,7 @@ fn jumped(before: &[View], now: &[View]) -> bool {
         || before.iter().zip(now).any(|(b, n)| b.eye.distance(n.eye) > JUMP || n.pixels_a_radian > b.pixels_a_radian * ZOOM_JUMP)
 }
 
+#[allow(clippy::type_complexity)]
 fn choose(
     mut commands: Commands,
     lod: ResMut<Lod>,
