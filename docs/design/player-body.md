@@ -972,6 +972,37 @@ tuned by eye]:
   default) adds a dip at each footfall, the camera's trail of a rise or a fall and its drop
   indoors on top of this [owner 2026-12-07, #6536].
 
+### 1.4a.6 Vaulting
+
+NVF Features › Gameplay's `vaulting`, off by default [design throughout; the original has no
+such movement]. A jump asked for while going ahead on the ground first looks for a way over
+or onto what stands in front (`fnv_phys::PhysWorld::find_vault`: rays forward for the face,
+rays down behind it for the top and the depth, then the player's own shape tried along the
+whole way); with none it is the game's jump. `nvf_play::vault::Vaulting` walks the way in the
+frame's own time (0.4 to 0.85 s by height) through the step's pass-through, so there is no
+fall and no gravity on it; the body plays its jump and the weapon goes down as far as in a
+sprint (`Vaulting::arms`). On top it ends standing; over something it ends in the air just
+behind, with the pace it had, and the way down is the game's own fall. Stairs, slopes,
+loose things and people are not climbed. Nothing is looked for but on the press.
+
+### 1.4a.7 Forgiving jumps
+
+NVF Features › Gameplay's `forgiving-jumps`, off by default [design]. The original drops a
+jump pressed in the air. On, a press up to 0.13 s before the landing jumps there, and one up
+to 0.10 s after walking off an edge still jumps (`nvf_play::jump_timing`, before the step's
+controller, whose jump it is).
+
+### 1.4a.8 The sprint's posture
+
+NVF Features › Visual Only's `sprint-posture`, on by default [design]. The data has no sprint
+clip, so the sprint was the run clip played 1.45 times as fast. On, the third-person body
+crosses over (by `StanceMotion::sprint_share`, in step with the run) to a clip made once out
+of its own run clip (`player_body/sprint_clip.rs`): thighs, bent knees and free arms go
+further the way they already go, the chest leans 6° ahead and the neck takes most of it back,
+and with no weapon drawn the elbows bend to about 88°. The feet keep the run clip's height
+(the body moves for it), and the step's greater length is measured from them and taken into
+the clip's speed, so they do not slide. First person, NPCs and every other gait are as before.
+
 ### 1.4a.5 Third-person body motion (owner, 2026-12-07, #6536)
 
 NVF Features › Visual Only, after Camera Motion: the main switch Third-person body motion

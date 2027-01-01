@@ -9,6 +9,7 @@
 //! header  u32 LE length + JSON   SaveHeader: readable without the body (the load list)
 //! shot    u32 LE length + bytes  thumbnail (PNG), may be empty
 //! body    u32 LE length + JSON   the game and engine snapshots (the caller's type)
+//! check   "NVFC" + u64 LE        the hash of all before it; older saves have none
 //! ```
 //!
 //! Writes are atomic: the file is written beside its place as `.tmp`, flushed, and
@@ -59,6 +60,8 @@ pub enum SaveError {
     TooLarge(PathBuf, &'static str, u64),
     #[error("{0}: truncated")]
     Truncated(PathBuf),
+    #[error("{0}: damaged: its contents are not what was written")]
+    Damaged(PathBuf),
     #[error(transparent)]
     Denied(#[from] fnv_install::InstallError),
     #[error("bad save name {0:?}: letters, digits, spaces, '-' and '_' only, and not a device name (con, nul, com1 ...)")]
@@ -1166,15 +1169,38 @@ fn put(out: &mut Vec<u8>, bytes: &[u8]) {
     out.extend_from_slice(bytes);
 }
 
+/// Begins the check at a file's end. Readers before it stop after the body, so they read
+/// these files too.
+const CHECK_MAGIC: &[u8; 4] = b"NVFC";
+
+/// The end of a file with these blocks: [`CHECK_MAGIC`] and the hash (FNV-1a, 64 bits) of
+/// everything before it. A few changed bytes in the JSON are often still JSON, and the
+/// game then went on with them.
+fn check(head: &[u8], shot: &[u8], body: &[u8]) -> [u8; 12] {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut add = |bytes: &[u8]| bytes.iter().for_each(|&b| h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    add(MAGIC);
+    add(&CONTAINER_VERSION.to_le_bytes());
+    for block in [head, shot, body] {
+        add(&(block.len() as u32).to_le_bytes());
+        add(block);
+    }
+    let mut out = [0; 12];
+    out[..4].copy_from_slice(CHECK_MAGIC);
+    out[4..].copy_from_slice(&h.to_le_bytes());
+    out
+}
+
 /// The file's bytes.
 pub fn encode(header: &SaveHeader, shot: &[u8], body: &[u8]) -> Vec<u8> {
     let head = serde_json::to_vec(header).expect("a header always serialises");
-    let mut out = Vec::with_capacity(8 + 4 + 12 + head.len() + shot.len() + body.len());
+    let mut out = Vec::with_capacity(8 + 4 + 12 + head.len() + shot.len() + body.len() + 12);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&CONTAINER_VERSION.to_le_bytes());
     put(&mut out, &head);
     put(&mut out, shot);
     put(&mut out, body);
+    out.extend_from_slice(&check(&head, shot, body));
     out
 }
 
@@ -1191,7 +1217,7 @@ pub fn write(path: &Path, header: &SaveHeader, shot: &[u8], body: &[u8], keep_ba
     let head = serde_json::to_vec(header).map_err(|e| SaveError::Json(path.to_path_buf(), e))?;
     check_size(path, "save header", head.len() as u64, MAX_HEADER_BYTES)?;
     check_size(path, "save thumbnail", shot.len() as u64, MAX_THUMBNAIL_BYTES)?;
-    check_size(path, "save file", 24 + head.len() as u64 + shot.len() as u64 + body.len() as u64, MAX_SAVE_BYTES)?;
+    check_size(path, "save file", 36 + head.len() as u64 + shot.len() as u64 + body.len() as u64, MAX_SAVE_BYTES)?;
     let io = |e| SaveError::Io(path.to_path_buf(), e);
     let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(dir) = path.parent() {
@@ -1206,6 +1232,7 @@ pub fn write(path: &Path, header: &SaveHeader, shot: &[u8], body: &[u8], keep_ba
             f.write_all(&(block.len() as u32).to_le_bytes()).map_err(io)?;
             f.write_all(block).map_err(io)?;
         }
+        f.write_all(&check(&head, shot, body)).map_err(io)?;
         f.sync_all().map_err(io)?;
     }
     if keep_backup && path.exists() {
@@ -1268,6 +1295,7 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf, SaveError> {
             f.write_all(&(block.len() as u32).to_le_bytes()).map_err(io(&tmp))?;
             f.write_all(block).map_err(io(&tmp))?;
         }
+        f.write_all(&check(&head, &file.shot, &file.body)).map_err(io(&tmp))?;
         f.sync_all().map_err(io(&tmp))?;
     }
     // On a file system that ignores case (NTFS, APFS) a case-only rename's new name is the
@@ -1364,11 +1392,25 @@ fn read_container(path: &Path, mut input: impl Read, len: u64, with_body: bool) 
         }
         Ok(bytes)
     };
-    let header = block("save header", MAX_HEADER_BYTES)?;
+    let head = block("save header", MAX_HEADER_BYTES)?;
     let shot = block("save thumbnail", MAX_THUMBNAIL_BYTES)?;
-    let header = serde_json::from_slice(&header)
+    let header = serde_json::from_slice(&head)
         .map_err(|e| SaveError::Json(path.to_path_buf(), e))?;
     let body = if with_body { block("save body", MAX_SAVE_BYTES)? } else { Vec::new() };
+    if with_body {
+        let mut end = Vec::new();
+        input.by_ref().take(12).read_to_end(&mut end).map_err(io)?;
+        // Nothing (a save from before the check) and anything else after the body is let be.
+        let begun = end.len().min(4);
+        if begun > 0 && end[..begun] == CHECK_MAGIC[..begun] {
+            if end.len() < 12 {
+                return Err(SaveError::Truncated(path.to_path_buf()));
+            }
+            if end != check(&head, &shot, &body) {
+                return Err(SaveError::Damaged(path.to_path_buf()));
+            }
+        }
+    }
     Ok(SaveFile { header, shot, body })
 }
 
@@ -1854,7 +1896,8 @@ mod tests {
         assert!(matches!(read_header(&p), Err(SaveError::TooLarge(_, "save header", _))));
         assert!(matches!(read_body::<()>(&p), Err(SaveError::TooLarge(_, "save header", _))));
 
-        let mut too_large_shot = bytes[..bytes.len() - 12].to_vec();
+        // All after the header goes: both lengths, the body and the check.
+        let mut too_large_shot = bytes[..bytes.len() - 24].to_vec();
         too_large_shot.extend_from_slice(&((MAX_THUMBNAIL_BYTES + 1) as u32).to_le_bytes());
         fs::write(&p, &too_large_shot).unwrap();
         fs::OpenOptions::new().write(true).open(&p).unwrap().set_len(too_large_shot.len() as u64 + MAX_THUMBNAIL_BYTES + 1).unwrap();
@@ -1997,6 +2040,29 @@ mod tests {
         assert!(matches!(decode(p, &b, true), Err(SaveError::Version(_, 9))));
         let b = encode(&header(), b"", b"{}");
         assert!(matches!(decode(p, &b[..b.len() - 1], true), Err(SaveError::Truncated(_))));
+    }
+
+    #[test]
+    fn a_changed_byte_is_noticed_and_an_older_save_without_a_check_is_read() {
+        let p = Path::new("a.nvfsave");
+        let b = encode(&header(), b"thumbnail", b"{\"caps\":1000}");
+        let read = decode(p, &b, true).unwrap();
+        assert_eq!(read.body, b"{\"caps\":1000}");
+        // Still JSON, and another number of caps.
+        let at = b.windows(4).position(|w| w == b"1000").unwrap();
+        for (i, to) in [(at, b'9'), (b.len() - 1, !b[b.len() - 1])] {
+            let mut bad = b.clone();
+            bad[i] = to;
+            assert!(matches!(decode(p, &bad, true), Err(SaveError::Damaged(_))), "byte {i}");
+            assert!(decode(p, &bad, false).is_ok(), "the load list reads no body");
+        }
+        for cut in 1..12 {
+            assert!(matches!(decode(p, &b[..b.len() - cut], true), Err(SaveError::Truncated(_))), "{cut} bytes short");
+        }
+        // As saves were until now, and with something unknown behind the body.
+        let old = &b[..b.len() - 12];
+        assert_eq!(decode(p, old, true).unwrap().body, read.body);
+        assert_eq!(decode(p, &[old, b"????????????"].concat(), true).unwrap().body, read.body);
     }
 
     #[test]

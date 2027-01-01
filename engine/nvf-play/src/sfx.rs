@@ -1879,7 +1879,7 @@ pub fn voice_free(voices: usize, same: usize) -> bool {
 
 fn init(mut commands: Commands, d: Res<PlayWorld>, data: Option<Res<nvf_assets::GameData>>) {
     let t = std::time::Instant::now();
-    let forms = FxForms::build(d.lo, d.schema);
+    let forms: FxForms = crate::ahead::taken().unwrap_or_else(|| FxForms::build(d.lo, d.schema));
     info!(
         "sfx: {} sounds, {} impacts in {} sets, {} add-on nodes read in {:.0} ms",
         forms.sounds.len(),

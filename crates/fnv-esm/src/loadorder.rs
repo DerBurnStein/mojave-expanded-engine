@@ -9,7 +9,7 @@
 
 use crate::plugin::Plugin;
 use crate::raw::{visit_records, Record};
-use std::collections::HashMap;
+use crate::ids::IdMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LoadOrderError {
@@ -42,7 +42,7 @@ pub struct LoadOrder<'a> {
     /// Records of each plugin in file order.
     pub records: Vec<Vec<&'a Record>>,
     /// Global FormID -> every definition in load order (last one wins).
-    pub index: HashMap<u32, Defs>,
+    pub index: IdMap<Defs>,
     /// Records whose own FormID could not be mapped (none since an out-of-range master
     /// index means the plugin itself; kept for reports).
     pub unmappable: Vec<(u8, u32)>,
@@ -79,10 +79,11 @@ impl<'a> LoadOrder<'a> {
             }
             master_map.push(m);
         }
-        let mut lo = LoadOrder { plugins, master_map, records: Vec::new(), index: HashMap::new(), unmappable: Vec::new() };
+        let mut lo = LoadOrder { plugins, master_map, records: Vec::new(), index: IdMap::default(), unmappable: Vec::new() };
         for (pi, p) in plugins.iter().enumerate() {
             let mut recs: Vec<&'a Record> = Vec::new();
             visit_records(&p.nodes[1..], &mut |r, _| recs.push(r));
+            lo.index.reserve(recs.len());
             for (ord, r) in recs.iter().enumerate() {
                 match lo.to_global(pi, r.header.form_id) {
                     Some(g) => {

@@ -258,6 +258,7 @@ fn neutral_frame(dt: f32) -> Frame {
         aiming: false,
         speed: 0.0,
         sprint_share: 0.0,
+        sprint_posture: 0.0,
         attack: None,
         reload: None,
         jam: None,

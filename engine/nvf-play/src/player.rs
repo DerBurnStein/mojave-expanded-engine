@@ -686,6 +686,8 @@ impl Plugin for PlayerPlugin {
         // Sprint customization rows (NVF Features › Gameplay, after Sprint).
         crate::sprint::add_sprint_mode(app);
         crate::sprint::add_sprint_settings(app);
+        crate::vault::add_vault_setting(app);
+        crate::jump_timing::add_setting(app);
         // The holstered and the aiming camera spots and where they are: each slider greyed
         // while its switch is off (`settings_layout::NEEDS`) [design: owner 2026-12-07 and
         // 2026-12-08, #6536].
@@ -1202,6 +1204,7 @@ type StepHooks<'w> = (
     MessageWriter<'w, crate::rumble::Landed>,
     Option<ResMut<'w, crate::codemod_hooks::Phase2bEventQueue>>,
     Option<Res<'w, crate::codemod_hooks::RootMotionOverride>>,
+    (Option<ResMut<'w, crate::vault::Vaulting>>, Option<ResMut<'w, crate::jump_timing::ForgivingJumps>>),
 );
 
 /// The step's blocks, collision switch and inertia, and what VATS holds (#8919).
@@ -2136,7 +2139,7 @@ fn step(
     mut status: ResMut<Status>,
     (limbs, pace, perk_pace, reload_pace, stat_pace, toddler, sprinting): Paces,
     (turbo, mut load, mut rate): Meters,
-    (mut seat, mut landed, mut p2b_hooks, root_motion): StepHooks,
+    (mut seat, mut landed, mut p2b_hooks, root_motion, (mut vault, mut forgiving)): StepHooks,
     (mut blocks, noclip, mut inertia, vats, mut watch): StepHolds,
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
     (tweaks, mut control, hold, off_chain, control_settings): StepSettings,
@@ -2264,7 +2267,20 @@ fn step(
     // climb whose way the mod checked): the capsule moves by the mod's displacement as
     // given, height too, through what it meets, with no gravity, fall or jump; the game's
     // movement takes over on the next frame without it.
-    if let (Some(d), true) = (root_motion.as_deref().and_then(|r| r.player_pass), phys.player.is_some()) {
+    // A press a little early or late (`crate::jump_timing`) counts for a vault too.
+    if let (Some(j), Some(c)) = (forgiving.as_deref_mut(), phys.player.as_mut()) {
+        j.frame(c, &mut intent, time.delta_secs());
+    }
+    // The game's own vault (`crate::vault`) goes the same way, in the air.
+    let pass = root_motion.as_deref().and_then(|r| r.player_pass);
+    let vaulted = match (pass, vault.as_deref_mut()) {
+        (None, Some(v)) => {
+            let may_start = vats.as_deref().is_none_or(|v| !v.active());
+            v.frame(&mut phys, &mut intent, crate::vault::Frame { heading: player.heading, dt: time.delta_secs(), may_start })
+        }
+        _ => None,
+    };
+    if let (Some(d), true) = (pass.or(vaulted), phys.player.is_some()) {
         lunge.knock = None;
         phys.player_script_vel.clear();
         intent.jump = false;
@@ -2288,8 +2304,8 @@ fn step(
             p.prev_feet = c.feet;
             let to = [c.feet[0] + part[0], c.feet[1] + part[1], c.feet[2] + part[2]];
             p.world.place_character(c, to);
-            c.grounded = true;
-            c.ground_gap = Some(0.0);
+            c.grounded = vaulted.is_none();
+            c.ground_gap = vaulted.is_none().then_some(0.0);
             if n > 0 {
                 let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, &mut jump_events);
                 p.world.step();
@@ -2300,8 +2316,19 @@ fn step(
             clear_npc_script_vel(&mut p.npcs);
         }
         p.player_lift.reset();
-        inertia.reset();
+        match vaulted.and(vault.as_deref().and_then(crate::vault::Vaulting::left_at)) {
+            Some(v) => {
+                // The fall behind a wall carries on.
+                c.velocity = v;
+                inertia.follow(v);
+            }
+            None => inertia.reset(),
+        }
         let feet = c.feet;
+        if vaulted.is_some() {
+            // The path is the frame's own, not the steps': drawn where it is.
+            p.prev_feet = feet;
+        }
         player.feet = if n > 0 { lerp3(p.prev_feet, feet, p.draw_alpha()) } else { feet };
         return;
     }

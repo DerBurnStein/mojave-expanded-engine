@@ -57,6 +57,7 @@ pub mod swim;
 mod tapered_cylinder;
 pub mod terrain;
 pub mod trap_zones;
+pub mod vault;
 pub mod vehicles;
 pub mod water;
 pub mod world;
@@ -78,6 +79,7 @@ pub use ragdoll::{BodyMode, ContactTally, MotorTarget, RagdollContacts, RagdollR
 pub use placed::{ref_collision, ref_collision_with, ModelCollision, RefCollision, RefCollisionOptions};
 pub use quarantine::{QuarantineReport, Remedy};
 pub use swim::Stroke;
+pub use vault::{VaultKind, VaultRules, VaultWay};
 pub use vehicles::{
     DriveKind, VehicleAiArrived, VehicleAiDrive, VehicleControls, VehicleImpact,
     VehicleJointBreakReason, VehicleJointBroken, VehicleJointKind, VehicleJointSpec,

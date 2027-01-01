@@ -355,6 +355,7 @@ mod landmarks;
 mod sky;
 mod solid_cores;
 mod night_sky;
+mod start_ahead;
 mod start_times;
 mod sun_visibility;
 mod weather_fx;
@@ -1072,6 +1073,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let fail = |e: String| {
         eprintln!("error: {e}");
         crash::early_exit(&e);
+        handoff::start_failed(&e);
         AppExit::error()
     };
     // The plugins, opened: a broken mod's plugin (and any that need it) is left out with
@@ -1383,7 +1385,41 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         .is_some_and(|bytes| fnv_world::audio::parse_hnvse_merge_region_lists(&String::from_utf8_lossy(&bytes)));
     let t0 = std::time::Instant::now();
     let seed = args.weather_seed.unwrap_or(sky::DEFAULT_WEATHER_SEED);
-    let mut world = match WorldData::open(&args.esm_schema, opened, &args.world, bos_sources, hnvse_merge_region_lists, benchmarking.then_some(seed)) {
+    // The other tables made from the plugins, each on its own thread from here on
+    // (start_ahead.rs).
+    let race_merge = if args.play {
+        let stored = |key: &str| settings::stored_at_start(key).and_then(|v| nvf_play::settings::parse_switch(&v)).unwrap_or(false);
+        fnv_actor::RaceHairEyeMerge {
+            merge_overrides: stored("tweak-merge-race-hairs-and-eyes"),
+            share_playable: stored("tweak-share-playable-hairs-and-eyes"),
+        }
+    } else {
+        fnv_actor::RaceHairEyeMerge::default()
+    };
+    let wants = start_ahead::Wants {
+        play: args.play,
+        actors: (!args.no_actors).then_some(race_merge),
+        // Everybody in the play mode walks, but for a co-op guest's game of split screen.
+        walkers: args.play && !args.no_actors && !args.no_npc_packages && args.split_p2.is_none(),
+    };
+    // The save is read and fits the plugins: the old run may end, and its memory goes to
+    // the tables made from here on.
+    let _start = match (args.handoff.as_deref(), args.load.as_deref()) {
+        (Some(file), Some(save)) if pending.is_some() => {
+            let name = std::path::Path::new(save).file_name().map_or(save.into(), |n| n.to_string_lossy());
+            Some(handoff::tell_old_run(file, args.handoff_window, &name))
+        }
+        _ => None,
+    };
+    let mut begun = start_ahead::Begun::default();
+    let opened_world = WorldData::open(&args.esm_schema, opened, &args.world, bos_sources, hnvse_merge_region_lists, benchmarking.then_some(seed), |lo, schema| {
+        begun = start_ahead::Begun::with_plugins(wants, lo, schema);
+    });
+    let opened_world = if handoff::fails_for_a_test("error") { Err(format!("test aid {}", handoff::FAIL_AID)) } else { opened_world };
+    if handoff::fails_for_a_test("panic") {
+        panic!("test aid {}", handoff::FAIL_AID);
+    }
+    let mut world = match opened_world {
         Ok(w) => w,
         // A scene-folder scene whose worldspace the load order lacks is skipped, not a failed
         // run (benchmark `Job::skip`, #5088).
@@ -1393,6 +1429,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         Err(e) => return fail(e),
     };
     pre_window.index = t0.elapsed().as_secs_f64();
+    begun.with_index(&world, &game);
     if let Some(s) = fos_start {
         if world.index.worldspaces.contains_key(&s.at) {
             world.set_world(s.at);
@@ -1571,6 +1608,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         start_at_cell_spot: args.pos.is_none(),
         packages: false,
     });
+    begun.with_start(play.as_ref());
     // Also for an interior start: LOD stays off inside and is switched on at the door out
     // (world::travel), with generated terrain for the start worldspace. Also with
     // --no-lod: the settings page can switch distant LOD on.
@@ -1588,16 +1626,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     pre_window.lod = t0.elapsed().as_secs_f64();
     let actors_t0 = (!args.no_actors).then(std::time::Instant::now);
     let actor_world = (!args.no_actors).then(|| {
-        let race_merge = if play.is_some() {
-            let stored = |key: &str| settings::stored_at_start(key).and_then(|v| nvf_play::settings::parse_switch(&v)).unwrap_or(false);
-            fnv_actor::RaceHairEyeMerge {
-                merge_overrides: stored("tweak-merge-race-hairs-and-eyes"),
-                share_playable: stored("tweak-share-playable-hairs-and-eyes"),
-            }
-        } else {
-            fnv_actor::RaceHairEyeMerge::default()
-        };
-        let mut a = actors::ActorWorld::build_with_race_merge(world.lo, world.schema, race_merge);
+        let forms = begun.actors.take().map_or_else(|| fnv_actor::ActorForms::build_with_race_merge(world.lo, world.schema, race_merge), nvf_play::ahead::Ahead::join);
+        let mut a = actors::ActorWorld::with_forms(forms, nvf_play::ahead::forms_of(world.lo, world.schema));
         a.facegen_enabled = !args.no_facegen;
         a.race_facegen = !args.no_race_facegen;
         a.show_disabled = args.show_disabled_actors;
@@ -1668,7 +1698,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let mut trips = args.npc_travel.clone();
     let furnishings = if args.play || !args.npc_sit.is_empty() || residents.is_some() {
         let t0 = std::time::Instant::now();
-        let built = match furniture::Furnishings::build(&world, &game, &args.npc_sit, trips.len()) {
+        let built = match furniture::Furnishings::build(&world, &game, begun.furniture.take().map(nvf_play::ahead::Ahead::join), &args.npc_sit, trips.len()) {
             Ok((mut f, sit_trips)) => {
                 trips.extend(sit_trips);
                 if let Some(r) = residents.as_mut() {
@@ -1687,10 +1717,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         None
     } else if args.split_p2.is_some() && trips.is_empty() && !args.show_navmesh {
         // Split screen's player 2: a co-op guest whose actors the host walks (nav.rs).
-        Some(nav::NavState::without_graph())
+        Some(nav::Later::Ready(nav::NavState::without_graph()))
     } else {
         let t0 = std::time::Instant::now();
-        let built = match nav::NavState::build(&world, Some(&game), &trips, args.npc_speed, args.npc_ledges, args.show_navmesh, args.follow_npc && (!trips.is_empty() || residents.is_some())) {
+        let (show, follow) = (args.show_navmesh, args.follow_npc && (!trips.is_empty() || residents.is_some()));
+        let built = match begun.graph.take() {
+            // Nobody asks it for a way before the first frame.
+            Some(graph) if trips.is_empty() => Ok(nav::Later::Graph { graph: Box::new(graph), show, follow }),
+            Some(graph) => nav::NavState::with_graph(graph.join(), &world, &trips, args.npc_speed, args.npc_ledges, show, follow).map(nav::Later::Ready),
+            None => nav::NavState::build(&world, Some(&game), &trips, args.npc_speed, args.npc_ledges, show, follow).map(nav::Later::Ready),
+        };
+        let built = match built {
             Ok(n) => Some(n),
             Err(e) => return fail(e),
         };
@@ -2210,7 +2247,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         light_scale: args.light_scale,
         managed: nav_state
             .iter()
-            .flat_map(|n| n.travellers.iter().map(|t| t.reference))
+            .flat_map(|n| n.travellers().iter().map(|t| t.reference))
             .chain(residents.iter().flat_map(|r| r.references()))
             .collect(),
         manage_actors: residents.as_ref().is_some_and(|r| r.all),
@@ -2768,6 +2805,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         }
     }
     if let Some(n) = nav_state {
+        let waited = std::time::Instant::now();
+        let n = n.finish();
+        info!("start: waited {:.2} s more for the navigation graph", waited.elapsed().as_secs_f64());
         let follow = n.follow;
         let has_residents = residents.is_some();
         app.insert_resource(n).add_systems(Startup, nav::log_startup).add_systems(
@@ -2984,7 +3024,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave::<crate::coop::HoldLeave>, handoff::reveal::<crate::world::Streamer>.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal::<crate::world::Streamer>)));
             handoff::add_end_now(&mut app);
             // A load's new run lowers the old window's cover (handoff/cover.rs).
-            app.add_systems(Last, handoff::lower_cover);
+            app.add_systems(PreStartup, handoff::say_world).add_systems(Last, (handoff::lower_cover, handoff::start_over));
         }
         if let Some(why) = load_failed {
             app.insert_resource(handoff::LoadFailed(why)).add_systems(Update, handoff::tell_load_failed);

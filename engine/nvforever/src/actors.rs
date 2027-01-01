@@ -60,7 +60,8 @@ pub fn clip_phase(reference: u32) -> f32 {
 #[derive(Resource)]
 pub struct ActorWorld {
     pub actors: ActorForms,
-    pub forms: FormStore,
+    /// The run's one table (`nvf_base::ahead::forms_of`).
+    pub forms: &'static FormStore,
     /// FaceGen on/off (`--no-facegen`), and its file cache.
     pub facegen_enabled: bool,
     pub facegen: Mutex<FaceGenCache>,
@@ -161,9 +162,14 @@ impl ActorWorld {
     }
 
     pub fn build_with_race_merge(lo: &LoadOrder, schema: &Schema, race_merge: fnv_actor::RaceHairEyeMerge) -> ActorWorld {
+        Self::with_forms(ActorForms::build_with_race_merge(lo, schema, race_merge), Box::leak(Box::new(FormStore::build(lo, schema))))
+    }
+
+    /// The actors of these forms (main.rs: begun ahead, and the base forms the run's one table).
+    pub fn with_forms(actors: ActorForms, forms: &'static FormStore) -> ActorWorld {
         ActorWorld {
-            actors: ActorForms::build_with_race_merge(lo, schema, race_merge),
-            forms: FormStore::build(lo, schema),
+            actors,
+            forms,
             facegen_enabled: true,
             facegen: Mutex::new(FaceGenCache::default()),
             race_facegen: true,
@@ -272,7 +278,7 @@ impl ActorWorld {
         let change = self.change(reference);
         let kept = if look.is_none() { self.looks.lock().ok().and_then(|l| l.get(&reference).cloned()) } else { None };
         let look = look.or(kept.as_ref());
-        let resolver = Resolver { actors: &self.actors, forms: &self.forms };
+        let resolver = Resolver { actors: &self.actors, forms: self.forms };
         let (seed, level) = (self.seed(reference), self.level(reference));
         let pinned = self.pinned_for(seed);
         let eye_meshes = self.eye_meshes.lock().ok().map(|m| m.clone());
@@ -311,7 +317,7 @@ impl ActorWorld {
             let r = FormId(m.source_ref);
             let source_seed = self.seed(m.source_ref);
             let source_pinned = self.pinned_for(source_seed);
-            let at = Resolver { actors: &self.actors, forms: &self.forms }.resolve_with_biped_models_pinned(
+            let at = Resolver { actors: &self.actors, forms: self.forms }.resolve_with_biped_models_pinned(
                 FormId(m.source_base),
                 source_seed,
                 None,
@@ -343,7 +349,7 @@ impl ActorWorld {
     }
 
     fn resolve_creature_inner(&self, base: u32, reference: u32) -> Result<(CreatureAppearance, FormId, fnv_actor::resolve::ActorPicks), String> {
-        let resolver = Resolver { actors: &self.actors, forms: &self.forms };
+        let resolver = Resolver { actors: &self.actors, forms: self.forms };
         let (seed, level) = (self.seed(reference), self.level(reference));
         let pinned = self.pinned_for(seed);
         let changes = self.creature_models.lock().ok().filter(|c| !c.is_empty());

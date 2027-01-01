@@ -26,6 +26,7 @@ pub mod mem_status;
 pub mod game_files;
 pub mod activate;
 pub mod visual_root_cache;
+pub mod ahead;
 pub mod aid;
 pub mod aim_zoom;
 pub mod touch_action_presentation;
@@ -240,6 +241,8 @@ pub mod ui_sounds;
 pub mod stress;
 pub mod vats_classic;
 pub mod vats_mode;
+pub mod vault;
+pub mod jump_timing;
 pub mod weapon_wheel;
 pub mod window_shot;
 pub mod coop_voice;
@@ -538,7 +541,7 @@ impl Plugin for PlayPlugin {
         game_files::note_load_order(d.lo);
         app.insert_resource(PlayWorld(d))
             .insert_resource(Location { world: d.world, interior: d.interior })
-            .insert_resource(sim::SimState::new(d.lo, d.schema, d.index))
+            .insert_resource(sim::SimState::of_the_run(d.lo, d.schema, d.index))
             .init_state::<PlayState>()
             .add_message::<Travel>()
             .add_message::<OpenContainer>()

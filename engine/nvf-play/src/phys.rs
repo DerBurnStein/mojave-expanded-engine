@@ -300,6 +300,22 @@ fn play_world() -> PhysWorld {
 /// the current place's state and a staged place's (seamless doors, #5771).
 type ReachByWorld = Arc<Mutex<HashMap<u32, Arc<ReachIndex>>>>;
 
+/// The reach index of the worldspace the game starts in, begun before the window opened
+/// (`crate::ahead`), and which worldspace that is.
+static REACH_AHEAD: Mutex<Option<(u32, crate::ahead::Ahead<ReachIndex>)>> = Mutex::new(None);
+
+/// Begin the reach index of the worldspace the game starts in; [`PhysState::set_world`] takes it.
+pub(crate) fn read_reach_ahead(d: PlayData) {
+    let begun = crate::ahead::Ahead::begin("reach", move || ReachIndex::build(d.lo, d.schema, d.index, d.world));
+    *REACH_AHEAD.lock().unwrap_or_else(|e| e.into_inner()) = Some((d.world, begun));
+}
+
+/// The index of `world` when it was begun ahead, waited for.
+fn reach_begun(world: u32) -> Option<ReachIndex> {
+    let begun = REACH_AHEAD.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(of, _)| *of == world);
+    begun.map(|(_, reach)| reach.join())
+}
+
 impl Default for PhysState {
     fn default() -> Self {
         PhysState::with_world(play_world())
@@ -1045,7 +1061,7 @@ impl PhysState {
             Some(r) => r,
             None => {
                 let t = Instant::now();
-                let r = Arc::new(ReachIndex::build(d.lo, d.schema, d.index, world));
+                let r = Arc::new(reach_begun(world).unwrap_or_else(|| ReachIndex::build(d.lo, d.schema, d.index, world)));
                 info!(
                     "physics: worldspace {world:08X}: {} references reach beyond their own square ({} square entries), indexed in {:.0} ms",
                     r.refs,

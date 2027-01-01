@@ -1484,6 +1484,19 @@ pub fn report_exit(mut exit: MessageReader<AppExit>) {
 /// Windows, where its driver, Streamline (dlss) and the exit watcher all tear down there,
 /// and Android and macOS, where `libc` is not a dependency.
 pub fn exit_now(exit: AppExit) -> ! {
+    finish_now(exit, EndBy::Exit)
+}
+
+/// [`exit_now`] for a run that hands over to a new one, which waits for it to be gone: its
+/// teardown is done by hand by then, so on Windows it ends without the DLLs' own
+/// ([`EndBy::Terminate`]). On a PC short of memory that teardown went through hundreds of
+/// megabytes of paged-out memory, and the new run stood still for 28 s [observed: the old
+/// run's end in a player's log; hypothesis: that this is what took the time].
+pub fn exit_for_handoff(exit: AppExit) -> ! {
+    finish_now(exit, EndBy::Terminate)
+}
+
+fn finish_now(exit: AppExit, by: EndBy) -> ! {
     let code = match exit {
         AppExit::Success => 0,
         AppExit::Error(n) => i32::from(n.get()),
@@ -1496,7 +1509,7 @@ pub fn exit_now(exit: AppExit) -> ! {
     // The run log and the console are queued `Lines` (log_queue.rs); their writer threads end
     // with the process, so drain them here: `_exit` runs no destructor.
     flush_logs();
-    end_process(code, EndBy::Exit)
+    end_process(code, by)
 }
 
 /// How [`end_process`] ends the process on Windows.

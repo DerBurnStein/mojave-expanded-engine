@@ -49,6 +49,7 @@
 //!   an attack, a reload, sneaking, no AP and the rest); after a stop it waits for a new
 //!   press, it never comes back by itself. A press while a stop holds does nothing. Keyboard
 //!   and controller alike: the Sprint control is whichever key or button it is bound to.
+//!   Toggle on Controller: Toggle while the controller is in use, Hold with the keyboard.
 //! - **A press that does not sprint** ([`SprintStep::refused`], issue #8286): a new press
 //!   that a stop keeps from sprinting is logged with the stop (`sprint: pressed but blocked`),
 //!   once a press, never each frame; the keys not going ahead is left out (pressing before
@@ -126,16 +127,29 @@ pub enum SprintMode {
     #[default]
     Hold,
     Toggle,
+    /// Toggled with the controller, held with the keyboard: a stick's click cannot be held
+    /// while the stick steers, a key can.
+    PadToggle,
 }
 
 impl SprintMode {
-    pub const ALL: [SprintMode; 2] = [SprintMode::Hold, SprintMode::Toggle];
+    pub const ALL: [SprintMode; 3] = [SprintMode::Hold, SprintMode::Toggle, SprintMode::PadToggle];
 
     /// As the page lists it.
     pub fn name(self) -> &'static str {
         match self {
             SprintMode::Hold => "Hold",
             SprintMode::Toggle => "Toggle",
+            SprintMode::PadToggle => "Toggle on Controller",
+        }
+    }
+
+    /// Whether a press switches the sprint on, on the device in use.
+    pub fn toggles(self, device: crate::bindings::InputDevice) -> bool {
+        match self {
+            SprintMode::Hold => false,
+            SprintMode::Toggle => true,
+            SprintMode::PadToggle => device == crate::bindings::InputDevice::Controller,
         }
     }
 
@@ -190,6 +204,8 @@ pub struct SprintTuning {
     pub ap_per_second: f32,
     /// When true, sprinting only drains AP in combat (`sprint-ap-combat-only`).
     pub ap_combat_only: bool,
+    /// The third-person body's own posture in a sprint (`sprint-posture`).
+    pub posture: bool,
     /// Minimum AP required to start sprinting when AP drain applies (`sprint-min-ap`).
     pub min_ap: f32,
     /// When true, reloading does not interrupt or block sprinting (`sprint-while-reloading`).
@@ -210,6 +226,7 @@ impl Default for SprintTuning {
             base_speed: SPRINT_SPEED,
             ap_per_second: SPRINT_AP_PER_SECOND,
             ap_combat_only: false,
+            posture: true,
             min_ap: 0.0,
             while_reloading: false,
             while_swapping: false,
@@ -402,8 +419,8 @@ pub struct SprintInput {
     pub on: bool,
     /// `PlayerControl::sprint_held`: the control is down now.
     pub held: bool,
-    /// Hold or Toggle ([`SprintMode`]).
-    pub mode: SprintMode,
+    /// A press switches it on and off ([`SprintMode::toggles`]); else it is held.
+    pub toggle: bool,
     /// The keys (after the locks and the walk rules), as [`MoveIntent`].
     pub forward: f32,
     pub right: f32,
@@ -439,7 +456,7 @@ impl Default for SprintInput {
             dt: 0.0,
             on: true,
             held: false,
-            mode: SprintMode::Hold,
+            toggle: false,
             forward: 0.0,
             right: 0.0,
             sneaking: false,
@@ -561,18 +578,15 @@ impl Sprint {
         // Hold: the control held asks for a sprint. Toggle: a new press switches it on, or
         // off again; a press while it cannot sprint does nothing (a stop clears it below).
         let mut pressed_off = false;
-        let wanted = match i.mode {
-            SprintMode::Hold => {
-                self.latched = false;
-                i.held
+        let wanted = if i.toggle {
+            if pressed {
+                pressed_off = self.latched;
+                self.latched = !self.latched;
             }
-            SprintMode::Toggle => {
-                if pressed {
-                    pressed_off = self.latched;
-                    self.latched = !self.latched;
-                }
-                self.latched
-            }
+            self.latched
+        } else {
+            self.latched = false;
+            i.held
         };
         if !wanted || !drain_ap {
             self.spent_out = false;
@@ -701,6 +715,15 @@ type SprintWorld<'w> = (
     Option<Res<'w, crate::after_combat::AfterCombat>>,
 );
 
+/// The feature's own state read and written by [`update`], and the settings it goes by.
+type SprintState<'w> = (
+    ResMut<'w, Sprint>,
+    ResMut<'w, StanceMotion>,
+    ResMut<'w, SprintTuning>,
+    Option<Res<'w, SprintMode>>,
+    Option<Res<'w, crate::bindings::Bindings>>,
+);
+
 /// Guest NPCs have no local detection. Use the host's report for that player.
 fn sprint_combat(game: Option<&fnv_game::Game<'_>>, local: bool) -> bool {
     let Some(game) = game.filter(|g| g.coop_guest) else { return local };
@@ -720,7 +743,7 @@ pub fn update(
     (phys, combat, after): SprintWorld<'_>,
     weapon_wheel: Option<Res<crate::weapon_wheel::WeaponWheel>>,
     toddler: Option<Res<crate::player::PlayerToddler>>,
-    (mut sprint, mut stance, mut tuning, mode): (ResMut<Sprint>, ResMut<StanceMotion>, ResMut<SprintTuning>, Option<Res<SprintMode>>),
+    (mut sprint, mut stance, mut tuning, mode, bindings): SprintState<'_>,
     mut script: Option<ResMut<crate::script::ScriptState>>,
     mut sim: Option<ResMut<crate::sim::SimState>>,
     mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>,
@@ -758,7 +781,7 @@ pub fn update(
         dt: time.delta_secs(),
         on,
         held: control.sprint_held,
-        mode: mode.as_deref().copied().unwrap_or_default(),
+        toggle: mode.as_deref().copied().unwrap_or_default().toggles(bindings.as_deref().map_or_else(Default::default, |b| b.device)),
         forward: intent.forward,
         right: intent.right,
         sneaking: control.sneak || intent.sneak,
@@ -801,6 +824,7 @@ pub fn update(
     stance.sprint_draining_ap = step.draining_ap;
     stance.sprint_share = sprint.share();
     stance.winded = sprint.winded();
+    stance.posture = tuning.posture;
 }
 
 /// INI-only `[Settings]` keys for Sprint engine tuning (read on startup via
@@ -900,6 +924,19 @@ pub(crate) fn add_sprint_settings(app: &mut App) {
             slider: None,
         },
     );
+    add_setting(
+        app,
+        Setting {
+            key: "sprint-posture",
+            group: crate::pause::GROUP_MENUS,
+            label: "Sprint posture",
+            note: "On: in third person a sprint has longer steps, the chest ahead and the arms working. Off: a sprint is the run, played faster.",
+            switches: "",
+            get: |w| w.resource::<SprintTuning>().posture,
+            set: |w, on| w.resource_mut::<SprintTuning>().posture = on,
+            slider: None,
+        },
+    );
 }
 
 /// Take `sprint-mode`'s choice by its name.
@@ -943,7 +980,7 @@ pub(crate) fn add_sprint_mode(app: &mut App) {
 }
 
 /// The `sprint-mode` row's note.
-pub const SPRINT_MODE_NOTE: &str = "Hold: sprint while the Sprint control is held. Toggle: a press sprints until you press it again, stop going forward, aim, attack, reload, sneak or run out of AP.";
+pub const SPRINT_MODE_NOTE: &str = "Hold: sprint while the Sprint control is held. Toggle: a press sprints until you press it again, stop, aim, attack, reload, sneak or run out of AP. Toggle on Controller: the keyboard holds.";
 
 /// The sprint and its values, between the frame's walk rules and the physics steps.
 pub struct SprintPlugin;
@@ -1236,7 +1273,7 @@ mod tests {
 
     /// Toggle (#6634): the control down this frame, or up, with the keys ahead.
     fn toggle(down: bool, ap: Option<Ap>) -> SprintInput {
-        SprintInput { held: down, mode: SprintMode::Toggle, ..held(ap) }
+        SprintInput { held: down, toggle: true, ..held(ap) }
     }
 
     /// A press and release in Toggle: down one frame, then up for the rest of `seconds`.
@@ -1343,6 +1380,10 @@ mod tests {
         assert_eq!(SprintMode::by_name(" toggle "), Some(SprintMode::Toggle));
         assert_eq!(SprintMode::by_name("Hold"), Some(SprintMode::Hold));
         assert_eq!(SprintMode::by_name("Sometimes"), None);
+        assert_eq!(SprintMode::by_name("toggle on controller"), Some(SprintMode::PadToggle));
+        use crate::bindings::InputDevice::{Controller, KeyboardMouse};
+        let toggles = SprintMode::ALL.map(|m| [m.toggles(KeyboardMouse), m.toggles(Controller)]);
+        assert_eq!(toggles, [[false, false], [true, true], [false, true]]);
         assert!(SPRINT_MODE_NOTE.chars().count() <= 200);
         // Toggled on, then the mode changed to Hold with the control up: it ends.
         let ap = Some(Ap { now: 500.0, max: 500.0 });
@@ -1383,7 +1424,7 @@ mod tests {
         assert_eq!(s.update(held(ap)).refused, None);
         // Toggle: a refused press says why too.
         let mut s = Sprint::default();
-        assert_eq!(s.update(SprintInput { mode: SprintMode::Toggle, encumbered: true, ..held(ap) }).refused, Some(Blocked::Encumbered));
+        assert_eq!(s.update(SprintInput { toggle: true, encumbered: true, ..held(ap) }).refused, Some(Blocked::Encumbered));
         // The notes: the two hidden stops only, each short.
         assert!(refusal_note(Blocked::Encumbered).is_some() && refusal_note(Blocked::OutOfAp).is_some());
         assert!(refusal_note(Blocked::Sneaking).is_none() && refusal_note(Blocked::Aiming).is_none());

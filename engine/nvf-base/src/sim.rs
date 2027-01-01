@@ -27,6 +27,24 @@ impl SimState {
         SimState { forms, refs, world: World::new(forms, refs, SimConfig::default()) }
     }
 
+    /// [`SimState::new`] for the run's own plugins: the tables are the ones every part of the
+    /// game shares ([`crate::ahead::forms_of`], [`crate::ahead::refs_of`]), unless a mod's
+    /// game settings change the forms, which then are the simulation's alone.
+    pub fn of_the_run(lo: &'static LoadOrder<'static>, schema: &'static Schema, index: &'static WorldIndex) -> SimState {
+        let (files, overrides) = fnv_game::stewie_inis::load_modular_game_settings_from_data();
+        let forms: &'static FormStore = if overrides.is_empty() {
+            crate::ahead::forms_of(lo, schema)
+        } else {
+            let mut own = FormStore::build(lo, schema);
+            let applied = fnv_game::stewie_inis::apply_game_settings_to_forms(&mut own, &overrides);
+            info!("stewie: applied {applied} GMST override(s) from {files} modular GameSettings INI file(s)");
+            Box::leak(Box::new(own))
+        };
+        crate::labels::set(&forms.settings);
+        let refs = crate::ahead::refs_of(lo, schema, index);
+        SimState { forms, refs, world: World::new(forms, refs, SimConfig::default()) }
+    }
+
     /// Build the simulation's tables applying Stewie modular `GameSettings\*.ini`
     /// overrides from explicit `roots` (without touching process-global `mod_files`
     /// roots).

@@ -14,8 +14,17 @@ serde_json.workspace = true
 rayon = "1"
 tracing = "0.1"
 
+[features]
+# The graph built one triangle after the other, to hold the parallel one against
+# (examples/graph_check.rs).
+plain-graph = []
+
 [dev-dependencies]
 proptest = "1"
+
+[[example]]
+name = "graph_check"
+required-features = ["plain-graph"]
 
 [lints.rust]
 unsafe_code = "forbid"

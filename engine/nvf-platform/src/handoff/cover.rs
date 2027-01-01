@@ -40,6 +40,11 @@
 //!   (`SetThreadDpiAwarenessContext`, where Windows has it), so physical pixels hold
 //!   whatever the process's own awareness; the log line names the area's source, and the
 //!   window's read size when the two differ.
+//! - **It moves.** The picture alone stood still for as long as the new run took to open its
+//!   device and to get its world ready, 8 s and once 25 s, and the player took the game for
+//!   crashed [design, player report]. So the emblem's wheel in the picture ([`Wheel`], where
+//!   `nvf_play::loading_look` draws it) goes on turning as it did, on the cover's own thread
+//!   whatever the rest does, and a line under it says what is being done ([`say`]).
 //!
 //! The cover belongs to the new run's process: if that run dies, the cover goes with it.
 //! Elsewhere than Windows there is no cover (the gap shows as before).
@@ -52,6 +57,95 @@ use super::OldWindow;
 
 /// The cover's window while it is up (0: none).
 static COVER: AtomicIsize = AtomicIsize::new(0);
+
+/// What is being done, for the player to read on the cover.
+static SAID: std::sync::Mutex<&'static str> = std::sync::Mutex::new("");
+
+/// Put `what` on the cover (now if it is up, else as it comes up).
+pub fn say(what: &'static str) {
+    *SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = what;
+    let h = COVER.load(Ordering::Relaxed);
+    if h != 0 {
+        imp::say(h);
+    }
+}
+
+/// The wheel of the loading screen's emblem as the copied picture shows it, to be turned on
+/// (`nvf_play::loading_look`: its place, its ring's size, and one turn clockwise in
+/// [`Wheel::TURN_SECS`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wheel {
+    /// The square's top left in the picture, and its side, pixels.
+    pub at: IVec2,
+    pub side: usize,
+    /// The square as copied, row by row from the top.
+    pixels: Vec<u32>,
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+impl Wheel {
+    /// The time of one turn, the emblem's sequence [observed: docs/spec-notes/loading-screens.md §4].
+    pub const TURN_SECS: f32 = 5.333;
+
+    /// The wheel in a picture of `size` whose `pixels` go row by row from the top; `None`
+    /// when the picture is too small to show one.
+    pub fn of(size: UVec2, pixels: &[u32]) -> Option<Wheel> {
+        use nvf_play::loading_look::{EMBLEM_CENTRE, EMBLEM_WHEEL};
+        let across = size.y as f32 * EMBLEM_WHEEL;
+        let side = across.ceil() as usize + 2;
+        let at = (EMBLEM_CENTRE * size.as_vec2() - side as f32 / 2.0).round().as_ivec2();
+        let inside = at.x >= 0 && at.y >= 0 && at.x as usize + side <= size.x as usize && at.y as usize + side <= size.y as usize;
+        if side < 16 || !inside || pixels.len() != size.x as usize * size.y as usize {
+            return None;
+        }
+        let row = |y: usize| (at.y as usize + y) * size.x as usize + at.x as usize;
+        Some(Wheel { at, side, pixels: (0..side).flat_map(|y| pixels[row(y)..row(y) + side].iter().copied()).collect() })
+    }
+
+    /// The square with the wheel in it turned clockwise by `turn` radians, into `out`; what
+    /// lies outside the ring stays as it was.
+    pub fn turned(&self, turn: f32, out: &mut Vec<u32>) {
+        out.clone_from(&self.pixels);
+        let (sin, cos) = turn.sin_cos();
+        let mid = (self.side as f32 - 1.0) / 2.0;
+        let radius = mid - 0.5;
+        for y in 0..self.side {
+            let dy = y as f32 - mid;
+            for x in 0..self.side {
+                let dx = x as f32 - mid;
+                // How much of the pixel is the wheel's: its rim fades over a pixel.
+                let part = (radius - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+                if part > 0.0 {
+                    let from = self.at_point(mid + cos * dx + sin * dy, mid - sin * dx + cos * dy);
+                    let i = y * self.side + x;
+                    out[i] = mix(self.pixels[i], from, part);
+                }
+            }
+        }
+    }
+
+    /// The square's colour at a point between its pixels.
+    fn at_point(&self, x: f32, y: f32) -> u32 {
+        let last = self.side - 1;
+        let (x, y) = (x.clamp(0.0, last as f32), y.clamp(0.0, last as f32));
+        let (x0, y0) = (x as usize, y as usize);
+        let (x1, y1) = ((x0 + 1).min(last), (y0 + 1).min(last));
+        let p = |x: usize, y: usize| self.pixels[y * self.side + x];
+        let (fx, fy) = (x.fract(), y.fract());
+        mix(mix(p(x0, y0), p(x1, y0), fx), mix(p(x0, y1), p(x1, y1), fx), fy)
+    }
+}
+
+/// `part` of the way from colour `a` to `b`, each of their four bytes.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn mix(a: u32, b: u32, part: f32) -> u32 {
+    let k = (part * 256.0) as u32;
+    let two = |mask_shift: u32| {
+        let (a, b) = ((a >> mask_shift) & 0x00FF_00FF, (b >> mask_shift) & 0x00FF_00FF);
+        ((a * (256 - k) + b * k) >> 8) & 0x00FF_00FF
+    };
+    two(0) | (two(8) << 8)
+}
 
 /// Whether the cover is up.
 pub fn is_up() -> bool {
@@ -128,16 +222,20 @@ mod imp {
 
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EndPaint, GetDC, GetPixel, ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, UpdateWindow, CAPTUREBLT, HALFTONE, HBITMAP, HGDIOBJ, PAINTSTRUCT, SRCCOPY,
+        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, DeleteDC, DeleteObject, DrawTextW, EndPaint, GetDC, GetDIBits, GetPixel, InvalidateRect, ReleaseDC, SelectObject, SetBkMode, SetDIBitsToDevice, SetStretchBltMode, SetTextColor, StretchBlt, UpdateWindow, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER,
+        DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FW_SEMIBOLD, HALFTONE, HBITMAP, HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
     };
     use windows_sys::Win32::Storage::Xps::{PrintWindow, PW_CLIENTONLY};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsProcessDPIAware, IsWindowVisible, PostMessageW, PostQuitMessage, RegisterClassW, SetWindowPos, ShowWindow, TranslateMessage, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, PW_RENDERFULLCONTENT, SW_SHOWNOACTIVATE, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
-        WM_MOUSEACTIVATE, WM_PAINT, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClientRect, GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsProcessDPIAware, IsWindowVisible, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, GWL_EXSTYLE, HWND_TOP, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, PW_RENDERFULLCONTENT, SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
+        WM_MOUSEACTIVATE, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
-    use super::{OldWindow, COVER};
+    use super::{OldWindow, Wheel, COVER, SAID};
+    use std::cell::RefCell;
+    use std::time::Instant;
     use bevy::math::{IVec2, UVec2};
 
     /// `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`, the handle value -4 [documented:
@@ -185,6 +283,104 @@ mod imp {
     /// with room) before the old window may go [engineering choice].
     const COMPOSE_WAIT: Duration = Duration::from_millis(50);
 
+    /// Between two pictures of the turning wheel, milliseconds [design: about 30 a second].
+    const TURN_TICK_MS: u32 = 33;
+    /// The message that says the words changed ([`super::say`]).
+    const NEW_WORDS: u32 = WM_APP + 1;
+    /// The line's middle and its letters' height, parts of the window's height: between the
+    /// wheel's lower rim (0.88) and the edge [design].
+    const WORDS_AT: f32 = 0.935;
+    const WORDS_HEIGHT: f32 = 0.022;
+    /// The interface's amber and the dark behind it, 0x00BBGGRR.
+    const AMBER: u32 = 0x0042_B6FF;
+    const SHADE: u32 = 0x0000_0000;
+
+    /// The turning wheel, on the cover's own thread.
+    struct Turning {
+        wheel: Wheel,
+        since: Instant,
+        drawn: Vec<u32>,
+    }
+
+    thread_local! {
+        static TURNING: RefCell<Option<Turning>> = const { RefCell::new(None) };
+    }
+
+    /// A picture of 32 bits a pixel, its rows from the top.
+    fn rows_from_the_top(w: i32, h: i32) -> BITMAPINFO {
+        // SAFETY: plain numbers, all zero is a value of it.
+        let mut info: BITMAPINFO = unsafe { std::mem::zeroed() };
+        info.bmiHeader = BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..info.bmiHeader };
+        info
+    }
+
+    /// The wheel in the copied picture, `w` by `h`.
+    fn wheel_in(picture: HBITMAP, w: i32, h: i32) -> Option<Wheel> {
+        let mut pixels = vec![0u32; usize::try_from(w).ok()? * usize::try_from(h).ok()?];
+        let mut info = rows_from_the_top(w, h);
+        // SAFETY: this process's bitmap, selected into no DC; the buffer holds `h` rows of `w`
+        // pixels of four bytes as `info` says; the screen's DC is released here.
+        let rows = unsafe {
+            let screen = GetDC(std::ptr::null_mut());
+            let rows = GetDIBits(screen, picture, 0, h as u32, pixels.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            rows
+        };
+        if rows != h {
+            return None;
+        }
+        Wheel::of(UVec2::new(w as u32, h as u32), &pixels)
+    }
+
+    /// The wheel where it is by now.
+    fn draw_wheel(dc: HDC) {
+        TURNING.with_borrow_mut(|t| {
+            let Some(Turning { wheel, since, drawn }) = t else { return };
+            wheel.turned(since.elapsed().as_secs_f32() / Wheel::TURN_SECS * std::f32::consts::TAU, drawn);
+            let side = wheel.side as i32;
+            let info = rows_from_the_top(side, side);
+            // SAFETY: `drawn` holds `side` rows of `side` pixels, as `info` says.
+            unsafe { SetDIBitsToDevice(dc, wheel.at.x, wheel.at.y, side as u32, side as u32, 0, 0, 0, side as u32, drawn.as_ptr().cast(), &info, DIB_RGB_COLORS) };
+        });
+    }
+
+    /// The band of the window the words stand in.
+    fn words_band(size: UVec2) -> RECT {
+        let (mid, half) = (size.y as f32 * WORDS_AT, size.y as f32 * WORDS_HEIGHT);
+        RECT { left: 0, top: (mid - half) as i32, right: size.x as i32, bottom: (mid + half) as i32 }
+    }
+
+    /// The words, on a picture freshly painted.
+    fn draw_words(dc: HDC, size: UVec2) {
+        let said = *SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if said.is_empty() {
+            return;
+        }
+        let text: Vec<u16> = said.encode_utf16().collect();
+        let face = wide("Segoe UI");
+        // SAFETY: the DC of this window's paint; the font is made, used and deleted here, the
+        // text's length is given.
+        unsafe {
+            let font = CreateFontW(-((size.y as f32 * WORDS_HEIGHT) as i32), 0, 0, 0, FW_SEMIBOLD as i32, 0, 0, 0, u32::from(DEFAULT_CHARSET), 0, 0, u32::from(ANTIALIASED_QUALITY), 0, face.as_ptr());
+            let old = SelectObject(dc, font as HGDIOBJ);
+            SetBkMode(dc, TRANSPARENT as i32);
+            let shift = (size.y / 720).max(1) as i32;
+            for (colour, by) in [(SHADE, shift), (AMBER, 0)] {
+                SetTextColor(dc, colour);
+                let mut r = words_band(size);
+                (r.left, r.right, r.top, r.bottom) = (r.left + by, r.right + by, r.top + by, r.bottom + by);
+                DrawTextW(dc, text.as_ptr(), text.len() as i32, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+            SelectObject(dc, old);
+            DeleteObject(font as HGDIOBJ);
+        }
+    }
+
+    pub fn say(h: isize) {
+        // SAFETY: the cover's thread takes the message.
+        unsafe { PostMessageW(h as HWND, NEW_WORDS, 0, 0) };
+    }
+
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
@@ -208,8 +404,31 @@ mod imp {
                         BitBlt(dc, 0, 0, r.right - r.left, r.bottom - r.top, mem, 0, 0, SRCCOPY);
                         SelectObject(mem, old);
                         DeleteDC(mem);
+                        draw_wheel(dc);
+                        draw_words(dc, UVec2::new((r.right - r.left) as u32, (r.bottom - r.top) as u32));
                     }
                     EndPaint(hwnd, &ps);
+                }
+                0
+            }
+            WM_TIMER => {
+                // SAFETY: this window's DC, released here.
+                unsafe {
+                    let dc = GetDC(hwnd);
+                    if !dc.is_null() {
+                        draw_wheel(dc);
+                        ReleaseDC(hwnd, dc);
+                    }
+                }
+                0
+            }
+            NEW_WORDS => {
+                // SAFETY: this thread's own window; its paint takes the band from the picture.
+                unsafe {
+                    let mut r: RECT = std::mem::zeroed();
+                    GetWindowRect(hwnd, &mut r);
+                    let band = words_band(UVec2::new((r.right - r.left) as u32, (r.bottom - r.top) as u32));
+                    InvalidateRect(hwnd, &band, 0);
                 }
                 0
             }
@@ -317,6 +536,12 @@ mod imp {
         let (tx, rx) = mpsc::channel::<Option<isize>>();
         let spawned = std::thread::Builder::new().name("handoff cover".into()).spawn(move || { per_monitor_aware(move || {
             let class = wide("NVForeverHandoffCover");
+            let picture = PICTURE.load(std::sync::atomic::Ordering::Relaxed) as HBITMAP;
+            let wheel = wheel_in(picture, r.right - r.left, r.bottom - r.top);
+            TURNING.set(wheel.map(|wheel| Turning { wheel, since: Instant::now(), drawn: Vec::new() }));
+            // SAFETY: this thread's own standing: the start keeps every processor busy, and
+            // the picture must move all the same; it needs a few thousandths of a second each.
+            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
             let title = wide("NVForever");
             // SAFETY: a window class and a window of this thread, whose messages the loop
             // below dispatches until the window is destroyed; the bitmap is deleted after.
@@ -330,6 +555,7 @@ mod imp {
                 } else {
                     ShowWindow(h, SW_SHOWNOACTIVATE);
                     UpdateWindow(h);
+                    SetTimer(h, 1, TURN_TICK_MS, None);
                     let _ = tx.send(Some(h as isize));
                     let mut msg: MSG = std::mem::zeroed();
                     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -481,6 +707,7 @@ mod imp {
         Err("not made on this system".into())
     }
     pub fn close(_h: isize) {}
+    pub fn say(_h: isize) {}
     pub fn raise(_window: isize) {}
     pub fn raise_hard(_window: isize) {}
     pub fn in_front(_cover: isize, _window: isize) -> bool {
@@ -488,5 +715,61 @@ mod imp {
     }
     pub fn drawn(_window: isize) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: UVec2 = UVec2::new(1280, 720);
+
+    /// A dark picture with one bright block on the wheel, right of its middle, and one far
+    /// from it.
+    fn picture() -> Vec<u32> {
+        let mut p = vec![0x0010_1010; (SIZE.x * SIZE.y) as usize];
+        for (cx, cy) in [(640 + 40, 572), (100, 100)] {
+            for y in cy - 4..cy + 5 {
+                for x in cx - 4..cx + 5 {
+                    p[(y * SIZE.x + x) as usize] = 0x00FF_FFFF;
+                }
+            }
+        }
+        p
+    }
+
+    fn bright(w: &Wheel, square: &[u32], dx: i32, dy: i32) -> bool {
+        let mid = w.side as i32 / 2;
+        square[((mid + dy) * w.side as i32 + mid + dx) as usize] & 0xFF > 0xC0
+    }
+
+    #[test]
+    fn the_wheel_turns_clockwise_and_what_is_round_it_stays() {
+        let p = picture();
+        let w = Wheel::of(SIZE, &p).unwrap();
+        assert!((124..=128).contains(&w.side), "the ring is 124 px across at 720: {}", w.side);
+        let mut out = Vec::new();
+        w.turned(0.0, &mut out);
+        assert!(bright(&w, &out, 40, 0));
+        w.turned(std::f32::consts::FRAC_PI_2, &mut out);
+        assert!(bright(&w, &out, 0, 40), "a quarter turn clockwise takes it from the right to the bottom");
+        assert!(!bright(&w, &out, 40, 0) && !bright(&w, &out, 0, -40));
+        assert_eq!((out[0], out[w.side - 1]), (0x0010_1010, 0x0010_1010), "the corners");
+        w.turned(std::f32::consts::TAU, &mut out);
+        assert!(bright(&w, &out, 40, 0), "a whole turn");
+    }
+
+    #[test]
+    fn a_picture_too_small_or_of_another_size_has_no_wheel() {
+        assert_eq!(Wheel::of(UVec2::new(64, 48), &vec![0; 64 * 48]), None);
+        assert_eq!(Wheel::of(SIZE, &[0; 16]), None);
+        assert_eq!(Wheel::of(UVec2::new(100, 720), &vec![0; 72_000]), None, "narrower than the wheel");
+    }
+
+    #[test]
+    fn colours_mix_byte_by_byte() {
+        assert_eq!(mix(0x0000_FF00, 0x00FF_0000, 0.0), 0x0000_FF00);
+        assert_eq!(mix(0x0000_FF00, 0x00FF_0000, 1.0), 0x00FF_0000);
+        assert_eq!(mix(0x0000_0000, 0x0080_4020, 0.5), 0x0040_2010);
     }
 }

@@ -578,10 +578,7 @@ pub struct TickStats {
 
 impl ScriptState {
     fn new(d: PlayData, refs: &'static RefTable, new_game: bool, unattended: bool, no_messages: bool) -> ScriptState {
-        let off = match std::env::var("NVF_PLAY_SCRIPTS").as_deref() {
-            Ok("0") | Ok("off") | Ok("false") => Some("NVF_PLAY_SCRIPTS=0".to_string()),
-            _ => None,
-        };
+        let off = scripts_off().then(|| "NVF_PLAY_SCRIPTS=0".to_string());
         let aids = match std::env::var("NVF_PLAY_TEST_SCRIPT") {
             Ok(v) => match script_events::parse_aids(&v) {
                 Ok(a) => a,
@@ -855,6 +852,38 @@ fn land_friction_reads_defaults_profile_and_native_writes() {
     }
 }
 
+/// What [`build_ahead`] began.
+struct Built(Result<GameData, String>);
+
+/// The script data as the plugins alone give it.
+fn build_data(d: PlayData, refs: &RefTable) -> Result<GameData, String> {
+    let t = Instant::now();
+    let (json, table) = function_catalogue()?;
+    info!("script build: function catalogue and table: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+    let mut data = GameData::build(d.lo, d.schema, table, &json, refs);
+    if d.index.merge_region_lists {
+        data.enable_hnvse_region_merge(d.lo, d.schema);
+    }
+    Ok(data)
+}
+
+/// Begin the script data before the window opens (`crate::ahead`), unless the scripts are off.
+/// How they are compiled is read first: the build goes by it.
+pub(crate) fn build_ahead(d: PlayData) {
+    if scripts_off() {
+        return;
+    }
+    if !crate::benchmark_run() {
+        source_compile_mode(crate::test_aid::Unattended::from_env().0);
+    }
+    crate::ahead::offer("scripts", move || Built(build_data(d, crate::ahead::refs_of(d.lo, d.schema, d.index))));
+}
+
+/// `NVF_PLAY_SCRIPTS=0`: no scripts in this run.
+fn scripts_off() -> bool {
+    matches!(std::env::var("NVF_PLAY_SCRIPTS").as_deref(), Ok("0" | "off" | "false"))
+}
+
 /// Build the script data on its own thread (decoding every unit takes about a second;
 /// render streaming and physics start meanwhile).
 fn start_loading(d: PlayData, refs: &'static RefTable) -> Receiver<Loaded> {
@@ -862,13 +891,9 @@ fn start_loading(d: PlayData, refs: &'static RefTable) -> Receiver<Loaded> {
     let spawned = std::thread::Builder::new().name("nvf-scripts".into()).spawn(move || {
         let t = Instant::now();
         let r = (|| {
-            let (json, table) = function_catalogue()?;
-            info!("script build: function catalogue and table: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+            let built = crate::ahead::taken::<Built>().map_or_else(|| build_data(d, refs), |b| b.0);
             let data: &'static GameData = Box::leak(Box::new({
-                let mut data = GameData::build(d.lo, d.schema, table, &json, refs);
-                if d.index.merge_region_lists {
-                    data.enable_hnvse_region_merge(d.lo, d.schema);
-                }
+                let mut data = built?;
                 // The LAND default followed by any profile INIs and tweaks.
                 data.ini_texts = ini_texts();
                 // The co-op perks (fnv_game::coop_perks): NVForever's own records.
