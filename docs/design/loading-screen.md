@@ -238,6 +238,13 @@ anyway and logs incomplete readiness, bounding failed shaders/uploads or a lost 
 The first visible report and device access sound wait for hidden-pose restoration.
 Real held openings report their remembered script page immediately; startup stays silent.
 
+[design: `engine/nvforever/src/pipboy_back.rs`] A device that was ready once can still meet a
+kind of place whose program for the menus is not built: a room entered after the open land.
+It rises without a hold, and until the program is there a dark sheet stands in the screen's
+place: the screen's shape in the vertex layout of the device's case, with a black copy of
+the case's material, so that the program that draws the case draws it. Before, one looked
+through the device for 2.6 s and more [observed: 2026-12-31].
+
 [observed 2026-11-07, commit `4fbe5750d`, 8 alternating fresh launches, one machine] 4/4 clean first openings enabled and 4/4 blue or partial with `NVF_PLAY_TEST_NO_PIPBOY_WARM=1`. Screen-down medians 7.68 s enabled (7.38-7.98) and 6.81 s disabled (6.41-6.96): about +0.9 s in these launches.
 
 [observed: 2026-11-07, commit `8fa3f8a04`, superseded by the set above] An earlier set of

@@ -4844,6 +4844,23 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
                 if matches!(part, crate::pipboy_arm::PipBoyPart::Glow(_)) {
                     commands.entity(e).insert(NoFrustumCulling);
                 }
+                if part == crate::pipboy_arm::PipBoyPart::Screen {
+                    // Its dark sheet wears what the largest solid shape beside it is drawn
+                    // with: the device's case (`pipboy_back`).
+                    let own = &uses[p];
+                    let case = (own.part.shapes.iter().zip(&own.materials))
+                        .filter(|(c, m)| !c.cap && !c.initial_hidden && c.name.as_deref().and_then(crate::pipboy_arm::part).is_none()
+                            && ctx.models.materials.get(*m).is_some_and(|m| m.base.alpha_mode == AlphaMode::Opaque))
+                        .max_by_key(|(c, _)| c.cpu.count_vertices());
+                    let back = case.and_then(|(c, m)| Some((crate::pipboy_back::in_layout_of(&shape.cpu, &c.cpu)?, crate::pipboy_back::black_copy(ctx.models.materials.get(m)?))));
+                    match back {
+                        Some((mesh, material)) => {
+                            let back = crate::pipboy_back::ScreenBack { mesh: ctx.models.meshes.add(mesh), material: ctx.models.materials.add(material) };
+                            commands.entity(e).insert(back);
+                        }
+                        None => info!("pipboy: no dark sheet for this device's screen: no solid shape is built like it"),
+                    }
+                }
             }
         }
     }

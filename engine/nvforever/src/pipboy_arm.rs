@@ -147,6 +147,7 @@ impl Plugin for PipBoyArmPlugin {
             .add_systems(Update, upload_look.after(nvf_play::pipboy::transition::run).after(show_screen).after(crate::stealth_field::apply))
             .add_systems(Update, (show_screen.in_set(nvf_touch::seams::ScreenShown), crate::pipboy_controls::turn_controls.run_if(|pip: Res<PipBoy>| pip.warming.is_none())).chain()
                 .after(follow_pointer).after(nvf_play::PlaySet::Scripts).before(nvf_play::PlaySet::Ui))
+            .add_systems(Update, crate::pipboy_back::back_screen.after(show_screen).before(nvf_play::PlaySet::Ui))
             .add_systems(Update, measure_raise.in_set(nvf_play::pipboy::WarmSet))
             .add_systems(Update, requeue_raise.after(show_screen).before(nvf_play::PlaySet::Ui));
         if std::env::var_os("NVF_PLAY_TEST_NO_PIPBOY_WARM").is_none() {

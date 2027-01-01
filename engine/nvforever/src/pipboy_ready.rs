@@ -34,6 +34,9 @@ pub struct Status {
     pub gpu_meshes: usize,
     pub slabs: usize,
     pub specialized: usize,
+    /// The screen of the device is drawn by a program that is still being built; all else it
+    /// needs is there (`pipboy_back`).
+    pub screen_waits: bool,
 }
 
 impl Status {
@@ -55,12 +58,19 @@ impl PipBoyReady {
     pub fn status(&self) -> Status {
         self.0.lock().expect("Pip-Boy render status").clone()
     }
+
+    #[cfg(test)]
+    pub fn set_screen_waits(&self, waits: bool) {
+        self.0.lock().expect("Pip-Boy render status").screen_waits = waits;
+    }
 }
 
 #[derive(Resource, Default)]
 struct Input {
     entities: Vec<MainEntity>,
     camera: Option<MainEntity>,
+    /// The arm's screen, one of `entities`.
+    screen: Option<MainEntity>,
     visible: bool,
     diagnostic: bool,
     /// A real raise is held for its pipelines (not the start's hidden draw).
@@ -88,13 +98,17 @@ fn extract(
     mut probe: Option<ResMut<MaterialQueueProbe>>,
     pip: Extract<Res<PipBoy>>,
     shapes: Extract<Query<(Entity, &ViewVisibility), With<PipBoyShape>>>,
+    screens: Extract<Query<(Entity, &ViewVisibility), (With<PipBoyShape>, With<crate::pipboy_back::ScreenBack>)>>,
+    shared: Res<PipBoyReady>,
     camera: Extract<Query<Entity, With<nvf_play::PlayerCamera>>>,
 ) {
     input.visible = !pip.pose_hidden && pip.warming.is_none() && pip.on_arm() && matches!(pip.phase, Phase::Raising | Phase::Up);
     input.held = pip.warming.as_ref().is_some_and(|w| !w.covered);
     input.entities.clear();
     input.camera = camera.single().ok().map(MainEntity::from);
-    if pip.on_arm() && (pip.warming.is_some() || pip.phase == Phase::Raising || input.diagnostic) {
+    input.screen = screens.iter().find(|(_, v)| v.get()).map(|(e, _)| MainEntity::from(e));
+    // Once up, only for as long as the screen's program is waited for.
+    if pip.on_arm() && (pip.warming.is_some() || pip.phase == Phase::Raising || input.diagnostic || (pip.phase == Phase::Up && shared.status().screen_waits)) {
         input.entities.extend(shapes.iter().filter(|(_, v)| v.get()).map(|(e, _)| MainEntity::from(e)));
     }
     if input.entities.is_empty() {
@@ -168,6 +182,7 @@ fn observe(params: Observe) {
         let bound = allocators.get(&instance.asset_id.type_id()).and_then(|a| a.get(material.binding.group)).is_some_and(|b| b.bind_group().is_some());
         status.bound += usize::from(bound);
         status.ready += usize::from(loaded && bound && mesh_ready && specialized);
+        status.screen_waits |= Some(e) == input.screen && queue.is_some() && !loaded && bound && mesh_ready && specialized;
     }
     status.pipelines = pipelines.iter().map(|p| p.id()).collect();
     status.pipelines.sort_unstable();

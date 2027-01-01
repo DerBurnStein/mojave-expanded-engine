@@ -296,6 +296,7 @@ mod object_anims;
 mod outfits;
 mod own_sounds;
 mod pipboy_arm;
+mod pipboy_back;
 mod dialogue_pipboy;
 mod pipboy_check;
 mod pipboy_controls;
