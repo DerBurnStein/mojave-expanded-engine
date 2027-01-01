@@ -114,7 +114,13 @@ impl Vaulting {
             let speed = c.velocity[0] * dir[0] + c.velocity[1] * dir[1];
             let base = VaultRules::default();
             let rules = VaultRules { reach: base.reach + speed.clamp(0.0, 500.0) * EARLY_SECONDS, ..base };
-            let way = phys.world.find_vault(c, dir, &rules)?;
+            let way = match phys.world.find_vault_or_why(c, dir, &rules) {
+                Ok(way) => way,
+                Err(why) => {
+                    info!("vault: a jump, no way ahead: {why}");
+                    return None;
+                }
+            };
             info!(
                 "vault: {:?} {:.0} units high, {:.0} far, {:.2} s, from ({:.0}, {:.0}, {:.0})",
                 way.kind, way.height(), way.length(), way.secs(), way.from[0], way.from[1], way.from[2]

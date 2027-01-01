@@ -63,6 +63,8 @@ const FACING: f32 = 0.64;
 const STEP_BEFORE: f32 = 8.0;
 /// Room left between the feet and the top while crossing.
 const OVER_TOP: f32 = 3.0;
+/// How much higher each further try to cross is.
+const HIGHER: f32 = 6.0;
 /// The share of the time the body rises in front of the face.
 const RISE: f32 = 0.45;
 
@@ -130,9 +132,14 @@ impl PhysWorld {
     /// behind, or no room for its shape anywhere along. Loose things and actors are nothing
     /// to climb, but an actor in the way is in the way.
     pub fn find_vault(&mut self, c: &Character, forward: [f32; 2], rules: &VaultRules) -> Option<VaultWay> {
+        self.find_vault_or_why(c, forward, rules).ok()
+    }
+
+    /// [`PhysWorld::find_vault`], with what there is against it when there is no way.
+    pub fn find_vault_or_why(&mut self, c: &Character, forward: [f32; 2], rules: &VaultRules) -> Result<VaultWay, &'static str> {
         let len = forward[0].hypot(forward[1]);
         if !len.is_finite() || len < 1e-4 || !c.feet.iter().all(|v| v.is_finite()) || rules.max_height <= rules.min_height {
-            return None;
+            return Err("no direction");
         }
         let dir = [forward[0] / len, forward[1] / len];
         let filter = Filter { exclude: vec![c.key()], exclude_layers: c.ignore_layers, no_dynamic: true, no_actors: true, ..Default::default() };
@@ -197,7 +204,7 @@ impl Search<'_, '_> {
         (1..=n).all(|i| self.room(along, a + (b - a) * i as f32 / n as f32))
     }
 
-    fn run(&self) -> Option<VaultWay> {
+    fn run(&self) -> Result<VaultWay, &'static str> {
         let (r, radius) = (self.rules, self.c.params.radius);
         let far = radius + r.reach;
         let walkable = self.c.params.max_slope_deg.to_radians().cos();
@@ -210,25 +217,25 @@ impl Search<'_, '_> {
             let up = r.min_height - 2.0 + i as f32 * FACE_STEP;
             let Some((d, n)) = self.ahead(up, far) else { continue };
             if n[2] >= walkable {
-                return None;
+                return Err("a slope");
             }
             highest = up;
             if face.is_none_or(|f| d < f.0) {
                 face = Some((d, n));
             }
         }
-        let (front, normal) = face?;
+        let (front, normal) = face.ok_or("nothing in front")?;
         let across = -(normal[0] * self.dir[0] + normal[1] * self.dir[1]);
         if across < FACING * normal[0].hypot(normal[1]) {
-            return None;
+            return Err("not faced");
         }
         // Stairs are walked up: their lower steps stand in front of the one met.
         if self.ahead(8.0, far).is_some_and(|(d, _)| d < front - STEP_BEFORE) {
-            return None;
+            return Err("stairs");
         }
         // Higher than the highest top just behind the face: a wall.
         if self.ahead(r.max_height + 2.0, front + radius).is_some() {
-            return None;
+            return Err("too high");
         }
         // The top along the depth, from above. A rail or a sheet too thin for a ray down
         // still has the height the rays forward met it at.
@@ -252,30 +259,38 @@ impl Search<'_, '_> {
             top = top.max(up);
         }
         if top < r.min_height || top > r.max_height {
-            return None;
+            return Err("its top is too low or too high");
         }
         let touch = (front - radius - self.c.params.skin).max(0.0);
         let lip = top + OVER_TOP;
         if !self.clear_up(0.0, 0.0, lip) {
-            return None;
+            return Err("no room above");
         }
         let from = self.c.feet;
         let way = |kind, along: f32, up: f32| VaultWay { kind, from, to: self.point(along, up), lip: from[2] + lip, face: touch };
+        let mut against = if deep { "no place to stand on top" } else { "no room across" };
         if !deep {
             // Past the edge with the whole body, and a little room more to come down in.
             let (end, ground) = (back + radius + 3.0, back + radius * 1.5 + 3.0);
-            if self.clear_across(touch, ground, lip) {
+            // As low as the body passes: a fence's posts stand higher than the rails met.
+            let mut lips = (0..).map(|i| lip + HIGHER * i as f32).take_while(|&l| l <= r.max_height + OVER_TOP);
+            let clear = lips.find(|&l| self.clear_up(0.0, 0.0, l) && self.clear_across(touch, ground, l));
+            if let Some(lip) = clear {
                 // The ground behind: not too deep, and free all the way down.
                 if let Some(feet) = self.stand(ground, lip, -r.max_drop).filter(|&u| self.clear_up(ground, u, lip)) {
                     debug_assert!(feet < lip);
-                    return Some(way(VaultKind::Over, end, lip));
+                    return Ok(VaultWay { lip: from[2] + lip, ..way(VaultKind::Over, end, lip) });
                 }
+                against = "no ground behind";
             }
         }
         // Onto it: a place to stand with the whole body behind the edge.
         let on = front + radius + 2.0;
-        let up = self.stand(on, sky, r.min_height * 0.75)?;
-        (up <= r.max_height + 8.0 && self.clear_across(touch, on, lip.max(up))).then(|| way(VaultKind::Onto, on, up))
+        let up = self.stand(on, sky, r.min_height * 0.75).ok_or(against)?;
+        if up > r.max_height + 8.0 || !self.clear_across(touch, on, lip.max(up)) {
+            return Err("no room on top");
+        }
+        Ok(way(VaultKind::Onto, on, up))
     }
 }
 
@@ -332,6 +347,18 @@ mod tests {
             assert!((height..height + 10.0).contains(&way.to[2]), "in the air as high as the wall: {way:?}");
             assert!(way.leaves_at()[1] > 100.0, "going on: {way:?}");
         }
+    }
+
+    #[test]
+    fn a_fence_is_crossed_over_the_posts_beside_the_way() {
+        let rail = wall(4.0, 50.0);
+        let post = |x: f32, high: f32| ([x, 42.0, high / 2.0], [4.0, 4.0, high / 2.0]);
+        let low = north(&[rail]).expect("a way over the rail");
+        // Close enough to the middle that the body, which tapers to the feet, meets the post.
+        let over = north(&[rail, post(-10.0, 75.0), post(60.0, 75.0)]).expect("a way over the fence");
+        assert_eq!(over.kind, VaultKind::Over);
+        assert!(over.height() > low.height() && over.height() <= 95.0, "{over:?} and {low:?}");
+        assert_eq!(north(&[rail, post(-10.0, 130.0)]), None, "a post as high as a person");
     }
 
     #[test]
