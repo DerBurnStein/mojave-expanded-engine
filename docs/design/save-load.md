@@ -150,6 +150,8 @@ version u32                     container version (1)
 header  u32 length + JSON      SaveHeader (below), readable without the body
 shot    u32 length + PNG/WebP  thumbnail for the load menu (optional, may be 0)
 body    u32 length + zstd(JSON or postcard) of SaveBody
+check   "NVFC" + u64           FNV-1a of everything before it; a save that does not match is
+                               refused, one without it (written before 2027) is read
 ```
 
 [design] The save container is limited to 1 GiB, with a 4 MiB header and a
