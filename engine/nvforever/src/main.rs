@@ -1403,14 +1403,21 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     };
     // The save is read and fits the plugins: the old run may end, and its memory goes to
     // the tables made from here on.
-    if let (Some(file), true) = (args.handoff.as_deref(), pending.is_some()) {
-        handoff::tell_old_run(file, args.handoff_window);
-    }
+    let _start = match (args.handoff.as_deref(), args.load.as_deref()) {
+        (Some(file), Some(save)) if pending.is_some() => {
+            let name = std::path::Path::new(save).file_name().map_or(save.into(), |n| n.to_string_lossy());
+            Some(handoff::tell_old_run(file, args.handoff_window, &name))
+        }
+        _ => None,
+    };
     let mut begun = start_ahead::Begun::default();
     let opened_world = WorldData::open(&args.esm_schema, opened, &args.world, bos_sources, hnvse_merge_region_lists, benchmarking.then_some(seed), |lo, schema| {
         begun = start_ahead::Begun::with_plugins(wants, lo, schema);
     });
-    let opened_world = if handoff::fails_for_a_test() { Err(format!("test aid {}", handoff::FAIL_AID)) } else { opened_world };
+    let opened_world = if handoff::fails_for_a_test("error") { Err(format!("test aid {}", handoff::FAIL_AID)) } else { opened_world };
+    if handoff::fails_for_a_test("panic") {
+        panic!("test aid {}", handoff::FAIL_AID);
+    }
     let mut world = match opened_world {
         Ok(w) => w,
         // A scene-folder scene whose worldspace the load order lacks is skipped, not a failed
@@ -3016,7 +3023,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.init_resource::<handoff::Handoff>().add_systems(Update, (handoff::leave::<crate::coop::HoldLeave>, handoff::reveal::<crate::world::Streamer>.after(world::loading_gate), handoff::hold_restore.after(handoff::reveal::<crate::world::Streamer>)));
             handoff::add_end_now(&mut app);
             // A load's new run lowers the old window's cover (handoff/cover.rs).
-            app.add_systems(PreStartup, handoff::say_world).add_systems(Last, handoff::lower_cover);
+            app.add_systems(PreStartup, handoff::say_world).add_systems(Last, (handoff::lower_cover, handoff::start_over));
         }
         if let Some(why) = load_failed {
             app.insert_resource(handoff::LoadFailed(why)).add_systems(Update, handoff::tell_load_failed);

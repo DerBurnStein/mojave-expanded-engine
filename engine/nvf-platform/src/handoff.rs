@@ -1139,15 +1139,33 @@ static BEFORE_GPU: std::sync::Mutex<Option<(bool, String)>> = std::sync::Mutex::
 /// ([`tell_old_run`]).
 static TOLD: std::sync::Mutex<Option<std::thread::JoinHandle<(bool, String)>>> = std::sync::Mutex::new(None);
 
-/// Whether the old run was told to end already: from then on nobody but this run can tell
-/// the player of a start that fails ([`start_failed`]).
-static TOLD_EARLY: AtomicBool = AtomicBool::new(false);
+/// The save this run loads, once it told the old run to end ahead: from then until the
+/// world is in ([`start_over`]) nobody but this run can tell the player of a start that
+/// fails ([`start_failed`]).
+static TOLD_EARLY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn told_early() -> std::sync::MutexGuard<'static, Option<String>> {
+    TOLD_EARLY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Kept by the start that told the old run to end ahead: a panic that takes the start down
+/// with it ends in the main menu too, as an error does ([`start_failed`]).
+pub struct StartGuard(());
+
+impl Drop for StartGuard {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            start_failed("the game stopped while it opened this save (the crash report is in the logs folder); the save itself was not changed");
+        }
+    }
+}
 
 /// The new run, loading a save that it has read and found to fit the plugins: tell the old
 /// run to end now, so that its memory is free while this one's tables are made. Goes on at
-/// once; [`before_gpu`] waits for what is left of the old run's end.
-pub fn tell_old_run(file: &Path, old: Option<OldWindow>) {
-    TOLD_EARLY.store(true, Ordering::Relaxed);
+/// once; [`before_gpu`] waits for what is left of the old run's end. `save`: its name.
+#[must_use]
+pub fn tell_old_run(file: &Path, old: Option<OldWindow>, save: &str) -> StartGuard {
+    *told_early() = Some(save.to_string());
     let file = file.to_path_buf();
     let wait = std::thread::Builder::new().name("old run's end".into()).spawn(move || {
         let note = end_old_run(&file, old);
@@ -1156,15 +1174,29 @@ pub fn tell_old_run(file: &Path, old: Option<OldWindow>) {
     });
     // No thread: before the device, then.
     *TOLD.lock().unwrap_or_else(|e| e.into_inner()) = wait.ok();
+    StartGuard(())
 }
 
-/// Test aid: a new run that told the old one to end ahead ([`tell_old_run`]) fails right
-/// after it has read its world.
+/// The world is in and the loading screen down: what fails from here on is no longer this
+/// start's ([`start_failed`]).
+pub fn start_over(mut over: Local<bool>, hidden: Option<Res<Hidden>>, loading: Res<Loading>, mut seen: Local<bool>) {
+    *seen |= loading.active();
+    if !*over && *seen && hidden.is_none() && !loading.active() {
+        (*over, *told_early()) = (true, None);
+    }
+    if !*over && fails_for_a_test("late") {
+        panic!("test aid {FAIL_AID}: a panic under the loading screen");
+    }
+}
+
+/// Test aid: a new run that told the old one to end ahead ([`tell_old_run`]) fails: `error`
+/// or `panic` right after it has read its world, `late` in the first frame after its window
+/// is made.
 pub const FAIL_AID: &str = "NVF_PLAY_TEST_HANDOFF_FAIL";
 
-/// Whether [`FAIL_AID`] fails this start.
-pub fn fails_for_a_test() -> bool {
-    TOLD_EARLY.load(Ordering::Relaxed) && std::env::var_os(FAIL_AID).is_some()
+/// Whether [`FAIL_AID`] fails this start in the way `how`.
+pub fn fails_for_a_test(how: &str) -> bool {
+    std::env::var(FAIL_AID).is_ok_and(|v| v == how) && told_early().is_some()
 }
 
 /// The arguments of the run that opens the main menu in this one's place, which could not
@@ -1193,9 +1225,8 @@ fn menu_args(line: &[String], why: &str) -> Vec<String> {
 /// tells the player why there, as after any save that cannot be loaded; only where none
 /// starts is the player told here. Before the old run was told, it stays and tells them.
 pub fn start_failed(why: &str) {
-    if !TOLD_EARLY.load(Ordering::Relaxed) {
-        return;
-    }
+    let Some(save) = told_early().take() else { return };
+    let why = &format!("{save}: {why}");
     #[cfg(not(target_os = "android"))]
     {
         let started = std::env::current_exe().and_then(|exe| {
@@ -1611,14 +1642,18 @@ mod tests {
         assert!(OldRun::open(&f).is_none());
         OLD_RUN_ENDED.store(false, Ordering::Relaxed);
         // Told ahead, the wait goes on beside and its outcome is taken before the device, once.
-        tell_old_run(&f, None);
+        let guard = tell_old_run(&f, None, "a.nvfsave");
         assert!(TOLD.lock().unwrap().is_some());
+        assert_eq!(told_early().as_deref(), Some("a.nvfsave"));
         before_gpu(&f, None);
         assert!(TOLD.lock().unwrap().is_none());
         let note = BEFORE_GPU.lock().unwrap().take();
         assert!(matches!(&note, Some((true, n)) if n.contains("already ended")), "{note:?}");
         assert!(!gpu_file(&f).exists());
-        (OLD_RUN_ENDED.store(false, Ordering::Relaxed), TOLD_EARLY.store(false, Ordering::Relaxed));
+        // A start that goes well ends its guard without a word.
+        drop(guard);
+        assert!(told_early().take().is_some());
+        OLD_RUN_ENDED.store(false, Ordering::Relaxed);
     }
 
     #[test]
