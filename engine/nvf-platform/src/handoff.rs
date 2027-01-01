@@ -1170,6 +1170,10 @@ fn old_run_now(now: OldRunNow) {
 
 /// A start that fails asks a last time, for this many seconds, whether the old run has gone.
 const LAST_LOOK_SECS: f64 = 1.0;
+/// An old run that may have seen a file just before it was taken away ends after all: a start
+/// that fails waits this long for that, or nobody would open the main menu [engineering choice:
+/// it ends within a second or two; one that is silent for seconds needs as long again].
+const SEEN_SECS: f64 = 8.0;
 
 fn told_early() -> std::sync::MutexGuard<'static, Option<Early>> {
     TOLD_EARLY.lock().unwrap_or_else(|e| e.into_inner())
@@ -1276,7 +1280,7 @@ fn old_run_left(file: &Path) -> bool {
     };
     // Where no process can be waited on, nobody has waited for its answer yet.
     let secs = if handle.is_none() && now == OldRunNow::Told { OLD_GPU_WAIT_SECS } else { LAST_LOOK_SECS };
-    let left = last_look(now, &gpu_file(file), secs, |secs| handle.is_some_and(|h| wait_process(h, secs)));
+    let left = last_look(now, file, secs, |secs| handle.is_some_and(|h| wait_process(h, secs)));
     if let Some(h) = handle {
         close_process(h);
     }
@@ -1284,10 +1288,12 @@ fn old_run_left(file: &Path) -> bool {
 }
 
 /// [`old_run_left`]'s last look, `secs` long: the process has `ended` (asked with the time to
-/// wait for it), or the old run took the file that `told` it away, the last thing it does.
-/// One that does neither stays: the file goes, so that it does not leave after all.
+/// wait for it), or the old run took the file that told it ([`gpu_file`]) away, the last thing
+/// it does. One that does neither stays: that file and the handoff's own `file`, which ends it
+/// as well, go, so that it does not leave after all.
 #[cfg(any(not(target_os = "android"), test))]
-fn last_look(now: OldRunNow, told: &Path, secs: f64, mut ended: impl FnMut(f64) -> bool) -> bool {
+fn last_look(now: OldRunNow, file: &Path, secs: f64, mut ended: impl FnMut(f64) -> bool) -> bool {
+    let told = gpu_file(file);
     let asked = now == OldRunNow::Told;
     let started = Instant::now();
     loop {
@@ -1299,11 +1305,12 @@ fn last_look(now: OldRunNow, told: &Path, secs: f64, mut ended: impl FnMut(f64) 
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    if asked && std::fs::remove_file(told).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+    let up = std::fs::remove_file(file).is_ok();
+    if asked && std::fs::remove_file(&told).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
         return true;
     }
-    // It may have seen the file just before.
-    ended(0.5)
+    // It may have seen one of them just before.
+    ended(if asked || up { SEEN_SECS } else { 0.5 })
 }
 
 /// A start that failed after the old run was told to end: once that one has gone, a new run
@@ -1771,25 +1778,36 @@ mod tests {
 
     #[test]
     fn a_start_that_fails_opens_no_second_game_while_the_old_run_stays() {
-        let told = std::env::temp_dir().join(format!("nvf-last-look-{}.ready.gpu", std::process::id()));
+        let file = std::env::temp_dir().join(format!("nvf-last-look-{}.ready", std::process::id()));
+        let told = gpu_file(&file);
+        let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_file(&told);
         // The file could not be written: the old run knows of nothing and goes on.
-        assert!(!last_look(OldRunNow::Untold, &told, 0.05, |_| false));
+        assert!(!last_look(OldRunNow::Untold, &file, 0.05, |_| false));
         // Told, but it does not look: it stays, and the file is gone, so that it stays for good.
         std::fs::write(&told, b"").unwrap();
-        assert!(!last_look(OldRunNow::Told, &told, 0.05, |_| false));
+        assert!(!last_look(OldRunNow::Told, &file, 0.05, |_| false));
         assert!(!told.exists());
+        // The start had come as far as saying it is up: that file would end the old run too. It
+        // may have seen one of the two and be slow to end: it gets seconds for that.
+        for now in [OldRunNow::Told, OldRunNow::Untold] {
+            std::fs::write(&told, b"").unwrap();
+            std::fs::write(&file, b"").unwrap();
+            let mut longest = 0.0_f64;
+            assert!(!last_look(now, &file, 0.0, |secs| { longest = longest.max(secs); false }));
+            assert!(!file.exists() && longest == SEEN_SECS, "{now:?}: {longest}");
+        }
         // It ends while it is waited for, or has seen the file just before that went.
         std::fs::write(&told, b"").unwrap();
         let mut asked = 0;
-        assert!(last_look(OldRunNow::Told, &told, 5.0, |_| { asked += 1; asked == 3 }));
-        assert!(last_look(OldRunNow::Told, &told, 0.0, |secs| secs > 0.1));
+        assert!(last_look(OldRunNow::Told, &file, 5.0, |_| { asked += 1; asked == 3 }));
+        assert!(last_look(OldRunNow::Told, &file, 0.0, |secs| secs > 0.1));
         assert!(!told.exists());
         // It took the file away, the last thing it does: it has finished, its process or not.
-        assert!(last_look(OldRunNow::Told, &told, 5.0, |_| false));
+        assert!(last_look(OldRunNow::Told, &file, 5.0, |_| false));
         // This test's own process is an old run that goes on.
         let own = std::env::temp_dir().join(format!("nvforever-handoff-{}-77.ready", std::process::id()));
-        assert!(!last_look(OldRunNow::Untold, &gpu_file(&own), 0.05, |secs| open_process(std::process::id()).is_ok_and(|h| { let e = wait_process(h, secs); close_process(h); e })));
+        assert!(!last_look(OldRunNow::Untold, &own, 0.05, |secs| open_process(std::process::id()).is_ok_and(|h| { let e = wait_process(h, secs); close_process(h); e })));
     }
 
 
