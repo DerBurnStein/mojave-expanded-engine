@@ -467,15 +467,28 @@ pub fn ground_reference(land: Option<&LandRelief>, camera_y: f32) -> f32 {
     (y / GROUND_SNAP).round() * GROUND_SNAP
 }
 
-/// Read every LAND of the worldspace `ws` for its heights ([`land_relief`]). Slow (each record
-/// decoded): run on a thread of its own ([`GroundScan`]).
+/// The cells read at least for the ground reference of a worldspace that has more than four
+/// times as many.
+const SCAN_CELLS: usize = 8192;
+
+/// Every which cell is read of a worldspace with `cells` of them, in the order of their places:
+/// each, up to four times [`SCAN_CELLS`] (the game's own worldspaces), then as many as leave
+/// that many, lying evenly over it. The median of an even part is the whole's but for a few
+/// units, and the clouds wait for it: 153,099 cells took 16 to 53 s, in which the game was
+/// played without them [observed: NVForever's own logs, 2026-12-31].
+fn scan_step(cells: usize) -> usize {
+    if cells <= 4 * SCAN_CELLS { 1 } else { cells / SCAN_CELLS }
+}
+
+/// Read the LAND of the worldspace `ws` for its heights ([`land_relief`], [`scan_step`]). Slow
+/// (each record decoded): run on a thread of its own ([`GroundScan`]).
 fn scan_land(lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema, index: &fnv_world::WorldIndex, ws: u32) -> Option<LandRelief> {
     use fnv_world::land::{load_land, LandParts};
     let w = index.worldspaces.get(&ws)?;
     let mut heights = Vec::new();
     let mut cells = 0;
-    for fid in w.grid.values() {
-        let Some(land) = index.cells.get(fid).and_then(|c| c.land) else { continue };
+    let lands: Vec<u32> = w.grid.values().filter_map(|fid| index.cells.get(fid)?.land).collect();
+    for &land in lands.iter().step_by(scan_step(lands.len())) {
         let Some(h) = load_land(lo, schema, land, LandParts::HEIGHTS).and_then(|l| l.heights) else { continue };
         let before = heights.len();
         heights.extend(own_vertices(&h));
@@ -2898,6 +2911,21 @@ mod tests {
 
     fn weather(textures: [Option<&str>; 4], speeds: [u8; 4]) -> Weather {
         Weather { cloud_textures: textures.map(|t| t.map(str::to_string)), cloud_speeds: speeds, ..Default::default() }
+    }
+
+    #[test]
+    fn a_very_large_worldspace_is_read_in_an_even_part_and_the_games_own_whole() {
+        for whole in [0, 1, 16_384, 4 * SCAN_CELLS] {
+            assert_eq!(scan_step(whole), 1);
+        }
+        for cells in [4 * SCAN_CELLS + 1, 153_099, 1_000_000] {
+            let read = (0..cells).step_by(scan_step(cells)).count();
+            assert!((SCAN_CELLS..SCAN_CELLS * 2).contains(&read), "{read} of {cells}");
+        }
+        // A slope with hills over it, 391 cells a side: the part's median is the whole's.
+        let height = |n: usize| { let (x, y) = ((n % 391) as f32, (n / 391) as f32); 40.0 * y + 900.0 * (x * 0.07).sin() + 500.0 * (y * 0.11).cos() };
+        let of = |step: usize| land_relief((0..391 * 391).step_by(step).map(height).collect(), 1).unwrap().median;
+        assert!((of(1) - of(scan_step(391 * 391))).abs() < GROUND_SNAP / 10.0, "{} and {}", of(1), of(scan_step(391 * 391)));
     }
 
     #[test]
