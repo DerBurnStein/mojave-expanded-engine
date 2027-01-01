@@ -819,7 +819,7 @@ pub struct EndNow;
 pub fn add_end_now(app: &mut App) {
     app.init_schedule(EndNow);
     app.world_mut().resource_mut::<bevy::app::MainScheduleOrder>().insert_after(Last, EndNow);
-    app.add_systems(EndNow, end_now);
+    app.add_systems(EndNow, (start_ends, end_now).chain());
 }
 
 /// The old run, once the new one is up: its exit logs are written, its saves on disk
@@ -1142,9 +1142,36 @@ static TOLD: std::sync::Mutex<Option<std::thread::JoinHandle<(bool, String)>>> =
 /// The save this run loads, once it told the old run to end ahead: from then until the
 /// world is in ([`start_over`]) nobody but this run can tell the player of a start that
 /// fails ([`start_failed`]).
-static TOLD_EARLY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static TOLD_EARLY: std::sync::Mutex<Option<Early>> = std::sync::Mutex::new(None);
 
-fn told_early() -> std::sync::MutexGuard<'static, Option<String>> {
+/// A start that told the old run to end ahead: its save's name and the handoff's file.
+#[derive(Debug)]
+struct Early {
+    save: String,
+    file: PathBuf,
+}
+
+/// What this run knows of the old one's end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OldRunNow {
+    /// Not told to end, or the telling failed: it goes on.
+    Untold,
+    /// Told ([`gpu_file`]); it has not answered yet.
+    Told,
+    /// Gone, or only the system is still at work on it.
+    Left,
+}
+
+static OLD_RUN_NOW: std::sync::Mutex<OldRunNow> = std::sync::Mutex::new(OldRunNow::Untold);
+
+fn old_run_now(now: OldRunNow) {
+    *OLD_RUN_NOW.lock().unwrap_or_else(|e| e.into_inner()) = now;
+}
+
+/// A start that fails asks a last time, for this many seconds, whether the old run has gone.
+const LAST_LOOK_SECS: f64 = 1.0;
+
+fn told_early() -> std::sync::MutexGuard<'static, Option<Early>> {
     TOLD_EARLY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -1165,8 +1192,8 @@ impl Drop for StartGuard {
 /// once; [`before_gpu`] waits for what is left of the old run's end. `save`: its name.
 #[must_use]
 pub fn tell_old_run(file: &Path, old: Option<OldWindow>, save: &str) -> StartGuard {
-    *told_early() = Some(save.to_string());
     let file = file.to_path_buf();
+    *told_early() = Some(Early { save: save.to_string(), file: file.clone() });
     let wait = std::thread::Builder::new().name("old run's end".into()).spawn(move || {
         let note = end_old_run(&file, old);
         cover::say(tr("Reading the world"));
@@ -1186,6 +1213,14 @@ pub fn start_over(mut over: Local<bool>, hidden: Option<Res<Hidden>>, loading: R
     }
     if !*over && fails_for_a_test("late") {
         panic!("test aid {FAIL_AID}: a panic under the loading screen");
+    }
+}
+
+/// The game closes while it still loads (the player quit): no start fails any more, and
+/// nothing opens the main menu in its place. In [`EndNow`], after all that can ask for it.
+pub fn start_ends(mut exits: MessageReader<AppExit>) {
+    if exits.read().next().is_some() {
+        *told_early() = None;
     }
 }
 
@@ -1221,14 +1256,73 @@ fn menu_args(line: &[String], why: &str) -> Vec<String> {
     args
 }
 
-/// A start that failed after the old run was told to end: a new run opens the main menu and
-/// tells the player why there, as after any save that cannot be loaded; only where none
-/// starts is the player told here. Before the old run was told, it stays and tells them.
+/// Whether the old run `file` names has gone, for a start that fails: waited for as long as
+/// the start would have, then looked at a last time.
+#[cfg(not(target_os = "android"))]
+fn old_run_left(file: &Path) -> bool {
+    let wait = TOLD.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(Ok((_, note))) = wait.map(std::thread::JoinHandle::join) {
+        eprintln!("handoff: {note}");
+    }
+    let now = *OLD_RUN_NOW.lock().unwrap_or_else(|e| e.into_inner());
+    if now == OldRunNow::Left {
+        return true;
+    }
+    let kept = OLD_HANDLE.lock().unwrap_or_else(|e| e.into_inner()).take().map(|(_, h)| h);
+    let handle = match kept.map_or_else(|| old_pid(file).map_or(Err(true), open_process), Ok) {
+        Ok(h) => Some(h),
+        Err(true) => return true,
+        Err(false) => None,
+    };
+    // Where no process can be waited on, nobody has waited for its answer yet.
+    let secs = if handle.is_none() && now == OldRunNow::Told { OLD_GPU_WAIT_SECS } else { LAST_LOOK_SECS };
+    let left = last_look(now, &gpu_file(file), secs, |secs| handle.is_some_and(|h| wait_process(h, secs)));
+    if let Some(h) = handle {
+        close_process(h);
+    }
+    left
+}
+
+/// [`old_run_left`]'s last look, `secs` long: the process has `ended` (asked with the time to
+/// wait for it), or the old run took the file that `told` it away, the last thing it does.
+/// One that does neither stays: the file goes, so that it does not leave after all.
+#[cfg(any(not(target_os = "android"), test))]
+fn last_look(now: OldRunNow, told: &Path, secs: f64, mut ended: impl FnMut(f64) -> bool) -> bool {
+    let asked = now == OldRunNow::Told;
+    let started = Instant::now();
+    loop {
+        if ended(0.02) || (asked && !told.exists()) {
+            return true;
+        }
+        if started.elapsed().as_secs_f64() >= secs {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if asked && std::fs::remove_file(told).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return true;
+    }
+    // It may have seen the file just before.
+    ended(0.5)
+}
+
+/// A start that failed after the old run was told to end: once that one has gone, a new run
+/// opens the main menu and tells the player why there, as after any save that cannot be
+/// loaded; only where none starts is the player told here. An old run that was not told, or
+/// that does not go, stays the player's game and tells them: never two games.
 pub fn start_failed(why: &str) {
-    let Some(save) = told_early().take() else { return };
-    let why = &format!("{save}: {why}");
+    let Some(early) = told_early().take() else { return };
+    let why = &format!("{}: {why}", early.save);
     #[cfg(not(target_os = "android"))]
     {
+        if !old_run_left(&early.file) {
+            cover::down();
+            // Where the old run reads the reason (`crate::crash::stopped_at_start`).
+            if std::thread::panicking() {
+                crate::crash::early_exit(why);
+            }
+            return eprintln!("load: {why}; the old run has not ended and goes on");
+        }
         let started = std::env::current_exe().and_then(|exe| {
             let mut cmd = std::process::Command::new(exe);
             cmd.args(menu_args(&(crate::seams::host().command_line)(), why));
@@ -1269,7 +1363,10 @@ pub fn before_gpu(file: &Path, old: Option<OldWindow>) {
 /// log (`true`: as it should be).
 fn end_old_run(file: &Path, old: Option<OldWindow>) -> (bool, String) {
     match old_pid(file) {
-        None => (true, "the old run had already ended; this run's GPU device opens".to_string()),
+        None => {
+            old_run_now(OldRunNow::Left);
+            (true, "the old run had already ended; this run's GPU device opens".to_string())
+        }
         Some(pid) => match open_process(pid) {
             // No such process: it ended before this run got here (Windows only flags it;
             // elsewhere nothing can be waited on).
@@ -1277,6 +1374,7 @@ fn end_old_run(file: &Path, old: Option<OldWindow>) -> (bool, String) {
                 if cfg!(windows) {
                     OLD_RUN_ENDED.store(true, Ordering::Relaxed);
                 }
+                old_run_now(OldRunNow::Left);
                 (true, format!("the old run (process {pid}) had already ended; this run's GPU device opens"))
             }
             opened => {
@@ -1287,13 +1385,18 @@ fn end_old_run(file: &Path, old: Option<OldWindow>) -> (bool, String) {
                 let handle = opened.ok();
                 let mut still_going = handle.is_some();
                 let mut end = OldRunEnd::Silent;
-                let note = match std::fs::write(gpu_file(file), b"") {
+                let written = std::fs::write(gpu_file(file), b"");
+                old_run_now(if written.is_ok() { OldRunNow::Told } else { OldRunNow::Untold });
+                let note = match written {
                     Err(e) => (false, format!("cannot tell the old run (process {pid}) to end ({}: {e}); this run's GPU device opens with it still going", gpu_file(file).display())),
                     Ok(()) => match handle {
                         None => (false, format!("cannot watch the old run (process {pid}); this run's GPU device opens without waiting for it")),
                         Some(h) => {
                             end = wait_old_run(h, &gpu_file(file));
                             let secs = started.elapsed().as_secs_f64();
+                            if end != OldRunEnd::Silent {
+                                old_run_now(OldRunNow::Left);
+                            }
                             match end {
                                 OldRunEnd::Ended => {
                                     OLD_RUN_ENDED.store(true, Ordering::Relaxed);
@@ -1644,7 +1747,7 @@ mod tests {
         // Told ahead, the wait goes on beside and its outcome is taken before the device, once.
         let guard = tell_old_run(&f, None, "a.nvfsave");
         assert!(TOLD.lock().unwrap().is_some());
-        assert_eq!(told_early().as_deref(), Some("a.nvfsave"));
+        assert_eq!(told_early().as_ref().map(|e| e.save.as_str()), Some("a.nvfsave"));
         before_gpu(&f, None);
         assert!(TOLD.lock().unwrap().is_none());
         let note = BEFORE_GPU.lock().unwrap().take();
@@ -1652,9 +1755,43 @@ mod tests {
         assert!(!gpu_file(&f).exists());
         // A start that goes well ends its guard without a word.
         drop(guard);
-        assert!(told_early().take().is_some());
+        assert!(told_early().is_some());
+        // The player quits while it loads: what goes wrong from there on opens no main menu.
+        let mut app = App::new();
+        app.add_message::<AppExit>().add_systems(Update, start_ends);
+        app.update();
+        assert!(told_early().is_some(), "still loading");
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        assert!(told_early().take().is_none());
+        // The old run had ended: a start that fails may open the main menu.
+        assert!(old_run_left(&f));
         OLD_RUN_ENDED.store(false, Ordering::Relaxed);
     }
+
+    #[test]
+    fn a_start_that_fails_opens_no_second_game_while_the_old_run_stays() {
+        let told = std::env::temp_dir().join(format!("nvf-last-look-{}.ready.gpu", std::process::id()));
+        let _ = std::fs::remove_file(&told);
+        // The file could not be written: the old run knows of nothing and goes on.
+        assert!(!last_look(OldRunNow::Untold, &told, 0.05, |_| false));
+        // Told, but it does not look: it stays, and the file is gone, so that it stays for good.
+        std::fs::write(&told, b"").unwrap();
+        assert!(!last_look(OldRunNow::Told, &told, 0.05, |_| false));
+        assert!(!told.exists());
+        // It ends while it is waited for, or has seen the file just before that went.
+        std::fs::write(&told, b"").unwrap();
+        let mut asked = 0;
+        assert!(last_look(OldRunNow::Told, &told, 5.0, |_| { asked += 1; asked == 3 }));
+        assert!(last_look(OldRunNow::Told, &told, 0.0, |secs| secs > 0.1));
+        assert!(!told.exists());
+        // It took the file away, the last thing it does: it has finished, its process or not.
+        assert!(last_look(OldRunNow::Told, &told, 5.0, |_| false));
+        // This test's own process is an old run that goes on.
+        let own = std::env::temp_dir().join(format!("nvforever-handoff-{}-77.ready", std::process::id()));
+        assert!(!last_look(OldRunNow::Untold, &gpu_file(&own), 0.05, |secs| open_process(std::process::id()).is_ok_and(|h| { let e = wait_process(h, secs); close_process(h); e })));
+    }
+
 
     #[test]
     fn a_world_that_cannot_be_opened_goes_to_the_main_menu_where_the_window_was() {

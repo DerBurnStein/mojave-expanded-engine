@@ -525,6 +525,12 @@ mod imp {
         covered.map(|at| if thread_aware { format!("{at}, this thread per-monitor aware") } else { at })
     }
 
+    /// Gives the cover's window to the caller, who waits [`PAINT_WAIT`] for it; `false` when
+    /// it has given up: no other ever knows of the window, a topmost one.
+    pub fn taken(to: &mpsc::SyncSender<Option<isize>>, window: isize) -> bool {
+        to.send(Some(window)).is_ok()
+    }
+
     fn put_up(r: RECT, source: String) -> Result<String, String> {
         if super::is_up() {
             return Err("a cover is up already".into());
@@ -533,7 +539,8 @@ mod imp {
             return Err("the screen could not be copied".into());
         };
         PICTURE.store(bmp as isize, std::sync::atomic::Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel::<Option<isize>>();
+        // No room in it: a window is given only to a caller that still waits ([`taken`]).
+        let (tx, rx) = mpsc::sync_channel::<Option<isize>>(0);
         let spawned = std::thread::Builder::new().name("handoff cover".into()).spawn(move || { per_monitor_aware(move || {
             let class = wide("NVForeverHandoffCover");
             let picture = PICTURE.load(std::sync::atomic::Ordering::Relaxed) as HBITMAP;
@@ -556,7 +563,10 @@ mod imp {
                     ShowWindow(h, SW_SHOWNOACTIVATE);
                     UpdateWindow(h);
                     SetTimer(h, 1, TURN_TICK_MS, None);
-                    let _ = tx.send(Some(h as isize));
+                    if !taken(&tx, h as isize) {
+                        // Nobody would ever take it down: the loop below ends at once.
+                        DestroyWindow(h);
+                    }
                     let mut msg: MSG = std::mem::zeroed();
                     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                         TranslateMessage(&msg);
@@ -721,6 +731,26 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_cover_that_comes_too_late_for_its_caller_is_not_left_standing() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        let slow = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(60)); imp::taken(&tx, 7) });
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(5)).is_err());
+        drop(rx);
+        assert!(!slow.join().unwrap(), "given up: the window goes");
+        // Done just as the caller gives up: not taken either, as nobody has read it.
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        let late = std::thread::spawn(move || imp::taken(&tx, 7));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        drop(rx);
+        assert!(!late.join().unwrap());
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        let quick = std::thread::spawn(move || imp::taken(&tx, 7));
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(Some(7)));
+        assert!(quick.join().unwrap());
+    }
 
     const SIZE: UVec2 = UVec2::new(1280, 720);
 
