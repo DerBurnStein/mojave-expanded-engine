@@ -92,6 +92,7 @@ pub fn setup(app: &mut App) {
     }
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn extract(
     mut commands: Commands,
     mut input: ResMut<Input>,
