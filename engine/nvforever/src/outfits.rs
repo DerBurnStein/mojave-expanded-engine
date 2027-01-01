@@ -1381,7 +1381,7 @@ pub(crate) mod tests {
         });
         world.forms = Box::leak(Box::new(forms));
         let refs = fnv_sim::RefTable::default();
-        let mut sim = fnv_sim::World::new(&world.forms, &refs, Default::default());
+        let mut sim = fnv_sim::World::new(world.forms, &refs, Default::default());
         assert_eq!(Equipment::of(&world, None, 100), None);
         assert_eq!(Equipment::of(&world, Some(&sim), 100), None);
         let id = sim.place(OTHER, None, [0.0; 3], [0.0; 3], 1).unwrap();
@@ -1408,7 +1408,7 @@ pub(crate) mod tests {
         let mut world = appearance_world();
         world.forms = Box::leak(Box::new(actor_forms(vec![])));
         let refs = fnv_sim::RefTable::default();
-        let mut sim = fnv_sim::World::new(&world.forms, &refs, Default::default());
+        let mut sim = fnv_sim::World::new(world.forms, &refs, Default::default());
         let id = sim.place(OTHER, None, [0.0; 3], [0.0; 3], 1).unwrap();
         sim.get(id).unwrap().inventory = Some(equipped());
         let mut cache = EquipmentCache::default();

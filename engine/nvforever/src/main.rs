@@ -1722,7 +1722,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         let (show, follow) = (args.show_navmesh, args.follow_npc && (!trips.is_empty() || residents.is_some()));
         let built = match begun.graph.take() {
             // Nobody asks it for a way before the first frame.
-            Some(graph) if trips.is_empty() => Ok(nav::Later::Graph { graph, show, follow }),
+            Some(graph) if trips.is_empty() => Ok(nav::Later::Graph { graph: Box::new(graph), show, follow }),
             Some(graph) => nav::NavState::with_graph(graph.join(), &world, &trips, args.npc_speed, args.npc_ledges, show, follow).map(nav::Later::Ready),
             None => nav::NavState::build(&world, Some(&game), &trips, args.npc_speed, args.npc_ledges, show, follow).map(nav::Later::Ready),
         };

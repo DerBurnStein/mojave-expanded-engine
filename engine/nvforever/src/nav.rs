@@ -303,7 +303,7 @@ impl GraphBuilt {
 pub enum Later {
     Ready(NavState),
     /// Nobody walks a planned trip in it, so the start goes on without it for now.
-    Graph { graph: nvf_play::ahead::Ahead<GraphBuilt>, show: bool, follow: bool },
+    Graph { graph: Box<nvf_play::ahead::Ahead<GraphBuilt>>, show: bool, follow: bool },
 }
 
 impl Later {

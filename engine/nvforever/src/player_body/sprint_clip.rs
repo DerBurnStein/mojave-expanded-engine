@@ -19,7 +19,7 @@
 
 use super::mirror_legs::{continuous, index, key, quat, RESAMPLE_RATE};
 use bevy::math::{Quat, Vec3};
-use fnv_nif::anim::{Channel, KeyKind, Keys, TransformTrack};
+use fnv_nif::anim::{Channel, KeyKind, Keys};
 use nvf_assets::actor::PreparedSkeleton;
 use nvf_assets::anim_play::Clip;
 use std::sync::Arc;
@@ -209,6 +209,7 @@ pub(super) fn sprint_clip(clip: &Clip, skel: &PreparedSkeleton, armed: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fnv_nif::anim::TransformTrack;
     use bevy::prelude::Transform;
     use std::f32::consts::{FRAC_PI_2, TAU};
 
